@@ -1,0 +1,44 @@
+{
+  "name": "codeseekr",
+  "version": "0.1.0",
+  "description": "Local-first semantic code search for AI agents — AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, single or multi-repo, Ollama by default.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "codeseekr": "./dist/cli.js",
+    "codeseekr-mcp": "./dist/mcp/server.js"
+  },
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "postbuild": "chmod +x dist/cli.js dist/mcp/server.js",
+    "dev": "tsc -w -p tsconfig.json",
+    "cli": "node dist/cli.js",
+    "mcp": "node dist/mcp/server.js",
+    "clean": "rm -rf dist",
+    "prepare": "npm run build"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.4",
+    "better-sqlite3": "^11.7.0",
+    "commander": "^12.1.0",
+    "ignore": "^6.0.2",
+    "sqlite-vec": "^0.1.6",
+    "tree-sitter-wasms": "^0.1.11",
+    "web-tree-sitter": "^0.24.5",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}
