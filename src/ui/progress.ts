@@ -1,8 +1,8 @@
 /**
  * Live indexing dashboard. Renders a sticky multi-line status block at the
- * bottom of the terminal (spinner, progress bar, throughput/ETA, memory, Ollama
- * health, current file) and lets callers print permanent lines above it via
- * `log()`. Falls back to throttled plain lines when stderr is not a TTY.
+ * bottom of the terminal (spinner, progress bar, throughput/ETA, memory,
+ * current file) and lets callers print permanent lines above it via `log()`.
+ * Falls back to throttled plain lines when stderr is not a TTY.
  *
  * Memory is shown prominently on purpose: grammar compilation and embedding can
  * push RSS hard, and watching it climb is the first warning of trouble.
@@ -14,7 +14,7 @@ export interface DashboardOptions {
   model: string;
   /** Endpoint label shown in the header, e.g. "localhost:11434". */
   endpoint: string;
-  /** URL to GET for a liveness check (Ollama only); omit to skip health probes. */
+  /** URL to GET for a liveness check; omit to skip health probes. */
   healthUrl?: string;
 }
 
@@ -56,7 +56,7 @@ export class IndexDashboard {
   // when filesDone actually advances, so idle ticks never skew the rate).
   private samples: Array<{ t: number; files: number }> = [];
 
-  // Ollama health, refreshed on a slow cadence so a mid-run outage shows up.
+  // Optional endpoint health, refreshed on a slow cadence (unused for local MLX).
   private health: Health = "checking";
   private healthMs = 0;
   private lastPingAt = 0;

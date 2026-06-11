@@ -1,0 +1,9 @@
+# Python dependencies for codeseekr's native MLX embedding worker (Apple Silicon).
+# By default codeseekr provisions these automatically into a managed virtualenv
+# under <dataDir>/pyenv on first index. Install them manually only if you set
+# embedding.autoSetup=false (or CODESEEKR_AUTO_SETUP=0) and point
+# CODESEEKR_PYTHON at your own interpreter:
+#
+#   pip install -r requirements.txt
+#
+mlx-embeddings

@@ -22,22 +22,11 @@ function makeCodeseekr(): Codeseekr {
 /** Build a live dashboard wired to a Codeseekr instance's embedding config. */
 function makeDashboard(seekr: Codeseekr): IndexDashboard {
   const e = seekr.config.embedding;
-  const ollama = e.provider === "ollama";
   return new IndexDashboard({
-    provider: e.provider,
+    provider: "mlx",
     model: e.model,
-    endpoint: ollama ? hostLabel(e.ollamaUrl) : hostLabel(e.openaiBaseUrl ?? ""),
-    healthUrl: ollama ? `${e.ollamaUrl.replace(/\/$/, "")}/api/tags` : undefined,
+    endpoint: "local · Apple Silicon",
   });
-}
-
-/** "http://localhost:11434" → "localhost:11434" for a compact header. */
-function hostLabel(url: string): string {
-  try {
-    return new URL(url).host || url;
-  } catch {
-    return url;
-  }
 }
 
 program

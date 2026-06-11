@@ -5,9 +5,10 @@ repository or many, and ask questions in natural language — *"where do we
 validate JWTs?"* — and get back the exact code chunks with file paths, line
 numbers, and symbol names.
 
-Everything runs on your machine: chunking, embeddings (via [Ollama](https://ollama.com)),
-the vector store, and search. No code leaves your laptop unless you explicitly
-opt into a cloud embedding provider.
+Everything runs on your machine: chunking, embeddings (a native
+[MLX](https://github.com/ml-explore/mlx) model on Apple Silicon), the vector
+store, and search. No code ever leaves your laptop — there is no server to run
+and no cloud provider.
 
 ## How it works
 
@@ -31,17 +32,25 @@ opt into a cloud embedding provider.
   re-chunked and re-embedded, and deleted files are pruned automatically.
 - **Single or multi-repo** — register as many repositories as you like under one
   index and search across all of them or filter to specific repos.
-- **Local-first** — embeddings default to Ollama (`qwen3-embedding`). An
-  OpenAI-compatible provider is available when you want it.
+- **Local-first** — embeddings run natively via Apple's MLX framework. The
+  default is [`mlx-community/Qwen3-Embedding-8B-4bit-DWQ`](https://huggingface.co/mlx-community/Qwen3-Embedding-8B-4bit-DWQ),
+  loaded once into a resident Python worker. No server, no network.
 
 ## Requirements
 
+- **Apple Silicon Mac** (MLX runs on the M-series GPU)
 - **Node.js ≥ 20**
-- **[Ollama](https://ollama.com)** running locally with an embedding model:
-  ```bash
-  ollama pull qwen3-embedding
-  ```
-  (or set a different model — see [Configuration](#configuration))
+- **Python 3** (the `python3` on your `PATH`)
+
+That's it. On the first `index`, codeseekr provisions its own embedding runtime:
+it creates a managed virtualenv under the data dir (`.codeseekr/pyenv`) and
+installs [`mlx-embeddings`](https://github.com/Blaizzy/mlx-embeddings) into it,
+then downloads the model from Hugging Face (cached locally thereafter). This
+makes the **MCP server self-contained** — register it and go; no manual `pip`
+step. To use an interpreter you manage yourself, set `CODESEEKR_PYTHON` and turn
+off auto-setup (`CODESEEKR_AUTO_SETUP=0`); install deps with
+`pip install -r requirements.txt`. Pick a different MLX embedding model with
+`CODESEEKR_MODEL` — see [Configuration](#configuration).
 
 ## Install & build
 
@@ -125,6 +134,11 @@ Or add it manually to your MCP client config:
 }
 ```
 
+The server bundles its embedding runtime: the Python worker ships inside the
+package, and the first `codeseekr_index` call provisions `mlx-embeddings` and
+downloads the model automatically (a one-time setup that can take a few
+minutes; progress is logged to stderr). No separate service to run.
+
 Exposed tools:
 
 | Tool                | Purpose                                            |
@@ -146,25 +160,30 @@ variables → programmatic overrides.
 {
   "dataDir": ".codeseekr",
   "embedding": {
-    "provider": "ollama",          // "ollama" | "openai"
-    "model": "qwen3-embedding",
-    "ollamaUrl": "http://localhost:11434",
-    "batchSize": 32
+    "model": "mlx-community/Qwen3-Embedding-8B-4bit-DWQ",
+    "python": "python3",
+    "autoSetup": true,            // provision mlx-embeddings into a managed venv
+    "batchSize": 16,
+    "maxLength": 1024,
+    "queryInstruction": "Given a code search query, retrieve relevant code chunks that satisfy it"
   },
   "chunking": { "maxChars": 1800, "minChars": 24 },
   "search":   { "candidates": 50, "rrfK": 60 }
 }
 ```
 
+`queryInstruction` is prepended to queries (not documents) using
+Qwen3-Embedding's recommended `Instruct: … \nQuery: …` format; set it to `""`
+to disable.
+
 Handy environment variables:
 
-| Variable                  | Effect                                  |
-| ------------------------- | --------------------------------------- |
-| `CODESEEKR_DATA_DIR`    | Where the SQLite index lives            |
-| `CODESEEKR_PROVIDER`    | `ollama` or `openai`                    |
-| `CODESEEKR_MODEL`       | Embedding model name                    |
-| `OLLAMA_HOST`             | Ollama base URL                         |
-| `OPENAI_API_KEY`          | Use OpenAI embeddings                   |
+| Variable                  | Effect                                          |
+| ------------------------- | ----------------------------------------------- |
+| `CODESEEKR_DATA_DIR`    | Where the SQLite index lives                      |
+| `CODESEEKR_MODEL`       | Hugging Face id of the MLX embedding model        |
+| `CODESEEKR_PYTHON`      | Python interpreter that runs the MLX worker       |
+| `CODESEEKR_AUTO_SETUP`  | `0`/`false` to skip provisioning the managed venv |
 
 > **Note:** the embedding model fixes the vector dimensionality of an index.
 > Changing models requires a rebuild (`rm -rf .codeseekr` then re-index); the
@@ -191,7 +210,7 @@ one entry in `src/chunking/languages.ts`.
 ## Tech stack
 
 TypeScript · Node.js · better-sqlite3 + sqlite-vec · SQLite FTS5 · web-tree-sitter ·
-Ollama · Model Context Protocol SDK.
+MLX (Qwen3-Embedding) · Model Context Protocol SDK.
 
 ## License
 

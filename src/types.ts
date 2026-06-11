@@ -52,21 +52,36 @@ export interface EmbeddingProvider {
   dimensions(): Promise<number>;
   /** Embed a batch of texts, preserving order. */
   embed(texts: string[]): Promise<number[][]>;
+  /** Release any backing resources (e.g. a subprocess). Optional. */
+  close?(): void;
 }
 
 export interface CodeseekrConfig {
   /** Directory holding the sqlite index. Defaults to <cwd>/.codeseekr. */
   dataDir: string;
   embedding: {
-    provider: "ollama" | "openai";
+    /**
+     * Hugging Face id of an MLX embedding model, run natively on Apple Silicon.
+     * Default: mlx-community/Qwen3-Embedding-8B-4bit-DWQ.
+     */
     model: string;
-    /** Ollama base URL. */
-    ollamaUrl: string;
-    /** OpenAI key, read from env if omitted. */
-    openaiApiKey?: string;
-    openaiBaseUrl?: string;
-    /** Max texts per embedding request. */
+    /** Python interpreter used to drive the MLX runtime (must have mlx-embeddings). */
+    python: string;
+    /**
+     * When the chosen interpreter lacks mlx-embeddings, provision a managed
+     * virtualenv under the data dir and install it there on first use. Keeps the
+     * MCP server self-contained. Set false to require a pre-built environment.
+     */
+    autoSetup: boolean;
+    /** Max texts per embedding batch handed to the MLX process. */
     batchSize: number;
+    /** Token truncation length for each text. */
+    maxLength: number;
+    /**
+     * Instruction prepended to *queries* (not documents), per Qwen3-Embedding's
+     * recommended usage, to sharpen retrieval. Documents are embedded as-is.
+     */
+    queryInstruction: string;
   };
   chunking: {
     /** Soft max characters per chunk before a large AST node is split. */

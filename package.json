@@ -1,7 +1,7 @@
 {
   "name": "codeseekr",
   "version": "0.1.0",
-  "description": "Local-first semantic code search for AI agents — AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, single or multi-repo, Ollama by default.",
+  "description": "Local-first semantic code search for AI agents — AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, single or multi-repo, native MLX embeddings on Apple Silicon.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -13,7 +13,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "postbuild": "chmod +x dist/cli.js dist/mcp/server.js",
+    "postbuild": "cp src/embedding/mlx_embed.py dist/embedding/mlx_embed.py && chmod +x dist/cli.js dist/mcp/server.js dist/embedding/mlx_embed.py",
     "dev": "tsc -w -p tsconfig.json",
     "cli": "node dist/cli.js",
     "mcp": "node dist/mcp/server.js",

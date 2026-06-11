@@ -67,6 +67,7 @@ export class Codeseekr {
   }
 
   close(): void {
+    this.embedder.close?.();
     this.store.close();
   }
 }

@@ -27,7 +27,7 @@ export class HybridSearch {
     const k = Math.max(this.cfg.search.candidates, limit);
     const rrfK = this.cfg.search.rrfK;
 
-    const [queryVec] = await this.embedder.embed([query]);
+    const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
     const dense = this.store.denseSearch(queryVec, k, repoIds);
     const sparse = this.store.bm25Search(query, k, repoIds);
 
@@ -68,6 +68,16 @@ export class HybridSearch {
       });
     }
     return results;
+  }
+
+  /**
+   * Wrap a query in Qwen3-Embedding's instruction format. Documents are embedded
+   * as-is; queries carry a task instruction, which the model authors recommend
+   * for a meaningful retrieval gain. An empty instruction disables this.
+   */
+  private formatQuery(query: string): string {
+    const instruction = this.cfg.embedding.queryInstruction?.trim();
+    return instruction ? `Instruct: ${instruction}\nQuery: ${query}` : query;
   }
 
   private resolveRepoIds(names?: string[]): number[] | undefined {

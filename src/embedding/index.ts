@@ -1,19 +1,17 @@
 import type { EmbeddingProvider, CodeseekrConfig } from "../types.js";
-import { OllamaEmbedder } from "./ollama.js";
-import { OpenAIEmbedder } from "./openai.js";
+import { MlxEmbedder } from "./mlx.js";
 
-/** Build the configured embedding provider (local-first: Ollama by default). */
+/** Build the embedding provider — a native MLX model running on Apple Silicon. */
 export function createEmbedder(cfg: CodeseekrConfig): EmbeddingProvider {
   const { embedding: e } = cfg;
-  if (e.provider === "openai") {
-    if (!e.openaiApiKey) {
-      throw new Error(
-        "OpenAI provider selected but no API key set (OPENAI_API_KEY or config.embedding.openaiApiKey).",
-      );
-    }
-    return new OpenAIEmbedder(e.model, e.openaiApiKey, e.openaiBaseUrl!, e.batchSize);
-  }
-  return new OllamaEmbedder(e.model, e.ollamaUrl, e.batchSize);
+  return new MlxEmbedder({
+    model: e.model,
+    python: e.python,
+    batchSize: e.batchSize,
+    maxLength: e.maxLength,
+    dataDir: cfg.dataDir,
+    autoSetup: e.autoSetup,
+  });
 }
 
-export { OllamaEmbedder, OpenAIEmbedder };
+export { MlxEmbedder };
