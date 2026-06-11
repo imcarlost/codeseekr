@@ -57,6 +57,30 @@ Re-running `index` is always safe; only changed files are re-embedded. See
 > Not linking globally? Use `node dist/cli.js …` and
 > `node dist/mcp/server.js` instead.
 
+### Use it as a Claude Code plugin
+
+Codeseekr ships as a Claude Code plugin: a `.claude-plugin/plugin.json` manifest,
+a `.mcp.json` that registers the `codeseekr` MCP server, and a `codeseekr` skill
+that teaches the agent when and how to index and search. It is published through
+the [mach-marketplace](https://github.com/bcilabs/mach-marketplace).
+
+```text
+/plugin marketplace add bcilabs/mach-marketplace
+/plugin install codeseekr@mach-marketplace
+```
+
+The plugin launches the `codeseekr-mcp` binary, so build and link it once first
+(see [Install & build](#install--build))—`npm install && npm run build && npm link`.
+Then index and search by prompting your agent naturally; the bundled skill drives
+the MCP tools (`codeseekr_index`, `codeseekr_search`, `codeseekr_reindex`,
+`codeseekr_list_repos`, `codeseekr_status`).
+
+For local plugin development without installing, load this repo directly:
+
+```bash
+claude --plugin-dir .
+```
+
 ## How it works
 
 ```

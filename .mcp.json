@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "codeseekr": {
+      "command": "codeseekr-mcp",
+      "args": [],
+      "env": {}
+    }
+  }
+}
