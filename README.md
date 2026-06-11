@@ -10,6 +10,53 @@ Everything runs on your machine: chunking, embeddings (a native
 store, and search. No code ever leaves your laptop — there is no server to run
 and no cloud provider.
 
+## Getting started
+
+**Prerequisites:** an Apple Silicon Mac, Node.js ≥ 20, and `python3` on your
+`PATH`. Nothing else — codeseekr provisions its own embedding runtime
+(`mlx-embeddings` + the model) into a managed virtualenv on first use. See
+[Requirements](#requirements) for details.
+
+First, build and link the CLI:
+
+```bash
+npm install && npm run build
+npm link            # puts `codeseekr` and `codeseekr-mcp` on your PATH
+```
+
+### Use it from an AI agent (MCP)
+
+Register the MCP server with your agent, then ask it to index a repo and search.
+
+```bash
+# Claude Code:
+claude mcp add codeseekr -- codeseekr-mcp
+```
+
+That's it — the server is self-contained. Now prompt your agent naturally:
+
+> *Index ~/work/api with codeseekr, then find where we validate JWTs.*
+
+The agent calls `codeseekr_index` (the **first** index provisions the embedding
+runtime and downloads the model — a one-time setup of a few minutes), then
+`codeseekr_search`. See [MCP server](#mcp-server-for-claude-code--other-agents)
+for the full tool list and manual client config.
+
+### Use it from the terminal (CLI)
+
+```bash
+codeseekr index ~/work/api               # index a repo (first run sets things up)
+codeseekr search "where do we validate JWTs?"
+codeseekr search "retry logic" -k 5 --repo api
+codeseekr status                         # what's indexed
+```
+
+Re-running `index` is always safe — only changed files are re-embedded. See
+[CLI usage](#cli-usage) for every command.
+
+> Not linking globally? Use `node dist/cli.js …` and
+> `node dist/mcp/server.js` instead.
+
 ## How it works
 
 ```
