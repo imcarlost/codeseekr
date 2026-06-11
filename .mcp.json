@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "codeseekr": {
-      "command": "codeseekr-mcp",
-      "args": [],
+      "command": "npx",
+      "args": ["-y", "-p", "codeseekr", "codeseekr-mcp"],
       "env": {}
     }
   }

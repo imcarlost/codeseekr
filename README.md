@@ -69,13 +69,18 @@ the [mach-marketplace](https://github.com/bcilabs/mach-marketplace).
 /plugin install codeseekr@mach-marketplace
 ```
 
-The plugin launches the `codeseekr-mcp` binary, so build and link it once first
-(see [Install & build](#install--build))—`npm install && npm run build && npm link`.
-Then index and search by prompting your agent naturally; the bundled skill drives
-the MCP tools (`codeseekr_index`, `codeseekr_search`, `codeseekr_reindex`,
-`codeseekr_list_repos`, `codeseekr_status`).
+The plugin is self-contained: its `.mcp.json` starts the server with
+`npx -y -p codeseekr codeseekr-mcp`, so installing the plugin needs no manual
+build or `npm link`—npx fetches the published `codeseekr` package on first run.
+(Apple Silicon, Node ≥ 20, and `python3` are still required; see
+[Requirements](#requirements).) Then index and search by prompting your agent
+naturally; the bundled skill drives the MCP tools (`codeseekr_index`,
+`codeseekr_search`, `codeseekr_reindex`, `codeseekr_list_repos`,
+`codeseekr_status`).
 
-For local plugin development without installing, load this repo directly:
+For local plugin development against your working copy, build and link first
+(`npm install && npm run build && npm link`) so npx resolves the local binary,
+then load this repo directly:
 
 ```bash
 claude --plugin-dir .
