@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "codeseekr",
+  "description": "Local-first semantic code search for AI agents",
+  "owner": {
+    "name": "bcilabs"
+  },
+  "plugins": [
+    {
+      "name": "codeseekr",
+      "description": "Local-first semantic code search for AI agents. Bundles the codeseekr MCP server (AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, native MLX embeddings) so Claude can index and search one or many repos in natural language, fully on-device.",
+      "source": "./",
+      "category": "search"
+    }
+  ]
+}
