@@ -1,0 +1,21 @@
+{
+  "name": "codeseekr",
+  "description": "Local-first semantic code search for AI agents. Bundles the codeseekr MCP server (AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, native MLX embeddings) so Claude can index and search one or many repos in natural language, fully on-device.",
+  "version": "0.1.0",
+  "author": {
+    "name": "bcilabs"
+  },
+  "homepage": "https://github.com/bcilabs/codeseekr",
+  "repository": "https://github.com/bcilabs/codeseekr",
+  "license": "MIT",
+  "keywords": [
+    "code-search",
+    "semantic-search",
+    "mcp",
+    "embeddings",
+    "mlx",
+    "local-first",
+    "rag"
+  ],
+  "mcpServers": "./.mcp.json"
+}
