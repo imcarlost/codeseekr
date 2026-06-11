@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "codeseekr": {
-      "command": "npx",
-      "args": ["-y", "-p", "codeseekr", "codeseekr-mcp"],
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/codeseekr-mcp.js"],
       "env": {}
     }
   }

@@ -10,7 +10,7 @@ const program = new Command();
 program
   .name("codeseekr")
   .description("Local-first semantic code search — AST chunks, hybrid BM25 + dense, sqlite-vec.")
-  .version("0.1.0")
+  .version("1.2.0")
   .option("--data-dir <dir>", "directory for the index database");
 
 /** Build a Codeseekr instance honoring the global --data-dir flag. */

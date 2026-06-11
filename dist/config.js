@@ -1,0 +1,76 @@
+import path from "node:path";
+import os from "node:os";
+import fs from "node:fs";
+const DEFAULTS = {
+    dataDir: path.join(process.cwd(), ".codeseekr"),
+    embedding: {
+        model: "mlx-community/Qwen3-Embedding-8B-4bit-DWQ",
+        python: "python3",
+        autoSetup: true,
+        batchSize: 16,
+        maxLength: 1024,
+        queryInstruction: "Given a code search query, retrieve relevant code chunks that satisfy it",
+    },
+    chunking: {
+        maxChars: 1800,
+        minChars: 24,
+    },
+    search: {
+        candidates: 50,
+        rrfK: 60,
+    },
+};
+/**
+ * Resolve config from (lowest→highest precedence):
+ * defaults → ~/.codeseekr/config.json → ./codeseekr.config.json → env vars → overrides.
+ */
+export function loadConfig(overrides = {}) {
+    const cfg = structuredClone(DEFAULTS);
+    for (const file of [
+        path.join(os.homedir(), ".codeseekr", "config.json"),
+        path.join(process.cwd(), "codeseekr.config.json"),
+    ]) {
+        if (fs.existsSync(file)) {
+            try {
+                deepMerge(cfg, JSON.parse(fs.readFileSync(file, "utf8")));
+            }
+            catch (err) {
+                console.warn(`codeseekr: ignoring invalid config ${file}: ${err.message}`);
+            }
+        }
+    }
+    // Environment overrides (handy for MCP launches and CI).
+    const env = process.env;
+    if (env.CODESEEKR_DATA_DIR)
+        cfg.dataDir = env.CODESEEKR_DATA_DIR;
+    if (env.CODESEEKR_MODEL)
+        cfg.embedding.model = env.CODESEEKR_MODEL;
+    if (env.CODESEEKR_PYTHON)
+        cfg.embedding.python = env.CODESEEKR_PYTHON;
+    if (env.CODESEEKR_AUTO_SETUP)
+        cfg.embedding.autoSetup = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_SETUP);
+    deepMerge(cfg, overrides);
+    cfg.dataDir = path.resolve(cfg.dataDir);
+    return cfg;
+}
+/** Path to the sqlite database file for a given config. */
+export function dbPath(cfg) {
+    return path.join(cfg.dataDir, "seekr.db");
+}
+function deepMerge(target, source) {
+    if (!source || typeof source !== "object")
+        return;
+    for (const [key, value] of Object.entries(source)) {
+        if (value === undefined)
+            continue;
+        if (value && typeof value === "object" && !Array.isArray(value)) {
+            if (typeof target[key] !== "object" || target[key] === null)
+                target[key] = {};
+            deepMerge(target[key], value);
+        }
+        else {
+            target[key] = value;
+        }
+    }
+}
+//# sourceMappingURL=config.js.map
