@@ -63,17 +63,26 @@ function stubSeekr(overrides: Partial<Codeseekr> = {}): Codeseekr {
     reindexAll: async () => [],
     listRepos: () => [],
     stats: () => ({ repos: 0, files: 0, chunks: 0, model: null, dims: 0 }),
+    runtimeReady: () => true,
+    isIndexed: () => true,
     config: { dataDir: "/tmp/.codeseekr" },
     ...overrides,
   } as unknown as Codeseekr;
 }
 
-test("registerTools: registers all five codeseekr tools", () => {
+test("registerTools: registers every codeseekr tool", () => {
   const { server, tools } = fakeServer();
   registerTools(server, stubSeekr());
   assert.deepEqual(
     [...tools.keys()].sort(),
-    ["codeseekr_index", "codeseekr_list_repos", "codeseekr_reindex", "codeseekr_search", "codeseekr_status"],
+    [
+      "codeseekr_index",
+      "codeseekr_list_repos",
+      "codeseekr_reindex",
+      "codeseekr_search",
+      "codeseekr_setup",
+      "codeseekr_status",
+    ],
   );
 });
 
@@ -123,6 +132,58 @@ test("codeseekr_reindex: reports when nothing is registered", async () => {
   registerTools(server, stubSeekr());
   const res = await tools.get("codeseekr_reindex")!({});
   assert.equal(res.content[0].text, "No repositories registered.");
+});
+
+test("codeseekr_index: refuses when the runtime is not set up", async () => {
+  const { server, tools } = fakeServer();
+  registerTools(server, stubSeekr({ runtimeReady: () => false }));
+  const res: any = await tools.get("codeseekr_index")!({ path: "/repo" });
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /not set up yet/);
+  assert.match(res.content[0].text, /codeseekr_setup/);
+});
+
+test("codeseekr_index: streams progress notifications when a token is provided", async () => {
+  const { server, tools } = fakeServer();
+  registerTools(
+    server,
+    stubSeekr({
+      indexRepo: (async (_path: string, opts: any) => {
+        opts?.onProgress?.({ phase: "embed", repo: "api", filesDone: 1, filesTotal: 2, chunks: 3, currentFile: "a.ts" });
+        return { repo: { name: "api" }, chunks: 3, filesChanged: 1, filesScanned: 5, filesDeleted: 0, skipped: 4 };
+      }) as Codeseekr["indexRepo"],
+    }),
+  );
+  const sent: any[] = [];
+  const extra = { _meta: { progressToken: 7 }, sendNotification: async (n: any) => void sent.push(n) };
+  await tools.get("codeseekr_index")!({ path: "/repo" }, extra);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].params.progressToken, 7);
+  assert.match(sent[0].params.message, /Embedding api: 1\/2 files, 3 chunks — a\.ts/);
+});
+
+test("codeseekr_search: refuses when the runtime is not set up", async () => {
+  const { server, tools } = fakeServer();
+  registerTools(server, stubSeekr({ runtimeReady: () => false }));
+  const res: any = await tools.get("codeseekr_search")!({ query: "jwt" });
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /not set up yet/);
+});
+
+test("codeseekr_search: refuses when nothing has been indexed", async () => {
+  const { server, tools } = fakeServer();
+  registerTools(server, stubSeekr({ isIndexed: () => false }));
+  const res: any = await tools.get("codeseekr_search")!({ query: "jwt" });
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /Nothing has been indexed yet/);
+});
+
+test("codeseekr_reindex: refuses when the runtime is not set up", async () => {
+  const { server, tools } = fakeServer();
+  registerTools(server, stubSeekr({ runtimeReady: () => false }));
+  const res: any = await tools.get("codeseekr_reindex")!({});
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /not set up yet/);
 });
 
 test("codeseekr_list_repos: prompts to index when empty", async () => {

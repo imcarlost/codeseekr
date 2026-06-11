@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requireSetup } from "./guards.js";
 /** `codeseekr_reindex` — incrementally re-index every registered repository. */
 export function registerReindex(server, seekr) {
     server.registerTool("codeseekr_reindex", {
@@ -8,6 +9,10 @@ export function registerReindex(server, seekr) {
             force: z.boolean().optional().describe("Re-embed everything."),
         },
     }, async ({ force }) => {
+        // Guard: re-indexing re-embeds files, so the runtime must be set up first.
+        const notReady = requireSetup(seekr);
+        if (notReady)
+            return notReady;
         const results = await seekr.reindexAll({ force });
         if (results.length === 0) {
             return { content: [{ type: "text", text: "No repositories registered." }] };

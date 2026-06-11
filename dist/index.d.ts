@@ -39,5 +39,14 @@ export declare class Codeseekr {
         model?: string;
         dims?: number;
     };
+    /**
+     * Whether the embedding runtime is provisioned (a Python interpreter can
+     * import `mlx_embeddings`). Read-only: it never creates a venv or installs
+     * anything — that is what `codeseekr setup` / the `codeseekr_setup` tool do.
+     * Indexing and search both embed text, so they require this to be true.
+     */
+    runtimeReady(): boolean;
+    /** Whether at least one chunk has been indexed and is therefore searchable. */
+    isIndexed(): boolean;
     close(): void;
 }

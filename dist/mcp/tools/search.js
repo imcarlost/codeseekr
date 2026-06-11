@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { formatResults } from "../format.js";
+import { requireSetup, requireIndex } from "./guards.js";
 /** `codeseekr_search` — hybrid semantic + keyword search across indexed repos. */
 export function registerSearch(server, seekr) {
     server.registerTool("codeseekr_search", {
@@ -14,6 +15,13 @@ export function registerSearch(server, seekr) {
                 .describe("Restrict to these repo names; omit to search all."),
         },
     }, async ({ query, limit, repos }) => {
+        // Guard: search embeds the query, then ranks against indexed chunks.
+        const notReady = requireSetup(seekr);
+        if (notReady)
+            return notReady;
+        const notIndexed = requireIndex(seekr);
+        if (notIndexed)
+            return notIndexed;
         const results = await seekr.search(query, { limit: limit ?? 10, repos });
         return { content: [{ type: "text", text: formatResults(query, results) }] };
     });

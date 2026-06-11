@@ -2,6 +2,7 @@ import type { EmbeddingProvider, CodeseekrConfig, Repo, SearchResult } from "./t
 import { loadConfig, dbPath } from "./config.js";
 import { Store } from "./storage/store.js";
 import { createEmbedder } from "./embedding/index.js";
+import { findReadyPython } from "./embedding/pyenv.js";
 import { Indexer, type IndexResult, type ProgressFn } from "./indexer/indexer.js";
 import { HybridSearch, type SearchOptions } from "./search/hybrid.js";
 
@@ -64,6 +65,23 @@ export class Codeseekr {
 
   stats() {
     return this.store.stats();
+  }
+
+  /**
+   * Whether the embedding runtime is provisioned (a Python interpreter can
+   * import `mlx_embeddings`). Read-only: it never creates a venv or installs
+   * anything — that is what `codeseekr setup` / the `codeseekr_setup` tool do.
+   * Indexing and search both embed text, so they require this to be true.
+   */
+  runtimeReady(): boolean {
+    return (
+      findReadyPython({ python: this.config.embedding.python, dataDir: this.config.dataDir }) !== null
+    );
+  }
+
+  /** Whether at least one chunk has been indexed and is therefore searchable. */
+  isIndexed(): boolean {
+    return this.store.stats().chunks > 0;
   }
 
   close(): void {

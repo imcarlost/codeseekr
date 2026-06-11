@@ -2,6 +2,7 @@
 import path from "node:path";
 import { Command } from "commander";
 import { Codeseekr } from "./index.js";
+import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
 const program = new Command();
 program
@@ -23,6 +24,44 @@ function makeDashboard(seekr) {
         endpoint: "local · Apple Silicon",
     });
 }
+program
+    .command("setup")
+    .description("Provision the Python embedding runtime and warm up the model. Run once before indexing.")
+    .action(async () => {
+    const seekr = makeCodeseekr();
+    const cfg = seekr.config;
+    try {
+        console.log("Setting up codeseekr embedding runtime…");
+        // Step 1: Python environment (mlx-embeddings importable).
+        if (seekr.runtimeReady()) {
+            console.log("  ✓ Python env already provisioned (mlx-embeddings importable).");
+        }
+        else {
+            console.log("  Provisioning Python env (first run installs mlx-embeddings — may take a few minutes)…");
+            ensurePythonEnv({
+                python: cfg.embedding.python,
+                dataDir: cfg.dataDir,
+                autoSetup: true,
+                log: (m) => console.log(`  ${m}`),
+            });
+            if (!seekr.runtimeReady()) {
+                fail("Python env provisioning finished but mlx_embeddings still cannot be imported.");
+            }
+            console.log("  ✓ Python env ready.");
+        }
+        // Step 2: warm up the embedding model (downloads weights on first run).
+        console.log(`  Loading model ${cfg.embedding.model} (first run downloads weights — can take several minutes)…`);
+        const dim = await seekr.embedder.dimensions();
+        console.log(`  ✓ Model loaded (${dim}-dim).`);
+        console.log("Setup complete. You can now run `codeseekr index <path>`.");
+    }
+    catch (err) {
+        fail(err.message);
+    }
+    finally {
+        seekr.close();
+    }
+});
 program
     .command("index")
     .description("Index one or more repositories (incremental by default).")
@@ -64,6 +103,10 @@ program
     .action(async (queryParts, opts) => {
     const seekr = makeCodeseekr();
     try {
+        if (!seekr.isIndexed()) {
+            console.log("Nothing indexed yet. Run `codeseekr index <path>` first.");
+            return;
+        }
         const query = queryParts.join(" ");
         const results = await seekr.search(query, { limit: opts.limit, repos: opts.repo });
         if (opts.json) {

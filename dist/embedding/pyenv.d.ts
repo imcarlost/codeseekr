@@ -1,8 +1,33 @@
 /**
- * Python packages the MLX worker needs. Kept unpinned for a proof of concept;
- * pin here (e.g. "mlx-embeddings==x.y.z") for reproducible installs.
+ * Python packages the MLX worker needs, pinned for reproducible installs.
+ * Unpinned, pip can wander into a multi-minute dependency-resolution backtrack
+ * (mlx-embeddings → mlx-vlm → scipy), so keep this pinned to a known-good set.
  */
 export declare const PY_REQUIREMENTS: string[];
+/**
+ * Minimum Python the embedding runtime supports. mlx-embeddings pulls
+ * mlx-vlm → scipy>=1.15.3, which ships no wheels for Python <3.10; on an older
+ * interpreter pip backtracks for many minutes and never resolves. Gate on this
+ * so we fail fast with an actionable message instead of hanging.
+ */
+export declare const MIN_PYTHON: readonly [number, number];
+export interface PythonResolution {
+    /** A usable interpreter ≥ MIN_PYTHON, when found. */
+    python?: string;
+    /** Its [major, minor] version, when found. */
+    version?: [number, number];
+    /** Actionable error when only too-old interpreters exist. */
+    error?: string;
+}
+/** Return an interpreter's [major, minor], or null if it can't be run. */
+export declare function pythonVersion(python: string): [number, number] | null;
+/**
+ * Find a Python ≥ MIN_PYTHON to build the managed venv from. Prefers `preferred`
+ * (e.g. config.embedding.python), then well-known versioned names on PATH.
+ * Returns an actionable error when only too-old interpreters exist — notably
+ * macOS system `python3` (3.9), which dooms the mlx-embeddings install.
+ */
+export declare function resolvePython(preferred: string): PythonResolution;
 export interface PyEnvOptions {
     /** Preferred interpreter (config.embedding.python). */
     python: string;
@@ -24,3 +49,14 @@ export interface PyEnvOptions {
  * interpreter and lets the worker surface its own actionable error.
  */
 export declare function ensurePythonEnv(opts: PyEnvOptions): string;
+/**
+ * Find a Python interpreter that can already import `mlx_embeddings`, without
+ * provisioning anything (no venv creation, no pip install). Prefers the
+ * configured interpreter, then a previously-provisioned managed venv. Returns
+ * null when the embedding runtime has not been set up yet — use this for
+ * read-only readiness checks (e.g. "is codeseekr set up?").
+ */
+export declare function findReadyPython(opts: {
+    python: string;
+    dataDir: string;
+}): string | null;

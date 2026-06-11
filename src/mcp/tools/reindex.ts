@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Codeseekr } from "../../index.js";
+import { requireSetup } from "./guards.js";
 
 /** `codeseekr_reindex` — incrementally re-index every registered repository. */
 export function registerReindex(server: McpServer, seekr: Codeseekr): void {
@@ -14,6 +15,10 @@ export function registerReindex(server: McpServer, seekr: Codeseekr): void {
       },
     },
     async ({ force }) => {
+      // Guard: re-indexing re-embeds files, so the runtime must be set up first.
+      const notReady = requireSetup(seekr);
+      if (notReady) return notReady;
+
       const results = await seekr.reindexAll({ force });
       if (results.length === 0) {
         return { content: [{ type: "text", text: "No repositories registered." }] };

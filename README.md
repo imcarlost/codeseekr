@@ -160,6 +160,9 @@ codeseekr --help
 ## CLI usage
 
 ```bash
+# One-time: provision the embedding runtime and warm up the model
+codeseekr setup
+
 # Index the current directory (no path needed; equivalent to `codeseekr index .`)
 codeseekr index
 # …or pass one or more explicit paths
@@ -211,16 +214,22 @@ Or add it manually to your MCP client config:
 ```
 
 The server bundles its embedding runtime: the Python worker ships inside the
-package, and the first `codeseekr_index` call provisions `mlx-embeddings` and
-downloads the model automatically (a one-time setup that can take a few
-minutes; progress is logged to stderr). No separate service to run.
+package. Call `codeseekr_setup` once to provision `mlx-embeddings` and download
+the model (a one-time setup that can take a few minutes; progress is streamed as
+MCP progress notifications). No separate service to run.
+
+The tools guard their own preconditions so agents get an actionable message
+instead of a cryptic failure: `codeseekr_index`/`codeseekr_reindex` refuse until
+`codeseekr_setup` has run, and `codeseekr_search` refuses until something has
+been indexed.
 
 Exposed tools:
 
 | Tool                | Purpose                                            |
 | ------------------- | -------------------------------------------------- |
+| `codeseekr_setup`      | Provision the Python runtime and warm up the model |
 | `codeseekr_search`     | Hybrid search; returns chunks with paths + lines   |
-| `codeseekr_index`      | Index / incrementally re-index a repo by path      |
+| `codeseekr_index`      | Index / incrementally re-index a repo by path (streams progress) |
 | `codeseekr_reindex`    | Refresh all registered repos                        |
 | `codeseekr_list_repos` | List registered repositories                        |
 | `codeseekr_status`     | Index statistics and embedding model               |
