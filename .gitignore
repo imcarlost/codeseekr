@@ -7,3 +7,4 @@ dist/
 .codeseekr/
 *.seekr.db
 *.seekr.db-*
+.claude/
