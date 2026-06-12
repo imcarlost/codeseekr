@@ -13,6 +13,8 @@ const DEFAULTS: CodeseekrConfig = {
     maxLength: 1024,
     queryInstruction:
       "Given a code search query, retrieve relevant code chunks that satisfy it",
+    warmServer: true,
+    idleTimeoutMs: 180_000,
   },
   chunking: {
     maxChars: 1800,
@@ -21,6 +23,9 @@ const DEFAULTS: CodeseekrConfig = {
   search: {
     candidates: 50,
     rrfK: 60,
+    maxPerFile: 2,
+    docPenalty: 0.55,
+    testPenalty: 0.7,
   },
 };
 
@@ -50,6 +55,11 @@ export function loadConfig(overrides: Partial<CodeseekrConfig> = {}): CodeseekrC
   if (env.CODESEEKR_MODEL) cfg.embedding.model = env.CODESEEKR_MODEL;
   if (env.CODESEEKR_PYTHON) cfg.embedding.python = env.CODESEEKR_PYTHON;
   if (env.CODESEEKR_AUTO_SETUP) cfg.embedding.autoSetup = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_SETUP);
+  if (env.CODESEEKR_WARM_SERVER) cfg.embedding.warmServer = !/^(0|false|no)$/i.test(env.CODESEEKR_WARM_SERVER);
+  if (env.CODESEEKR_EMBED_IDLE_MS) {
+    const ms = Number(env.CODESEEKR_EMBED_IDLE_MS);
+    if (Number.isFinite(ms) && ms >= 0) cfg.embedding.idleTimeoutMs = ms;
+  }
 
   deepMerge(cfg, overrides);
   cfg.dataDir = path.resolve(cfg.dataDir);

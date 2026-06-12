@@ -30,6 +30,8 @@ export declare class Codeseekr {
         onProgress?: ProgressFn;
     }): Promise<IndexResult[]>;
     search(query: string, options?: SearchOptions): Promise<SearchResult[]>;
+    /** Fetch full chunks by id (for expanding previewed search hits). */
+    getChunks(ids: number[]): import("./types.js").StoredChunk[];
     listRepos(): Repo[];
     removeRepo(nameOrPath: string): boolean;
     stats(): {

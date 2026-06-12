@@ -39,6 +39,11 @@ export class Codeseekr {
     search(query, options) {
         return this.searcher.search(query, options);
     }
+    /** Fetch full chunks by id (for expanding previewed search hits). */
+    getChunks(ids) {
+        const map = this.store.getChunks(ids);
+        return ids.map((id) => map.get(id)).filter((c) => c !== undefined);
+    }
     listRepos() {
         return this.store.listRepos();
     }

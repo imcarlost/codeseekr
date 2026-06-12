@@ -5,16 +5,20 @@ import { requireSetup, requireIndex } from "./guards.js";
 export function registerSearch(server, seekr) {
     server.registerTool("codeseekr_search", {
         title: "Search code",
-        description: "Semantic + keyword (hybrid) search across indexed repositories. Returns code chunks with repo, file path, line range, and symbol. Use natural-language questions ('where do we validate JWTs?') or identifiers.",
+        description: "Semantic + keyword (hybrid) search across indexed repositories. Returns ranked hits: the top ones include full source, the rest a short preview, each tagged with repo/file:line, symbol, and an id. The returned code is usually enough to answer — cite the file:line directly and do NOT re-read the file or grep afterward unless you need surrounding context. Ask natural-language questions ('where do we validate JWTs?'). Pass full=true (or codeseekr_get_chunk with an id) to expand previews.",
         inputSchema: {
             query: z.string().describe("Natural-language question or keywords."),
-            limit: z.number().int().min(1).max(50).optional().describe("Max results (default 10)."),
+            limit: z.number().int().min(1).max(50).optional().describe("Max results (default 5)."),
+            full: z
+                .boolean()
+                .optional()
+                .describe("Return every hit's full source instead of previewing lower-ranked ones."),
             repos: z
                 .array(z.string())
                 .optional()
                 .describe("Restrict to these repo names; omit to search all."),
         },
-    }, async ({ query, limit, repos }) => {
+    }, async ({ query, limit, full, repos }) => {
         // Guard: search embeds the query, then ranks against indexed chunks.
         const notReady = requireSetup(seekr);
         if (notReady)
@@ -22,8 +26,9 @@ export function registerSearch(server, seekr) {
         const notIndexed = requireIndex(seekr);
         if (notIndexed)
             return notIndexed;
-        const results = await seekr.search(query, { limit: limit ?? 10, repos });
-        return { content: [{ type: "text", text: formatResults(query, results) }] };
+        const results = await seekr.search(query, { limit: limit ?? 5, repos });
+        const text = formatResults(query, results, full ? { fullCount: results.length } : {});
+        return { content: [{ type: "text", text }] };
     });
 }
 //# sourceMappingURL=search.js.map

@@ -5,13 +5,14 @@ import { Codeseekr } from "./index.js";
 import type { IndexResult, SearchResult } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
+import { formatResults } from "./mcp/format.js";
 
 const program = new Command();
 
 program
   .name("codeseekr")
   .description("Local-first semantic code search — AST chunks, hybrid BM25 + dense, sqlite-vec.")
-  .version("1.2.0")
+  .version("1.5.0")
   .option("--data-dir <dir>", "directory for the index database");
 
 /** Build a Codeseekr instance honoring the global --data-dir flag. */
@@ -102,7 +103,7 @@ program
   .command("search")
   .description("Hybrid semantic search across the index.")
   .argument("<query...>", "natural-language or keyword query")
-  .option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 10)
+  .option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5)
   .option("-r, --repo <names...>", "restrict to these repo names")
   .option("--json", "output JSON")
   .option("--full", "print full chunk content (default: a snippet)")
@@ -209,34 +210,8 @@ function printResults(query: string, results: SearchResult[], full: boolean): vo
     return;
   }
   console.log(`\nTop ${results.length} result(s) for "${query}":\n`);
-  results.forEach((r, i) => {
-    const loc = `${r.repoName}/${r.relPath}:${r.startLine}-${r.endLine}`;
-    const sym = r.symbol ? `  ${r.symbol}` : "";
-    const ranks = [
-      r.denseRank ? `dense#${r.denseRank}` : null,
-      r.bm25Rank ? `bm25#${r.bm25Rank}` : null,
-    ]
-      .filter(Boolean)
-      .join(" ");
-    console.log(`${i + 1}. ${loc}  [${r.language} ${r.kind}]${sym}`);
-    console.log(`   score ${r.score.toFixed(4)}  ${ranks}`);
-    const body = full ? r.content : snippet(r.content, 6);
-    console.log(indent(body, "   │ "));
-    console.log("");
-  });
-}
-
-function snippet(text: string, maxLines: number): string {
-  const lines = text.split("\n");
-  if (lines.length <= maxLines) return text;
-  return lines.slice(0, maxLines).join("\n") + `\n… (+${lines.length - maxLines} lines)`;
-}
-
-function indent(text: string, prefix: string): string {
-  return text
-    .split("\n")
-    .map((l) => prefix + l)
-    .join("\n");
+  console.log(formatResults(query, results, full ? { fullCount: results.length } : {}));
+  console.log("");
 }
 
 function summaryLine(r: IndexResult): string {

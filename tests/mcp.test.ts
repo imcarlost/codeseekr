@@ -12,8 +12,9 @@ test("formatResults: empty results", () => {
   assert.equal(formatResults("jwt", []), 'No results for "jwt".');
 });
 
-test("formatResults: renders path, line range, symbol, and a fenced body", () => {
+test("formatResults: renders path, line range, symbol, id, and a fenced body", () => {
   const hit: SearchResult = {
+    id: 99,
     repoName: "api",
     relPath: "src/auth.ts",
     startLine: 10,
@@ -26,8 +27,29 @@ test("formatResults: renders path, line range, symbol, and a fenced body", () =>
   } as SearchResult;
 
   const out = formatResults("jwt", [hit]);
-  assert.match(out, /1\. api\/src\/auth\.ts:10-20 — verifyJwt \[typescript function\] \(score 0\.4242\)/);
+  assert.match(out, /1\. api\/src\/auth\.ts:10-20 — verifyJwt \[typescript function\] \(score 0\.4242, id 99\)/);
+  // The top hits (within fullCount) carry their full source body.
   assert.match(out, /```typescript\nconst ok = true;\n```/);
+});
+
+test("formatResults: previews hits beyond fullCount with an elision marker", () => {
+  const mk = (id: number): SearchResult =>
+    ({
+      id,
+      repoName: "api",
+      relPath: `src/f${id}.ts`,
+      startLine: 1,
+      endLine: 6,
+      language: "typescript",
+      kind: "block",
+      score: 0.1,
+      content: "a\nb\nc\nd\ne\nf",
+    }) as SearchResult;
+
+  const out = formatResults("q", [mk(1), mk(2), mk(3)], { fullCount: 1, snippetLines: 2 });
+  // First hit full; later hits truncated to snippetLines with an expand hint.
+  assert.match(out, /```typescript\na\nb\nc\nd\ne\nf\n```/);
+  assert.match(out, /… \+4 more lines \(expand with codeseekr_get_chunk\)/);
 });
 
 test("fence: wraps content in a language-tagged code fence", () => {
@@ -76,6 +98,7 @@ test("registerTools: registers every codeseekr tool", () => {
   assert.deepEqual(
     [...tools.keys()].sort(),
     [
+      "codeseekr_get_chunk",
       "codeseekr_index",
       "codeseekr_list_repos",
       "codeseekr_reindex",
@@ -104,7 +127,7 @@ test("codeseekr_search: passes limit/repos through and formats hits", async () =
   assert.equal(res.content[0].text, 'No results for "jwt".');
 });
 
-test("codeseekr_search: defaults limit to 10 when omitted", async () => {
+test("codeseekr_search: defaults limit to 5 when omitted", async () => {
   let captured: any;
   const { server, tools } = fakeServer();
   registerTools(
@@ -117,7 +140,30 @@ test("codeseekr_search: defaults limit to 10 when omitted", async () => {
     }),
   );
   await tools.get("codeseekr_search")!({ query: "x" });
-  assert.equal(captured.limit, 10);
+  assert.equal(captured.limit, 5);
+});
+
+test("codeseekr_get_chunk: returns full source for the given ids", async () => {
+  const { server, tools } = fakeServer();
+  registerTools(
+    server,
+    stubSeekr({
+      getChunks: ((ids: number[]) =>
+        ids.map((id) => ({
+          id,
+          repoName: "api",
+          relPath: "src/auth.ts",
+          startLine: 1,
+          endLine: 2,
+          language: "typescript",
+          kind: "function",
+          content: "const ok = true;",
+        }))) as unknown as Codeseekr["getChunks"],
+    }),
+  );
+  const res = await tools.get("codeseekr_get_chunk")!({ ids: [99] });
+  assert.match(res.content[0].text, /api\/src\/auth\.ts:1-2 .* \(id 99\)/);
+  assert.match(res.content[0].text, /```typescript\nconst ok = true;\n```/);
 });
 
 test("codeseekr_index: summarizes the index result", async () => {

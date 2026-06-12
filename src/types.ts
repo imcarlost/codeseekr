@@ -82,6 +82,14 @@ export interface CodeseekrConfig {
      * recommended usage, to sharpen retrieval. Documents are embedded as-is.
      */
     queryInstruction: string;
+    /**
+     * Serve embeddings from a shared warm daemon that loads the model once and
+     * is reused across CLI invocations and the MCP server, instead of reloading
+     * the model per process. Falls back to in-process embedding if it can't start.
+     */
+    warmServer: boolean;
+    /** Unload the warm daemon's model this many ms after the last request. */
+    idleTimeoutMs: number;
   };
   chunking: {
     /** Soft max characters per chunk before a large AST node is split. */
@@ -94,5 +102,12 @@ export interface CodeseekrConfig {
     candidates: number;
     /** RRF damping constant. */
     rrfK: number;
+    /** Max chunks returned from any single file (collapses near-duplicates). */
+    maxPerFile: number;
+    /** Score multiplier for documentation files (.md/.txt/...) so prose doesn't
+     * outrank implementation for "how is X done" queries. 1 disables. */
+    docPenalty: number;
+    /** Score multiplier for test/spec files. 1 disables. */
+    testPenalty: number;
   };
 }

@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Codeseekr } from "../../index.js";
 import { registerSearch } from "./search.js";
+import { registerGetChunk } from "./getChunk.js";
 import { registerIndexRepo } from "./indexRepo.js";
 import { registerReindex } from "./reindex.js";
 import { registerListRepos } from "./listRepos.js";
@@ -11,6 +12,7 @@ import { registerSetup } from "./setup.js";
 export function registerTools(server: McpServer, seekr: Codeseekr): void {
   registerSetup(server, seekr);
   registerSearch(server, seekr);
+  registerGetChunk(server, seekr);
   registerIndexRepo(server, seekr);
   registerReindex(server, seekr);
   registerListRepos(server, seekr);

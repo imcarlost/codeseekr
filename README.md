@@ -7,8 +7,9 @@ numbers, and symbol names.
 
 Everything runs on your machine: chunking, embeddings (a native
 [MLX](https://github.com/ml-explore/mlx) model on Apple Silicon), the vector
-store, and search. No code ever leaves your laptop; there is no server to run
-and no cloud provider.
+store, and search. No code ever leaves your laptop and there is no cloud
+provider; the only "server" is a local, auto-managed embedding daemon you never
+have to start or stop.
 
 ## Getting started
 
@@ -103,14 +104,37 @@ claude --plugin-dir .
 - **Hybrid retrieval**: a dense vector search (cosine over
   [sqlite-vec](https://github.com/asg017/sqlite-vec)) and a sparse keyword search
   (SQLite **FTS5 / BM25**) run in parallel and are merged with **Reciprocal Rank
-  Fusion**, so you get both semantic recall and exact-identifier precision.
+  Fusion**, then re-ranked to demote docs/tests below implementation and
+  de-duplicated so one file can't flood the results (`maxPerFile`).
+- **Token-efficient results**: results are sized for an agent's context window —
+  the top hits carry their full source (an AST chunk is usually the whole
+  answer, so no follow-up file read is needed), the rest are previewed to a few
+  lines with an `id` you can expand via `codeseekr_get_chunk`.
 - **Incremental indexing**: files are hashed (SHA-256); only changed files are
   re-chunked and re-embedded, and deleted files are pruned automatically.
 - **Single or multi-repo**: register as many repositories as you like under one
   index and search across all of them or filter to specific repos.
-- **Local-first**: embeddings run natively via Apple's MLX framework. The
-  default is [`mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ`](https://huggingface.co/mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ),
-  loaded once into a resident Python worker. No server, no network.
+- **Local-first, warm by default**: embeddings run natively via Apple's MLX
+  framework. The default is [`mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ`](https://huggingface.co/mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ).
+  A shared **warm embedding server** loads the model once and is reused across
+  every CLI call and the MCP server, so searches stay sub-second instead of
+  paying a model reload each time; it unloads itself after an idle timeout
+  (default 3 min) to free memory. No cloud, no network.
+
+### Warm embedding server
+
+Loading the embedding model costs several seconds. To avoid paying that on every
+invocation, codeseekr runs a small background daemon (one per `dataDir` + model)
+that loads the model once and serves embeddings over a local unix socket. CLI
+commands and the MCP server both connect to it, so once it's warm a search is
+typically **sub-second** rather than a 10s cold start.
+
+The daemon is fully self-managing: the first request that needs it spawns it,
+and it shuts down and frees the model **`idleTimeoutMs` after the last request**
+(default 180000 ms / 3 min). Nothing to start or stop. If it can't run (e.g. a
+non–Apple-Silicon machine), codeseekr transparently falls back to loading the
+model in-process. Disable it entirely with `CODESEEKR_WARM_SERVER=0`, or tune
+the timeout with `CODESEEKR_EMBED_IDLE_MS`.
 
 ## Requirements
 
@@ -228,7 +252,8 @@ Exposed tools:
 | Tool                | Purpose                                            |
 | ------------------- | -------------------------------------------------- |
 | `codeseekr_setup`      | Provision the Python runtime and warm up the model |
-| `codeseekr_search`     | Hybrid search; returns chunks with paths + lines   |
+| `codeseekr_search`     | Hybrid search; returns chunks with paths + lines (top hits full, rest previewed) |
+| `codeseekr_get_chunk`  | Expand previewed hits to full source by `id`        |
 | `codeseekr_index`      | Index / incrementally re-index a repo by path (streams progress) |
 | `codeseekr_reindex`    | Refresh all registered repos                        |
 | `codeseekr_list_repos` | List registered repositories                        |
@@ -250,10 +275,18 @@ variables → programmatic overrides.
     "autoSetup": true,            // provision mlx-embeddings into a managed venv
     "batchSize": 16,
     "maxLength": 1024,
-    "queryInstruction": "Given a code search query, retrieve relevant code chunks that satisfy it"
+    "queryInstruction": "Given a code search query, retrieve relevant code chunks that satisfy it",
+    "warmServer": true,           // reuse a shared, auto-managed embedding daemon
+    "idleTimeoutMs": 180000       // unload the model 3 min after the last request
   },
   "chunking": { "maxChars": 1800, "minChars": 24 },
-  "search":   { "candidates": 50, "rrfK": 60 }
+  "search":   {
+    "candidates": 50,             // candidates pulled from each retriever before fusion
+    "rrfK": 60,                   // RRF damping constant
+    "maxPerFile": 2,              // max chunks any one file may contribute
+    "docPenalty": 0.55,           // score multiplier for docs (.md/.txt/…)
+    "testPenalty": 0.7            // score multiplier for test/spec files
+  }
 }
 ```
 
@@ -269,6 +302,8 @@ Handy environment variables:
 | `CODESEEKR_MODEL`       | Hugging Face id of the MLX embedding model        |
 | `CODESEEKR_PYTHON`      | Python interpreter that runs the MLX worker       |
 | `CODESEEKR_AUTO_SETUP`  | `0`/`false` to skip provisioning the managed venv |
+| `CODESEEKR_WARM_SERVER` | `0`/`false` to disable the warm embedding daemon  |
+| `CODESEEKR_EMBED_IDLE_MS` | Idle ms before the warm daemon unloads the model |
 
 > **Note:** the embedding model fixes the vector dimensionality of an index.
 > Changing models requires a rebuild (`rm -rf .codeseekr` then re-index); the
