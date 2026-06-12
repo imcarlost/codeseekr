@@ -10,7 +10,7 @@ const WORKER = fileURLToPath(new URL("./mlx_embed.py", import.meta.url));
  * model once, and streams batches to it over newline-delimited JSON. No data
  * ever leaves the machine, and there is no server to manage.
  *
- * The default model is Qwen3-Embedding-8B (4-bit DWQ). Dimensionality is
+ * The default model is Qwen3-Embedding-0.6B (4-bit DWQ). Dimensionality is
  * reported by the worker at startup, so swapping models needs no code change.
  */
 export class MlxEmbedder {

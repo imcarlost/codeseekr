@@ -4,7 +4,7 @@ import fs from "node:fs";
 const DEFAULTS = {
     dataDir: path.join(process.cwd(), ".codeseekr"),
     embedding: {
-        model: "mlx-community/Qwen3-Embedding-8B-4bit-DWQ",
+        model: "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ",
         python: "python3",
         autoSetup: true,
         batchSize: 16,

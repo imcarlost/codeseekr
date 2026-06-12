@@ -70,6 +70,6 @@ Incrementally re-index every registered repository.
 Repositories: 2
 Files: 380
 Chunks: 4120
-Embedding: mlx-community/Qwen3-Embedding-8B-4bit-DWQ (4096-dim)
+Embedding: mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ (1024-dim)
 Data dir: /Users/me/.codeseekr
 ```

@@ -109,7 +109,7 @@ claude --plugin-dir .
 - **Single or multi-repo**: register as many repositories as you like under one
   index and search across all of them or filter to specific repos.
 - **Local-first**: embeddings run natively via Apple's MLX framework. The
-  default is [`mlx-community/Qwen3-Embedding-8B-4bit-DWQ`](https://huggingface.co/mlx-community/Qwen3-Embedding-8B-4bit-DWQ),
+  default is [`mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ`](https://huggingface.co/mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ),
   loaded once into a resident Python worker. No server, no network.
 
 ## Requirements
@@ -245,7 +245,7 @@ variables → programmatic overrides.
 {
   "dataDir": ".codeseekr",
   "embedding": {
-    "model": "mlx-community/Qwen3-Embedding-8B-4bit-DWQ",
+    "model": "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ",
     "python": "python3",
     "autoSetup": true,            // provision mlx-embeddings into a managed venv
     "batchSize": 16,

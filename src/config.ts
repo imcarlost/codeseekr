@@ -6,7 +6,7 @@ import type { CodeseekrConfig } from "./types.js";
 const DEFAULTS: CodeseekrConfig = {
   dataDir: path.join(process.cwd(), ".codeseekr"),
   embedding: {
-    model: "mlx-community/Qwen3-Embedding-8B-4bit-DWQ",
+    model: "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ",
     python: "python3",
     autoSetup: true,
     batchSize: 16,
