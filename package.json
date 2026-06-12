@@ -22,7 +22,9 @@
     "prepare": "npm run build"
   },
   "files": [
-    "dist"
+    "dist",
+    "requirements.lock",
+    "requirements.txt"
   ],
   "engines": {
     "node": ">=20"

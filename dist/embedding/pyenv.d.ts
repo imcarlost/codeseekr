@@ -1,15 +1,19 @@
 /**
- * Python packages the MLX worker needs, pinned for reproducible installs.
- * Unpinned, pip can wander into a multi-minute dependency-resolution backtrack
- * (mlx-embeddings → mlx-vlm → scipy), so keep this pinned to a known-good set.
+ * Absolute path to the bundled, fully-pinned lockfile (`requirements.lock` at
+ * the package root) — the complete transitive closure of the MLX embedding
+ * runtime. autoSetup installs *exactly* this set with `--no-deps`, so every
+ * machine gets a byte-for-byte reproducible env and pip never resolves (and so
+ * never backtracks). Resolved relative to this module so it works in dev
+ * (`src/`), packaged (`dist/`), and after the plugin is git-cloned.
  */
-export declare const PY_REQUIREMENTS: string[];
+export declare function lockfilePath(): string;
 /**
- * Minimum Python the embedding runtime supports. mlx-embeddings pulls
- * mlx-vlm → scipy>=1.15.3, which ships no wheels for Python <3.10; on an older
- * interpreter pip backtracks for many minutes and never resolves. Gate on this
- * so we fail fast with an actionable message instead of hanging.
+ * Python the embedding runtime is pinned to. The bundled lockfile is the exact
+ * macOS-arm64 / CPython 3.12 wheel closure, so the managed venv is built with
+ * 3.12 to match. MIN_PYTHON is the floor honored for an explicit
+ * CODESEEKR_PYTHON override; the default path always targets 3.12.
  */
+export declare const TARGET_PYTHON: readonly [number, number];
 export declare const MIN_PYTHON: readonly [number, number];
 export interface PythonResolution {
     /** A usable interpreter ≥ MIN_PYTHON, when found. */

@@ -5,7 +5,7 @@ import path from "node:path";
 import fs from "node:fs";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Codeseekr } from "../../index.js";
-import { PY_REQUIREMENTS, resolvePython, pythonVersion, MIN_PYTHON } from "../../embedding/pyenv.js";
+import { lockfilePath, resolvePython, pythonVersion, MIN_PYTHON } from "../../embedding/pyenv.js";
 
 const WORKER = fileURLToPath(new URL("../../embedding/mlx_embed.py", import.meta.url));
 
@@ -245,12 +245,15 @@ export function registerSetup(server: McpServer, seekr: Codeseekr): void {
         }
 
         // ── Step 3: pip install ────────────────────────────────────────────────
-        notify(2, `Step 2/4: Installing ${PY_REQUIREMENTS.join(", ")} (first run only — may take a few minutes) …`);
+        const lock = lockfilePath();
+        notify(2, `Step 2/4: Installing the pinned MLX runtime from ${path.basename(lock)} (first run only — may take a few minutes) …`);
         try {
-          await runPip(python, ["install", "--upgrade", ...PY_REQUIREMENTS], (line) => {
+          // --no-deps: the lockfile is the complete, pinned closure — install it
+          // verbatim so pip never resolves (and never backtracks).
+          await runPip(python, ["install", "--no-deps", "-r", lock], (line) => {
             notify(2, `  pip: ${line}`);
           });
-          notify(2, "  ✓ mlx-embeddings installed");
+          notify(2, "  ✓ MLX embedding runtime installed");
         } catch (e) {
           return {
             content: [

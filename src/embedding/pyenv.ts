@@ -1,24 +1,46 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 
 /**
- * Python packages the MLX worker needs, pinned for reproducible installs.
- * Unpinned, pip can wander into a multi-minute dependency-resolution backtrack
- * (mlx-embeddings → mlx-vlm → scipy), so keep this pinned to a known-good set.
+ * Absolute path to the bundled, fully-pinned lockfile (`requirements.lock` at
+ * the package root) — the complete transitive closure of the MLX embedding
+ * runtime. autoSetup installs *exactly* this set with `--no-deps`, so every
+ * machine gets a byte-for-byte reproducible env and pip never resolves (and so
+ * never backtracks). Resolved relative to this module so it works in dev
+ * (`src/`), packaged (`dist/`), and after the plugin is git-cloned.
  */
-export const PY_REQUIREMENTS = ["mlx-embeddings==0.0.5"];
+export function lockfilePath(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 6; i++) {
+    const candidate = path.join(dir, "requirements.lock");
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) break; // reached filesystem root
+    dir = parent;
+  }
+  throw new Error(
+    `codeseekr: bundled requirements.lock not found near ${fileURLToPath(import.meta.url)}. ` +
+      `Reinstall the package — the pinned MLX runtime lockfile is missing.`,
+  );
+}
 
 /**
- * Minimum Python the embedding runtime supports. mlx-embeddings pulls
- * mlx-vlm → scipy>=1.15.3, which ships no wheels for Python <3.10; on an older
- * interpreter pip backtracks for many minutes and never resolves. Gate on this
- * so we fail fast with an actionable message instead of hanging.
+ * Python the embedding runtime is pinned to. The bundled lockfile is the exact
+ * macOS-arm64 / CPython 3.12 wheel closure, so the managed venv is built with
+ * 3.12 to match. MIN_PYTHON is the floor honored for an explicit
+ * CODESEEKR_PYTHON override; the default path always targets 3.12.
  */
+export const TARGET_PYTHON: readonly [number, number] = [3, 12];
 export const MIN_PYTHON: readonly [number, number] = [3, 10];
 
-/** Versioned interpreter names to probe (newest first) when the preferred one is too old. */
-const PYTHON_CANDIDATES = ["python3.13", "python3.12", "python3.11", "python3.10"];
+/**
+ * Interpreter probed to build the managed venv. Pinned to python3.12 to match
+ * the bundled lockfile's wheel tags; an explicit CODESEEKR_PYTHON (passed as
+ * `preferred`) is tried first and wins if it meets MIN_PYTHON.
+ */
+const PYTHON_CANDIDATES = ["python3.12"];
 
 export interface PythonResolution {
   /** A usable interpreter ≥ MIN_PYTHON, when found. */
@@ -58,11 +80,11 @@ export function resolvePython(preferred: string): PythonResolution {
   }
   return {
     error:
-      `codeseekr needs Python ${MIN_PYTHON[0]}.${MIN_PYTHON[1]}+ to provision its embedding runtime, but none was found.\n` +
+      `codeseekr pins its embedding runtime to Python ${TARGET_PYTHON[0]}.${TARGET_PYTHON[1]}, but no python${TARGET_PYTHON[0]}.${TARGET_PYTHON[1]} was found.\n` +
       (tried.length ? `  Interpreters detected: ${tried.join(", ")}\n` : "") +
-      `  mlx-embeddings depends on mlx-vlm → scipy>=1.15.3, which has no builds for Python <3.10, ` +
-      `so an older venv makes pip backtrack for minutes and never finish.\n` +
-      `  Fix: install a newer Python (e.g. \`brew install python@3.12\`) or point CODESEEKR_PYTHON at one.`,
+      `  The bundled requirements.lock is the exact macOS-arm64 / CPython ${TARGET_PYTHON[0]}.${TARGET_PYTHON[1]} wheel closure, ` +
+      `so the managed venv must be built with that interpreter.\n` +
+      `  Fix: \`brew install python@${TARGET_PYTHON[0]}.${TARGET_PYTHON[1]}\`, or point CODESEEKR_PYTHON at a Python ${MIN_PYTHON[0]}.${MIN_PYTHON[1]}+ interpreter to override.`,
   };
 }
 
@@ -117,8 +139,11 @@ export function ensurePythonEnv(opts: PyEnvOptions): string {
   // constraints instead of silently backtracking for many minutes.
   run(venvPython, ["-m", "pip", "install", "-q", "--upgrade", "pip"], 300_000);
 
-  log(`codeseekr: installing ${PY_REQUIREMENTS.join(", ")} (first run only — this can take a few minutes) …`);
-  const pip = run(venvPython, ["-m", "pip", "install", "-q", "--upgrade", ...PY_REQUIREMENTS], 900_000);
+  const lock = lockfilePath();
+  log(`codeseekr: installing the pinned MLX runtime from ${path.basename(lock)} (first run only — this can take a few minutes) …`);
+  // --no-deps: the lockfile is the complete closure, so pip installs it verbatim
+  // and never resolves (hence never backtracks).
+  const pip = run(venvPython, ["-m", "pip", "install", "-q", "--no-deps", "-r", lock], 900_000);
   if (pip.signal === "SIGTERM") {
     throw new Error(
       `pip install timed out in ${venvDir} (likely dependency-resolution backtracking). ` +
