@@ -11,7 +11,7 @@ import { registerTools } from "./tools/index.js";
  * stdout stays a clean JSON-RPC channel.
  */
 export function createServer(seekr = new Codeseekr()) {
-    const server = new McpServer({ name: "codeseekr", version: "1.2.0" });
+    const server = new McpServer({ name: "codeseekr", version: "1.4.0" });
     registerTools(server, seekr);
     return server;
 }
