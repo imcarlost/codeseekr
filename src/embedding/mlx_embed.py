@@ -34,6 +34,7 @@ def main():
     model_name = sys.argv[1] if len(sys.argv) > 1 else "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ"
 
     try:
+        import mlx.core as mx
         from mlx_embeddings.utils import load
     except Exception as e:  # noqa: BLE001 - report any import failure to the parent
         emit({
@@ -44,6 +45,18 @@ def main():
             ),
         })
         return
+
+    # This worker is long-lived (the warm daemon keeps it resident across the
+    # whole index and between invocations). MLX pools a freed buffer per tensor
+    # shape for reuse; with padding=True every batch has a different shape, so
+    # over a large index that pool grows unbounded. On Apple Silicon's unified
+    # memory that pool *is* system RAM, so without a bound a big reindex can OOM
+    # and freeze the machine. Cap retained buffers and reclaim after each batch.
+    CACHE_LIMIT_BYTES = 512 * 1024 * 1024
+    try:
+        mx.set_cache_limit(CACHE_LIMIT_BYTES)
+    except Exception:  # noqa: BLE001 - older mlx may name this differently; clear_cache still bounds us
+        pass
 
     try:
         model, tokenizer = load(model_name)
@@ -60,7 +73,11 @@ def main():
             max_length=max_length,
         )
         outputs = model(inputs["input_ids"], attention_mask=inputs["attention_mask"])
-        return outputs.text_embeds.tolist()
+        result = outputs.text_embeds.tolist()  # forces eval; embeddings now materialized
+        # Return this batch's pooled buffers to the OS so memory settles back to
+        # ~the model's resident footprint between requests instead of climbing.
+        mx.clear_cache()
+        return result
 
     # Probe dimensionality so the parent can size its vector table immediately.
     try:
