@@ -1,22 +1,20 @@
 {
   "name": "codeseekr",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "description": "Local-first semantic code search for AI agents — AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, single or multi-repo, native MLX embeddings on Apple Silicon.",
   "type": "module",
   "license": "MIT",
   "bin": {
-    "codeseekr": "./dist/cli.js",
-    "codeseekr-mcp": "./dist/mcp/server.js"
+    "codeseekr": "./dist/cli.js"
   },
   "exports": {
     ".": "./dist/index.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "postbuild": "cp src/embedding/mlx_embed.py dist/embedding/mlx_embed.py && chmod +x dist/cli.js dist/mcp/server.js dist/embedding/mlx_embed.py",
+    "postbuild": "cp src/embedding/mlx_embed.py dist/embedding/mlx_embed.py && chmod +x dist/cli.js dist/embedding/mlx_embed.py",
     "dev": "tsc -w -p tsconfig.json",
     "cli": "node dist/cli.js",
-    "mcp": "node dist/mcp/server.js",
     "test": "tsx --test tests/*.test.ts",
     "clean": "rm -rf dist",
     "prepublishOnly": "npm run build"
@@ -30,14 +28,12 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.4",
     "better-sqlite3": "^11.7.0",
     "commander": "^12.1.0",
     "ignore": "^6.0.2",
     "sqlite-vec": "^0.1.6",
     "tree-sitter-wasms": "^0.1.11",
-    "web-tree-sitter": "^0.24.5",
-    "zod": "^4.4.3"
+    "web-tree-sitter": "^0.24.5"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",

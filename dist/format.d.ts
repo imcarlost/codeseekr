@@ -1,4 +1,4 @@
-import type { SearchResult } from "../index.js";
+import type { SearchResult } from "./index.js";
 export interface FormatOptions {
     /** How many top hits to render with their full source body. Rest get a preview. */
     fullCount?: number;
@@ -6,11 +6,11 @@ export interface FormatOptions {
     snippetLines?: number;
 }
 /**
- * Render search hits compactly for the agent's context: the top `fullCount`
- * hits carry their full chunk (an AST chunk is usually the whole answer, so no
- * follow-up file read is needed); the rest are previewed to a few lines with an
- * `id` the caller can expand via `codeseekr_get_chunk`. This keeps a search's
- * token cost roughly flat instead of dumping every full chunk.
+ * Render search hits compactly: the top `fullCount` hits carry their full chunk
+ * (an AST chunk is usually the whole answer, so no follow-up file read is
+ * needed); the rest are previewed to a few lines. This keeps a search's output
+ * roughly flat instead of dumping every full chunk. Pass `--full` to render
+ * every hit in full.
  */
 export declare function formatResults(query: string, results: SearchResult[], opts?: FormatOptions): string;
 /** Wrap content in a language-tagged Markdown code fence. */

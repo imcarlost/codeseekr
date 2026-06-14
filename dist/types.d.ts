@@ -64,7 +64,7 @@ export interface CodeseekrConfig {
         /**
          * When the chosen interpreter lacks mlx-embeddings, provision a managed
          * virtualenv under the data dir and install it there on first use. Keeps the
-         * MCP server self-contained. Set false to require a pre-built environment.
+         * CLI self-contained. Set false to require a pre-built environment.
          */
         autoSetup: boolean;
         /** Max texts per embedding batch handed to the MLX process. */
@@ -78,8 +78,8 @@ export interface CodeseekrConfig {
         queryInstruction: string;
         /**
          * Serve embeddings from a shared warm daemon that loads the model once and
-         * is reused across CLI invocations and the MCP server, instead of reloading
-         * the model per process. Falls back to in-process embedding if it can't start.
+         * is reused across CLI invocations, instead of reloading the model per
+         * process. Falls back to in-process embedding if it can't start.
          */
         warmServer: boolean;
         /** Unload the warm daemon's model this many ms after the last request. */

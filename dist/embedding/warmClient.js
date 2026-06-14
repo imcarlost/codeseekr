@@ -9,7 +9,7 @@ const SERVER = fileURLToPath(new URL("./warmServer.js", import.meta.url));
  * Embedding provider that talks to a shared warm daemon (see warmServer.ts):
  * it connects to a per-(dataDir, model) unix socket, spawning the daemon if no
  * one is serving yet, so the model is loaded once and reused across every CLI
- * invocation and the MCP server. `close()` only detaches — the daemon stays
+ * invocation. `close()` only detaches — the daemon stays
  * resident until its own idle TTL. Falls back to a private in-process worker if
  * the daemon can't be reached.
  */

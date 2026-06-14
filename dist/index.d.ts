@@ -8,8 +8,8 @@ export type { IndexResult, IndexProgress, ProgressFn } from "./indexer/indexer.j
 export type { SearchOptions } from "./search/hybrid.js";
 /**
  * High-level entry point. Owns the store, embedder, indexer, and searcher and
- * exposes the operations the CLI and MCP server share. Works equally for a
- * single codebase or many repos under one index.
+ * exposes the operations the CLI drives. Works equally for a single codebase or
+ * many repos under one index.
  */
 export declare class Codeseekr {
     readonly config: CodeseekrConfig;
@@ -44,7 +44,7 @@ export declare class Codeseekr {
     /**
      * Whether the embedding runtime is provisioned (a Python interpreter can
      * import `mlx_embeddings`). Read-only: it never creates a venv or installs
-     * anything — that is what `codeseekr setup` / the `codeseekr_setup` tool do.
+     * anything — that is what `codeseekr setup` does.
      * Indexing and search both embed text, so they require this to be true.
      */
     runtimeReady(): boolean;

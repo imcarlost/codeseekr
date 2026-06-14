@@ -44,7 +44,7 @@ export function loadConfig(overrides = {}) {
             }
         }
     }
-    // Environment overrides (handy for MCP launches and CI).
+    // Environment overrides (handy for CI and scripted launches).
     const env = process.env;
     if (env.CODESEEKR_DATA_DIR)
         cfg.dataDir = env.CODESEEKR_DATA_DIR;

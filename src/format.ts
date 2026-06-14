@@ -1,4 +1,4 @@
-import type { SearchResult } from "../index.js";
+import type { SearchResult } from "./index.js";
 
 export interface FormatOptions {
   /** How many top hits to render with their full source body. Rest get a preview. */
@@ -8,11 +8,11 @@ export interface FormatOptions {
 }
 
 /**
- * Render search hits compactly for the agent's context: the top `fullCount`
- * hits carry their full chunk (an AST chunk is usually the whole answer, so no
- * follow-up file read is needed); the rest are previewed to a few lines with an
- * `id` the caller can expand via `codeseekr_get_chunk`. This keeps a search's
- * token cost roughly flat instead of dumping every full chunk.
+ * Render search hits compactly: the top `fullCount` hits carry their full chunk
+ * (an AST chunk is usually the whole answer, so no follow-up file read is
+ * needed); the rest are previewed to a few lines. This keeps a search's output
+ * roughly flat instead of dumping every full chunk. Pass `--full` to render
+ * every hit in full.
  */
 export function formatResults(
   query: string,
@@ -38,7 +38,7 @@ export function formatResults(
 function preview(content: string, n: number): string {
   const lines = content.split("\n");
   if (lines.length <= n) return content;
-  return lines.slice(0, n).join("\n") + `\n… +${lines.length - n} more lines (expand with codeseekr_get_chunk)`;
+  return lines.slice(0, n).join("\n") + `\n… +${lines.length - n} more lines (use --full to expand)`;
 }
 
 /** Wrap content in a language-tagged Markdown code fence. */

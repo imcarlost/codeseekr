@@ -5,14 +5,14 @@ import { Codeseekr } from "./index.js";
 import type { IndexResult, SearchResult } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
-import { formatResults } from "./mcp/format.js";
+import { formatResults } from "./format.js";
 
 const program = new Command();
 
 program
   .name("codeseekr")
   .description("Local-first semantic code search — AST chunks, hybrid BM25 + dense, sqlite-vec.")
-  .version("1.5.0")
+  .version("1.6.0")
   .option("--data-dir <dir>", "directory for the index database");
 
 /** Build a Codeseekr instance honoring the global --data-dir flag. */

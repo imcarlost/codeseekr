@@ -19,11 +19,10 @@ chunking, embeddings, vector store, search) runs on the user's machine — a
 native MLX embedding model on Apple Silicon, no server and no cloud provider.
 Nothing ever leaves the machine.
 
-It ships two front-ends over the same core:
-- a **CLI** (`codeseekr`), and
-- an **MCP server** (`codeseekr-mcp`) for AI agents like Claude Code.
-
-Both are thin shells over the `Codeseekr` facade class.
+It ships a single front-end over the core: a **CLI** (`codeseekr`), a thin shell
+over the `Codeseekr` facade class. (The CLI is also packaged for Claude Code as a
+marketplace plugin that puts the `codeseekr` binary on the Bash tool's `PATH`;
+the agent drives the same commands.)
 
 ---
 
@@ -32,7 +31,7 @@ Both are thin shells over the `Codeseekr` facade class.
 ```
             ┌─────────────────────────────────────────────────────────┐
  CLI ──────▶│                    Codeseekr  (src/index.ts)             │
- MCP ──────▶│   facade: owns Store, Embedder, Indexer, HybridSearch    │
+            │   facade: owns Store, Embedder, Indexer, HybridSearch    │
             └───────┬───────────────┬──────────────┬──────────────────┘
                     │               │              │
               ┌─────▼─────┐   ┌─────▼──────┐  ┌────▼─────────┐
@@ -57,8 +56,8 @@ Both are thin shells over the `Codeseekr` facade class.
 | `index.ts` | `Codeseekr` facade — wires everything; the only public library API. |
 | `config.ts` | Layered config resolution + `dbPath()`. |
 | `types.ts` | Shared interfaces (`Chunk`, `StoredChunk`, `SearchResult`, `EmbeddingProvider`, `CodeseekrConfig`). |
-| `cli.ts` | Commander-based CLI; output formatting. |
-| `mcp/server.ts` | MCP stdio server exposing 5 tools that mirror the CLI. |
+| `cli.ts` | Commander-based CLI; the only front-end. |
+| `format.ts` | Renders search hits compactly (full top hits + previews). |
 | `indexer/indexer.ts` | Orchestrates walk → hash → chunk → embed → persist. |
 | `indexer/walk.ts` | Filesystem walk with skip rules + `.gitignore`. |
 | `chunking/chunker.ts` | tree-sitter AST chunking + line-window fallback. |
@@ -68,8 +67,8 @@ Both are thin shells over the `Codeseekr` facade class.
 | `storage/store.ts` | All SQLite: schema, incremental tracking, retrieval. |
 | `ui/progress.ts` | Live CLI indexing dashboard. |
 
-The dependency direction is strict: front-ends → facade → components → store.
-Components never reach back into the CLI/MCP layer.
+The dependency direction is strict: front-end → facade → components → store.
+Components never reach back into the CLI layer.
 
 ---
 
@@ -129,8 +128,9 @@ cached as `null` so we don't retry it per file.
   Embeddings come back last-token pooled and L2-normalized (Qwen3-Embedding's
   recommended usage).
 - `pyenv.ts` (`ensurePythonEnv`) makes the package self-contained — important
-  for the MCP server, which is launched non-interactively. It resolves a Python
-  that can `import mlx_embeddings`: the configured interpreter if it already has
+  when the CLI is launched non-interactively (e.g. driven by an agent). It
+  resolves a Python that can `import mlx_embeddings`: the configured interpreter
+  if it already has
   it, else a managed venv at `<dataDir>/pyenv`, which it creates + `pip install`s
   into on first use (`embedding.autoSetup`, default on). With autoSetup off it
   defers to the worker's actionable error. Provisioning is lazy (first embed),
@@ -241,10 +241,11 @@ build outputs, caches…), known lockfiles, non-indexable extensions, files
 caught later in the indexer by probing the first 8 KB for NUL bytes. The walk
 swallows per-entry errors (unreadable dirs/files) rather than aborting.
 
-### 4.9 Two front-ends, one core
-CLI and MCP are deliberately thin and feature-equivalent. Anything user-facing
-should be added to the `Codeseekr` facade first, then surfaced in both. The MCP
-server logs only to **stderr** so stdout stays a clean JSON-RPC channel.
+### 4.9 Thin front-end, one core
+The CLI is deliberately thin. Anything user-facing should be added to the
+`Codeseekr` facade first, then surfaced in the CLI. Progress and diagnostics go
+to **stderr** so stdout stays reserved for command output (search results,
+`--json`), keeping it clean when an agent captures it.
 
 ---
 
@@ -296,9 +297,10 @@ search(query, {limit, repos})
 
 ## 7. Build, run, extend
 
-- **Build:** `npm run build` (tsc, NodeNext ESM) → `dist/`. `postbuild` chmods
-  the two bins. `prepare` builds on install/link.
-- **Binaries:** `codeseekr` → `dist/cli.js`, `codeseekr-mcp` → `dist/mcp/server.js`.
+- **Build:** `npm run build` (tsc, NodeNext ESM) → `dist/`. `postbuild` copies
+  the Python worker into `dist/` and chmods the CLI bin. `prepare` builds on
+  install/link.
+- **Binary:** `codeseekr` → `dist/cli.js`.
 - **Adding a language:** add one entry to `SPECS` in `chunking/languages.ts`
   (name, `tree-sitter-wasms` grammar basename, def node types) and map its
   extensions in `EXT_TO_LANG`. No other code changes. If a grammar isn't shipped
@@ -313,9 +315,9 @@ search(query, {limit, repos})
 
 ## 8. Status & known limitations
 
-This is a **proof of concept** (v0.1.0). Notable current limitations:
+Notable current limitations:
 
-- **No automated tests yet.**
+- **Thin test coverage** — only `format.ts` has unit tests so far.
 - **Single-model index** — changing embedding model requires a rebuild (§4.2).
 - **Only the root `.gitignore`** is honored; nested `.gitignore` files are not.
 - **No file-watching** — re-index is manual (`index` / `reindex`), though it's
@@ -329,4 +331,4 @@ This is a **proof of concept** (v0.1.0). Notable current limitations:
 
 TypeScript · Node ≥ 20 (ESM) · better-sqlite3 + sqlite-vec · SQLite FTS5/BM25 ·
 web-tree-sitter + tree-sitter-wasms · MLX (Qwen3-Embedding) via mlx-embeddings ·
-Model Context Protocol SDK · Commander · Zod.
+Commander.

@@ -49,7 +49,7 @@ export function loadConfig(overrides: Partial<CodeseekrConfig> = {}): CodeseekrC
     }
   }
 
-  // Environment overrides (handy for MCP launches and CI).
+  // Environment overrides (handy for CI and scripted launches).
   const env = process.env;
   if (env.CODESEEKR_DATA_DIR) cfg.dataDir = env.CODESEEKR_DATA_DIR;
   if (env.CODESEEKR_MODEL) cfg.embedding.model = env.CODESEEKR_MODEL;

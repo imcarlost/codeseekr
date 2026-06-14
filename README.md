@@ -1,6 +1,6 @@
 # Codeseekr
 
-Local-first semantic code search for AI agents and developers. Point it at one
+Local-first semantic code search for developers and AI agents. Point it at one
 repository or many, and ask questions in natural language, like *"where do we
 validate JWTs?"*, and get back the exact code chunks with file paths, line
 numbers, and symbol names.
@@ -18,35 +18,18 @@ have to start or stop.
 (`mlx-embeddings` + the model) into a managed virtualenv on first use. See
 [Requirements](#requirements) for details.
 
-First, build and link the CLI:
+Build and link the CLI:
 
 ```bash
 npm install && npm run build
-npm link            # puts `codeseekr` and `codeseekr-mcp` on your PATH
+npm link            # puts `codeseekr` on your PATH
 ```
 
-### Use it from an AI agent (MCP)
-
-Register the MCP server with your agent, then ask it to index a repo and search.
+Then index and search from the terminal:
 
 ```bash
-# Claude Code:
-claude mcp add codeseekr -- codeseekr-mcp
-```
-
-That's it: the server is self-contained. Now prompt your agent naturally:
-
-> *Index ~/work/api with codeseekr, then find where we validate JWTs.*
-
-The agent calls `codeseekr_index` (the **first** index provisions the embedding
-runtime and downloads the model, a one-time setup of a few minutes), then
-`codeseekr_search`. See [MCP server](#mcp-server-for-claude-code--other-agents)
-for the full tool list and manual client config.
-
-### Use it from the terminal (CLI)
-
-```bash
-codeseekr index ~/work/api               # index a repo (first run sets things up)
+codeseekr setup                          # one-time: provision the runtime + model
+codeseekr index ~/work/api               # index a repo (incremental on re-run)
 codeseekr search "where do we validate JWTs?"
 codeseekr search "retry logic" -k 5 --repo api
 codeseekr status                         # what's indexed
@@ -55,37 +38,7 @@ codeseekr status                         # what's indexed
 Re-running `index` is always safe; only changed files are re-embedded. See
 [CLI usage](#cli-usage) for every command.
 
-> Not linking globally? Use `node dist/cli.js …` and
-> `node dist/mcp/server.js` instead.
-
-### Use it as a Claude Code plugin
-
-Codeseekr ships as a Claude Code plugin: a `.claude-plugin/plugin.json` manifest,
-a `.mcp.json` that registers the `codeseekr` MCP server, and a `codeseekr` skill
-that teaches the agent when and how to index and search. It is published through
-the [mach-marketplace](https://github.com/bcilabs/mach-marketplace).
-
-```text
-/plugin marketplace add bcilabs/mach-marketplace
-/plugin install codeseekr@mach-marketplace
-```
-
-The plugin is self-contained: its `.mcp.json` starts the server with
-`npx -y -p codeseekr codeseekr-mcp`, so installing the plugin needs no manual
-build or `npm link`—npx fetches the published `codeseekr` package on first run.
-(Apple Silicon, Node ≥ 20, and `python3` are still required; see
-[Requirements](#requirements).) Then index and search by prompting your agent
-naturally; the bundled skill drives the MCP tools (`codeseekr_index`,
-`codeseekr_search`, `codeseekr_reindex`, `codeseekr_list_repos`,
-`codeseekr_status`).
-
-For local plugin development against your working copy, build and link first
-(`npm install && npm run build && npm link`) so npx resolves the local binary,
-then load this repo directly:
-
-```bash
-claude --plugin-dir .
-```
+> Not linking globally? Use `node dist/cli.js …` instead.
 
 ## How it works
 
@@ -109,7 +62,7 @@ claude --plugin-dir .
 - **Token-efficient results**: results are sized for an agent's context window —
   the top hits carry their full source (an AST chunk is usually the whole
   answer, so no follow-up file read is needed), the rest are previewed to a few
-  lines with an `id` you can expand via `codeseekr_get_chunk`.
+  lines; pass `--full` to expand every hit.
 - **Incremental indexing**: files are hashed (SHA-256); only changed files are
   re-chunked and re-embedded, and deleted files are pruned automatically.
 - **Single or multi-repo**: register as many repositories as you like under one
@@ -117,17 +70,17 @@ claude --plugin-dir .
 - **Local-first, warm by default**: embeddings run natively via Apple's MLX
   framework. The default is [`mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ`](https://huggingface.co/mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ).
   A shared **warm embedding server** loads the model once and is reused across
-  every CLI call and the MCP server, so searches stay sub-second instead of
-  paying a model reload each time; it unloads itself after an idle timeout
-  (default 3 min) to free memory. No cloud, no network.
+  every CLI call, so searches stay sub-second instead of paying a model reload
+  each time; it unloads itself after an idle timeout (default 3 min) to free
+  memory. No cloud, no network.
 
 ### Warm embedding server
 
 Loading the embedding model costs several seconds. To avoid paying that on every
 invocation, codeseekr runs a small background daemon (one per `dataDir` + model)
-that loads the model once and serves embeddings over a local unix socket. CLI
-commands and the MCP server both connect to it, so once it's warm a search is
-typically **sub-second** rather than a 10s cold start.
+that loads the model once and serves embeddings over a local unix socket. Every
+CLI command connects to it, so once it's warm a search is typically
+**sub-second** rather than a 10s cold start.
 
 The daemon is fully self-managing: the first request that needs it spawns it,
 and it shuts down and frees the model **`idleTimeoutMs` after the last request**
@@ -142,15 +95,16 @@ the timeout with `CODESEEKR_EMBED_IDLE_MS`.
 - **Node.js ≥ 20**
 - **Python 3** (the `python3` on your `PATH`)
 
-That's it. On the first `index`, codeseekr provisions its own embedding runtime:
-it creates a managed virtualenv under the data dir (`.codeseekr/pyenv`) and
-installs [`mlx-embeddings`](https://github.com/Blaizzy/mlx-embeddings) into it,
-then downloads the model from Hugging Face (cached locally thereafter). This
-makes the **MCP server self-contained**: register it and go; no manual `pip`
-step. To use an interpreter you manage yourself, set `CODESEEKR_PYTHON` and turn
-off auto-setup (`CODESEEKR_AUTO_SETUP=0`); install deps with
-`pip install -r requirements.txt`. Pick a different MLX embedding model with
-`CODESEEKR_MODEL`; see [Configuration](#configuration).
+That's it. On the first `index` (or `codeseekr setup`), codeseekr provisions its
+own embedding runtime: it creates a managed virtualenv under the data dir
+(`.codeseekr/pyenv`) and installs
+[`mlx-embeddings`](https://github.com/Blaizzy/mlx-embeddings) into it, then
+downloads the model from Hugging Face (cached locally thereafter). This makes the
+**CLI self-contained**: install it and go; no manual `pip` step. To use an
+interpreter you manage yourself, set `CODESEEKR_PYTHON` and turn off auto-setup
+(`CODESEEKR_AUTO_SETUP=0`); install deps with `pip install -r requirements.txt`.
+Pick a different MLX embedding model with `CODESEEKR_MODEL`; see
+[Configuration](#configuration).
 
 ## Install & build
 
@@ -159,7 +113,7 @@ npm install
 npm run build
 ```
 
-This produces a CLI at `dist/cli.js` and an MCP server at `dist/mcp/server.js`.
+This produces a CLI at `dist/cli.js`.
 
 ### Install the `codeseekr` command
 
@@ -172,8 +126,7 @@ npm link            # symlink the global `codeseekr` to this checkout (dev)
 npm install -g .    # install a copy globally
 ```
 
-Both build automatically via the `prepare` script. After this, `codeseekr` is
-on your `PATH`:
+After this, `codeseekr` is on your `PATH`:
 
 ```bash
 codeseekr --help
@@ -197,6 +150,7 @@ codeseekr search "how are dense and sparse results combined"
 codeseekr search "validate a json web token" -k 5
 codeseekr search "retry logic" --repo api          # restrict to a repo
 codeseekr search "Store.denseSearch" --full        # full chunk bodies
+codeseekr search "rate limiting" --json            # machine-readable output
 
 # Manage the index
 codeseekr repos list
@@ -210,54 +164,6 @@ codeseekr repos remove api
 > e.g. `node dist/cli.js search "..."`.
 
 Re-running `index` is always safe; only changed files are re-embedded.
-
-## MCP server (for Claude Code & other agents)
-
-Codeseekr speaks the [Model Context Protocol](https://modelcontextprotocol.io)
-over stdio. Register it with Claude Code:
-
-```bash
-# If installed globally (npm link / npm install -g .):
-claude mcp add codeseekr -- codeseekr-mcp
-
-# Otherwise point at the built file directly:
-claude mcp add codeseekr -- node /absolute/path/to/dist/mcp/server.js
-```
-
-Or add it manually to your MCP client config:
-
-```json
-{
-  "mcpServers": {
-    "codeseekr": {
-      "command": "node",
-      "args": ["/absolute/path/to/dist/mcp/server.js"]
-    }
-  }
-}
-```
-
-The server bundles its embedding runtime: the Python worker ships inside the
-package. Call `codeseekr_setup` once to provision `mlx-embeddings` and download
-the model (a one-time setup that can take a few minutes; progress is streamed as
-MCP progress notifications). No separate service to run.
-
-The tools guard their own preconditions so agents get an actionable message
-instead of a cryptic failure: `codeseekr_index`/`codeseekr_reindex` refuse until
-`codeseekr_setup` has run, and `codeseekr_search` refuses until something has
-been indexed.
-
-Exposed tools:
-
-| Tool                | Purpose                                            |
-| ------------------- | -------------------------------------------------- |
-| `codeseekr_setup`      | Provision the Python runtime and warm up the model |
-| `codeseekr_search`     | Hybrid search; returns chunks with paths + lines (top hits full, rest previewed) |
-| `codeseekr_get_chunk`  | Expand previewed hits to full source by `id`        |
-| `codeseekr_index`      | Index / incrementally re-index a repo by path (streams progress) |
-| `codeseekr_reindex`    | Refresh all registered repos                        |
-| `codeseekr_list_repos` | List registered repositories                        |
-| `codeseekr_status`     | Index statistics and embedding model               |
 
 ## Configuration
 
@@ -330,7 +236,7 @@ one entry in `src/chunking/languages.ts`.
 ## Tech stack
 
 TypeScript · Node.js · better-sqlite3 + sqlite-vec · SQLite FTS5 · web-tree-sitter ·
-MLX (Qwen3-Embedding) · Model Context Protocol SDK.
+MLX (Qwen3-Embedding).
 
 ## License
 

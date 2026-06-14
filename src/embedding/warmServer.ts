@@ -33,7 +33,7 @@ export interface WarmServerArgs {
  * Run the warm embedding daemon: load the model once, serve newline-delimited
  * JSON embed requests over a unix socket, and exit `idleMs` after the last
  * request so the model doesn't sit resident forever. Multiple short-lived
- * clients (CLI invocations) and the long-lived MCP server share one daemon.
+ * clients (CLI invocations) share one daemon.
  */
 export async function runWarmServer(args: WarmServerArgs): Promise<void> {
   // Another daemon already serving this socket? Defer to it.

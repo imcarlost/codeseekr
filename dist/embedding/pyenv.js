@@ -77,8 +77,8 @@ export function resolvePython(preferred) {
 }
 /**
  * Resolve a Python interpreter that can import `mlx_embeddings`, provisioning
- * one if necessary. This is what makes the MCP self-contained: register the
- * server, and the first index call sets up its own embedding runtime.
+ * one if necessary. This is what makes the CLI self-contained: the first index
+ * call sets up its own embedding runtime.
  *
  * Order: (1) the configured interpreter if it already has the dep; (2) a
  * previously provisioned managed venv; (3) when `autoSetup`, create that venv

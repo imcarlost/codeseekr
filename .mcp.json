@@ -1,9 +1,0 @@
-{
-  "mcpServers": {
-    "codeseekr": {
-      "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/codeseekr-mcp.js"],
-      "env": {}
-    }
-  }
-}
