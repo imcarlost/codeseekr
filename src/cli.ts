@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { Codeseekr } from "./index.js";
 import type { IndexResult, SearchResult } from "./index.js";
@@ -9,10 +10,17 @@ import { formatResults } from "./format.js";
 
 const program = new Command();
 
+// Single source of truth for the version: the nearest package.json. For
+// dist/cli.js this is the repo root; for the bundled bin/codeseekr.js it is the
+// bundle's package.json — both carry the same version, so it can never drift.
+const { version } = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+) as { version: string };
+
 program
   .name("codeseekr")
   .description("Local-first semantic code search — AST chunks, hybrid BM25 + dense, sqlite-vec.")
-  .version("1.6.0")
+  .version(version)
   .option("--data-dir <dir>", "directory for the index database");
 
 /** Build a Codeseekr instance honoring the global --data-dir flag. */
@@ -132,7 +140,10 @@ program
   .command("reindex")
   .description("Re-index all registered repositories.")
   .option("-f, --force", "re-embed everything")
-  .action(async (opts: { force?: boolean }) => {
+  .option("-r, --repo <names...>", "restrict to these repo names")
+  .option("--dry-run", "report how many files changed without re-embedding")
+  .option("--json", "output JSON (with --dry-run)")
+  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean }) => {
     const seekr = makeCodeseekr();
     const dash = makeDashboard(seekr);
     try {
@@ -141,8 +152,30 @@ program
         console.log("No repositories registered yet. Run `codeseekr index <path>` first.");
         return;
       }
+      if (opts.dryRun) {
+        const drift = seekr.checkStale({ repos: opts.repo });
+        if (opts.json) {
+          console.log(JSON.stringify(drift.map((d) => ({
+            repo: d.repo.name,
+            scanned: d.scanned,
+            changed: d.changed,
+            deleted: d.deleted,
+            stale: d.changed + d.deleted > 0,
+          })), null, 2));
+        } else {
+          for (const d of drift) {
+            const total = d.changed + d.deleted;
+            console.log(
+              total === 0
+                ? `✓ ${d.repo.name}: up to date (${d.scanned} files)`
+                : `• ${d.repo.name}: ${d.changed} changed/new, ${d.deleted} deleted (${d.scanned} files)`,
+            );
+          }
+        }
+        return;
+      }
       dash.start();
-      const results = await seekr.reindexAll({ force: opts.force, onProgress: dash.update });
+      const results = await seekr.reindexAll({ force: opts.force, repos: opts.repo, onProgress: dash.update });
       for (const r of results) dash.log(summaryLine(r));
     } catch (err) {
       dash.stop();
@@ -186,15 +219,48 @@ repos
 program
   .command("status")
   .description("Show index statistics.")
-  .action(() => {
+  .option("--json", "output a machine-readable snapshot")
+  .action((opts: { json?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
+      if (opts.json) {
+        console.log(JSON.stringify(seekr.statusReport(), null, 2));
+        return;
+      }
       const s = seekr.stats();
       console.log(`Repositories : ${s.repos}`);
       console.log(`Files        : ${s.files}`);
       console.log(`Chunks       : ${s.chunks}`);
       console.log(`Embedding    : ${s.model ?? "(none yet)"}${s.dims ? ` (${s.dims}-dim)` : ""}`);
       console.log(`Data dir     : ${seekr.config.dataDir}`);
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
+  .command("doctor")
+  .description("Health check for agents: platform, runtime, index, staleness. Sets a meaningful exit code.")
+  .option("-r, --repo <names...>", "scope the staleness check to these repos")
+  .option("--json", "output the full diagnostic as JSON")
+  .action((opts: { repo?: string[]; json?: boolean }) => {
+    const seekr = makeCodeseekr();
+    try {
+      const d = seekr.doctor({ repos: opts.repo });
+      if (opts.json) {
+        console.log(JSON.stringify(d, null, 2));
+      } else {
+        const mark = (ok: boolean) => (ok ? "✓" : "✗");
+        console.log(`codeseekr doctor — ${d.status} (exit ${d.code})\n`);
+        console.log(`  ${mark(d.checks.platform.ok)} platform : ${d.checks.platform.detail}`);
+        console.log(`  ${mark(d.checks.node.ok)} node     : ${d.checks.node.detail}`);
+        console.log(`  ${mark(d.checks.python.ok)} python   : ${d.checks.python.detail}`);
+        console.log(`  ${mark(d.checks.runtime.ok)} runtime  : ${d.checks.runtime.detail}`);
+        console.log(`  ${mark(d.checks.index.ok)} index    : ${d.checks.index.detail}`);
+        console.log(`  ${mark(d.checks.stale.ok)} fresh    : ${d.checks.stale.detail}`);
+        if (d.next) console.log(`\n  next: ${d.next}`);
+      }
+      process.exitCode = d.code;
     } finally {
       seekr.close();
     }

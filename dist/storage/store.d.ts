@@ -54,5 +54,14 @@ export declare class Store {
         model?: string;
         dims?: number;
     };
+    /** Per-repo inventory: file count, chunk count, and last-indexed timestamp. */
+    repoStats(): {
+        id: number;
+        name: string;
+        path: string;
+        files: number;
+        chunks: number;
+        lastIndexedAt: number | null;
+    }[];
     close(): void;
 }

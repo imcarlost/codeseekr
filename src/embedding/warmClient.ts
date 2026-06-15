@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface, type Interface } from "node:readline";
 import type { EmbeddingProvider } from "../types.js";
 import { MlxEmbedder, type MlxEmbedderOptions } from "./mlx.js";
-import { socketPathFor } from "./warmServer.js";
+import { socketPathFor } from "./warmSocket.js";
 
 const SERVER = fileURLToPath(new URL("./warmServer.js", import.meta.url));
 

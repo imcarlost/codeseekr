@@ -1,20 +1,11 @@
 import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { MlxEmbedder } from "./mlx.js";
-/** Default idle TTL: unload the model this long after the last request. */
-export const DEFAULT_IDLE_MS = 180_000;
-/**
- * Per-(dataDir, model) unix socket for the warm embedding daemon. Keyed by a
- * hash of the model so two models never share a socket (their dims differ).
- */
-export function socketPathFor(dataDir, model) {
-    const hash = crypto.createHash("sha256").update(model).digest("hex").slice(0, 8);
-    return path.join(dataDir, `embed-${hash}.sock`);
-}
+import { DEFAULT_IDLE_MS } from "./warmSocket.js";
+export { DEFAULT_IDLE_MS, socketPathFor } from "./warmSocket.js";
 /**
  * Run the warm embedding daemon: load the model once, serve newline-delimited
  * JSON embed requests over a unix socket, and exit `idleMs` after the last

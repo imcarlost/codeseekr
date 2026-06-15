@@ -363,6 +363,30 @@ export class Store {
     };
   }
 
+  /** Per-repo inventory: file count, chunk count, and last-indexed timestamp. */
+  repoStats(): { id: number; name: string; path: string; files: number; chunks: number; lastIndexedAt: number | null }[] {
+    const fileAgg = new Map<number, { files: number; last: number | null }>();
+    for (const r of this.db
+      .prepare("SELECT repo_id, COUNT(*) AS n, MAX(indexed_at) AS last FROM files GROUP BY repo_id")
+      .all() as { repo_id: number; n: number; last: number | null }[]) {
+      fileAgg.set(r.repo_id, { files: r.n, last: r.last });
+    }
+    const chunkAgg = new Map<number, number>();
+    for (const r of this.db
+      .prepare("SELECT repo_id, COUNT(*) AS n FROM chunks GROUP BY repo_id")
+      .all() as { repo_id: number; n: number }[]) {
+      chunkAgg.set(r.repo_id, r.n);
+    }
+    return this.listRepos().map((repo) => ({
+      id: repo.id,
+      name: repo.name,
+      path: repo.path,
+      files: fileAgg.get(repo.id)?.files ?? 0,
+      chunks: chunkAgg.get(repo.id) ?? 0,
+      lastIndexedAt: fileAgg.get(repo.id)?.last ?? null,
+    }));
+  }
+
   close(): void {
     this.db.close();
   }

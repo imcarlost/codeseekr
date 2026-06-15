@@ -7,3 +7,9 @@ node_modules/
 *.seekr.db
 *.seekr.db-*
 .claude/
+
+# Planning doc — local only
+PLAN.md
+
+# Option C bundle artifact (built in CI, attached to releases)
+bundle/

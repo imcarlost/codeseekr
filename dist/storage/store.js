@@ -286,6 +286,29 @@ export class Store {
             dims: this.dims || undefined,
         };
     }
+    /** Per-repo inventory: file count, chunk count, and last-indexed timestamp. */
+    repoStats() {
+        const fileAgg = new Map();
+        for (const r of this.db
+            .prepare("SELECT repo_id, COUNT(*) AS n, MAX(indexed_at) AS last FROM files GROUP BY repo_id")
+            .all()) {
+            fileAgg.set(r.repo_id, { files: r.n, last: r.last });
+        }
+        const chunkAgg = new Map();
+        for (const r of this.db
+            .prepare("SELECT repo_id, COUNT(*) AS n FROM chunks GROUP BY repo_id")
+            .all()) {
+            chunkAgg.set(r.repo_id, r.n);
+        }
+        return this.listRepos().map((repo) => ({
+            id: repo.id,
+            name: repo.name,
+            path: repo.path,
+            files: fileAgg.get(repo.id)?.files ?? 0,
+            chunks: chunkAgg.get(repo.id) ?? 0,
+            lastIndexedAt: fileAgg.get(repo.id)?.last ?? null,
+        }));
+    }
     close() {
         this.db.close();
     }

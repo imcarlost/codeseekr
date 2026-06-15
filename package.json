@@ -16,7 +16,9 @@
     "dev": "tsc -w -p tsconfig.json",
     "cli": "node dist/cli.js",
     "test": "tsx --test tests/*.test.ts",
-    "clean": "rm -rf dist",
+    "bundle": "npm run build && node scripts/bundle.mjs",
+    "clean": "rm -rf dist bundle",
+    "prepare": "node scripts/prepare.mjs",
     "prepublishOnly": "npm run build"
   },
   "files": [
@@ -38,6 +40,7 @@
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.10.2",
+    "esbuild": "^0.28.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   }

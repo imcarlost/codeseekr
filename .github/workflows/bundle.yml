@@ -1,0 +1,86 @@
+name: Build plugin bundle
+
+# Produces the self-contained Option C bundle (see PLAN.md, Section B6) on a
+# macos-arm64 runner so the vendored better-sqlite3 binary is the right arch.
+# On a version tag it attaches the bundle to the GitHub Release; otherwise it
+# uploads it as a workflow artifact.
+#
+# Node is PINNED here on purpose: better-sqlite3's prebuilt native addon is
+# ABI-locked to the Node major it was installed under. The plugin therefore
+# targets this Node line — `codeseekr doctor` reports the running Node so a
+# mismatch is visible. Bump NODE_VERSION (and rebuild) when the target moves.
+env:
+  NODE_VERSION: "20"
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      full_smoke:
+        description: "Also provision the MLX runtime and run a real index+search smoke (downloads the model)"
+        type: boolean
+        default: false
+
+jobs:
+  bundle:
+    runs-on: macos-14 # Apple Silicon (arm64)
+    permissions:
+      contents: write # attach the artifact to releases
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build bundle
+        run: npm run bundle
+
+      - name: Smoke test (no model)
+        env:
+          CODESEEKR_DATA_DIR: ${{ runner.temp }}/cseekr-ci
+        run: |
+          set -euo pipefail
+          node bundle/bin/codeseekr.js --version
+          node bundle/bin/codeseekr.js status --json
+          # doctor exits 20 here (runtime not provisioned on CI) — assert the
+          # platform/node/index checks instead of the overall exit code.
+          node bundle/bin/codeseekr.js doctor --json > doctor.json || true
+          node -e "const d=require('./doctor.json'); if(!d.checks.platform.ok) throw new Error('platform check failed'); if(!d.checks.node.ok) throw new Error('node check failed'); console.log('smoke ok:', d.status)"
+
+      - name: Full smoke (provision + index + search)
+        if: ${{ inputs.full_smoke }}
+        env:
+          CODESEEKR_DATA_DIR: ${{ runner.temp }}/cseekr-ci
+        run: |
+          set -euo pipefail
+          node bundle/bin/codeseekr.js setup
+          node bundle/bin/codeseekr.js index src
+          node bundle/bin/codeseekr.js doctor --json
+          node bundle/bin/codeseekr.js search "where is the hybrid search fusion" --json
+
+      - name: Package bundle
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          tar -czf "codeseekr-bundle-${VERSION}.tar.gz" -C bundle .
+          echo "TARBALL=codeseekr-bundle-${VERSION}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeseekr-bundle
+          path: ${{ env.TARBALL }}
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${GITHUB_REF_NAME}" "${TARBALL}" --clobber

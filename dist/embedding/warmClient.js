@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { MlxEmbedder } from "./mlx.js";
-import { socketPathFor } from "./warmServer.js";
+import { socketPathFor } from "./warmSocket.js";
 const SERVER = fileURLToPath(new URL("./warmServer.js", import.meta.url));
 /**
  * Embedding provider that talks to a shared warm daemon (see warmServer.ts):

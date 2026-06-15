@@ -2,14 +2,52 @@ import type { EmbeddingProvider, CodeseekrConfig, Repo, SearchResult } from "./t
 import { loadConfig, dbPath } from "./config.js";
 import { Store } from "./storage/store.js";
 import { createEmbedder } from "./embedding/index.js";
-import { findReadyPython } from "./embedding/pyenv.js";
-import { Indexer, type IndexResult, type ProgressFn } from "./indexer/indexer.js";
+import { findReadyPython, pythonVersion } from "./embedding/pyenv.js";
+import { Indexer, type IndexResult, type DriftResult, type ProgressFn } from "./indexer/indexer.js";
 import { HybridSearch, type SearchOptions } from "./search/hybrid.js";
 
 export * from "./types.js";
 export { loadConfig, dbPath } from "./config.js";
-export type { IndexResult, IndexProgress, ProgressFn } from "./indexer/indexer.js";
+export type { IndexResult, DriftResult, IndexProgress, ProgressFn } from "./indexer/indexer.js";
 export type { SearchOptions } from "./search/hybrid.js";
+
+/** A machine-readable snapshot of the index for agents (`status --json`). */
+export interface StatusReport {
+  runtimeReady: boolean;
+  isIndexed: boolean;
+  repos: { name: string; path: string; files: number; chunks: number; lastIndexedAt: number | null }[];
+  model?: string;
+  dims?: number;
+  dataDir: string;
+}
+
+/** Result of a single doctor check. */
+export interface DoctorCheck {
+  ok: boolean;
+  detail: string;
+}
+
+/**
+ * Health report for `codeseekr doctor`. `code` is the process exit code and the
+ * single source of truth for an agent's branching:
+ *   0 ready · 10 platform unsupported · 20 runtime not provisioned ·
+ *   30 nothing indexed · 40 index stale.
+ */
+export interface Diagnostic {
+  ok: boolean;
+  code: 0 | 10 | 20 | 30 | 40;
+  status: string;
+  /** Suggested next command when not ready. */
+  next?: string;
+  checks: {
+    platform: DoctorCheck;
+    node: DoctorCheck;
+    python: DoctorCheck;
+    runtime: DoctorCheck;
+    index: DoctorCheck;
+    stale: DoctorCheck;
+  };
+}
 
 /**
  * High-level entry point. Owns the store, embedder, indexer, and searcher and
@@ -39,10 +77,10 @@ export class Codeseekr {
     return this.indexer.indexRepo(repoPath, opts.name, opts.onProgress, { force: opts.force });
   }
 
-  /** Re-index every registered repo (incremental unless force). */
-  async reindexAll(opts: { force?: boolean; onProgress?: ProgressFn } = {}): Promise<IndexResult[]> {
+  /** Re-index registered repos (incremental unless force); scope with `repos`. */
+  async reindexAll(opts: { force?: boolean; repos?: string[]; onProgress?: ProgressFn } = {}): Promise<IndexResult[]> {
     const results: IndexResult[] = [];
-    for (const repo of this.store.listRepos()) {
+    for (const repo of this.resolveRepos(opts.repos)) {
       results.push(await this.indexer.indexRepo(repo.path, repo.name, opts.onProgress, { force: opts.force }));
     }
     return results;
@@ -88,6 +126,132 @@ export class Codeseekr {
   /** Whether at least one chunk has been indexed and is therefore searchable. */
   isIndexed(): boolean {
     return this.store.stats().chunks > 0;
+  }
+
+  /** Resolve repo names/paths to Repo records; empty/undefined → all repos. */
+  private resolveRepos(names?: string[]): Repo[] {
+    if (!names || names.length === 0) return this.store.listRepos();
+    const out: Repo[] = [];
+    for (const n of names) {
+      const repo = this.store.getRepoByName(n) ?? this.store.getRepoByPath(n);
+      if (repo) out.push(repo);
+    }
+    return out;
+  }
+
+  /** Machine-readable index snapshot (no model load). Backs `status --json`. */
+  statusReport(): StatusReport {
+    const s = this.store.stats();
+    return {
+      runtimeReady: this.runtimeReady(),
+      isIndexed: s.chunks > 0,
+      repos: this.store.repoStats().map(({ name, path, files, chunks, lastIndexedAt }) => ({
+        name,
+        path,
+        files,
+        chunks,
+        lastIndexedAt,
+      })),
+      model: s.model,
+      dims: s.dims,
+      dataDir: this.config.dataDir,
+    };
+  }
+
+  /**
+   * Read-only drift check across registered repos (no embedding). Pass repo
+   * names/paths to scope; empty checks all. Backs `reindex --dry-run`.
+   */
+  checkStale(opts: { repos?: string[] } = {}): DriftResult[] {
+    return this.resolveRepos(opts.repos).map((repo) => this.indexer.checkRepo(repo));
+  }
+
+  /**
+   * Aggregate health probe for agents. Never loads the model or mutates state.
+   * `code` (mirrored as the process exit code by the CLI) is the contract:
+   * 0 ready · 10 platform unsupported · 20 runtime missing · 30 not indexed ·
+   * 40 stale.
+   */
+  doctor(opts: { repos?: string[] } = {}): Diagnostic {
+    const appleSilicon = process.platform === "darwin" && process.arch === "arm64";
+    const platform: DoctorCheck = {
+      ok: appleSilicon,
+      detail: appleSilicon
+        ? `${process.platform}/${process.arch}`
+        : `${process.platform}/${process.arch} — codeseekr requires Apple Silicon (darwin/arm64)`,
+    };
+
+    const nodeMajor = Number(process.versions.node.split(".")[0]);
+    const node: DoctorCheck = {
+      ok: nodeMajor >= 20,
+      detail: nodeMajor >= 20 ? `node ${process.versions.node}` : `node ${process.versions.node} — requires ≥ 20`,
+    };
+
+    const pyVer = pythonVersion(this.config.embedding.python);
+    const python: DoctorCheck = {
+      ok: pyVer !== null,
+      detail: pyVer ? `${this.config.embedding.python} (${pyVer[0]}.${pyVer[1]})` : `${this.config.embedding.python} not runnable`,
+    };
+
+    const runtimeReady = this.runtimeReady();
+    const runtime: DoctorCheck = {
+      ok: runtimeReady,
+      detail: runtimeReady ? "mlx_embeddings importable" : "embedding runtime not provisioned — run `codeseekr setup`",
+    };
+
+    const s = this.store.stats();
+    const indexed = s.chunks > 0;
+    const index: DoctorCheck = {
+      ok: indexed,
+      detail: indexed
+        ? `${s.repos} repo(s), ${s.files} file(s), ${s.chunks} chunk(s)`
+        : "nothing indexed — run `codeseekr index <path>`",
+    };
+
+    // Staleness only makes sense once something is indexed.
+    let stale: DoctorCheck = { ok: true, detail: indexed ? "index up to date" : "n/a (nothing indexed)" };
+    if (indexed) {
+      try {
+        const drift = this.checkStale(opts).map((d) => ({ ...d, drift: d.changed + d.deleted }));
+        const dirty = drift.filter((d) => d.drift > 0);
+        stale = dirty.length === 0
+          ? { ok: true, detail: "index up to date" }
+          : {
+              ok: false,
+              detail: `stale: ${dirty
+                .map((d) => `${d.repo.name} (+${d.changed} changed, -${d.deleted} deleted)`)
+                .join(", ")} — run \`codeseekr reindex\``,
+            };
+      } catch (err) {
+        stale = { ok: false, detail: `could not check staleness: ${(err as Error).message}` };
+      }
+    }
+
+    const checks = { platform, node, python, runtime, index, stale };
+
+    // Exit-code precedence mirrors the documented contract.
+    let code: Diagnostic["code"] = 0;
+    let status = "ready";
+    let next: string | undefined;
+    if (!platform.ok || !node.ok) {
+      code = 10;
+      status = "environment unsupported";
+      next = platform.ok ? undefined : "use an Apple Silicon Mac";
+    } else if (!runtime.ok) {
+      code = 20;
+      status = "runtime not provisioned";
+      next = "codeseekr setup";
+    } else if (!index.ok) {
+      code = 30;
+      status = "nothing indexed";
+      next = "codeseekr index <path>";
+    } else if (!stale.ok) {
+      code = 40;
+      status = "index stale";
+      next = "codeseekr reindex";
+    }
+
+    return { ok: code === 0, code, status, next, checks };
   }
 
   close(): void {

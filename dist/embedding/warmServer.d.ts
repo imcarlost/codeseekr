@@ -1,10 +1,4 @@
-/** Default idle TTL: unload the model this long after the last request. */
-export declare const DEFAULT_IDLE_MS = 180000;
-/**
- * Per-(dataDir, model) unix socket for the warm embedding daemon. Keyed by a
- * hash of the model so two models never share a socket (their dims differ).
- */
-export declare function socketPathFor(dataDir: string, model: string): string;
+export { DEFAULT_IDLE_MS, socketPathFor } from "./warmSocket.js";
 export interface WarmServerArgs {
     socket: string;
     model: string;

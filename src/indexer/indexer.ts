@@ -25,6 +25,17 @@ export interface IndexResult {
   skipped: number;
 }
 
+/** Outcome of a read-only drift check (no embedding). */
+export interface DriftResult {
+  repo: Repo;
+  /** Files currently on disk under the repo. */
+  scanned: number;
+  /** Files new or whose content hash differs from the index. */
+  changed: number;
+  /** Files in the index but no longer on disk. */
+  deleted: number;
+}
+
 export type ProgressFn = (p: IndexProgress) => void;
 
 /**
@@ -132,6 +143,32 @@ export class Indexer {
       chunks: totalChunks,
       skipped,
     };
+  }
+
+  /**
+   * Compute index drift for an already-registered repo without embedding:
+   * how many files are new or changed, and how many were deleted from disk.
+   * Read-only — it walks and hashes but never writes. Backs `reindex --dry-run`
+   * and the `doctor` staleness check.
+   */
+  checkRepo(repo: Repo): DriftResult {
+    const root = path.resolve(repo.path);
+    if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+      throw new Error(`Not a directory: ${root}`);
+    }
+    const files = walkRepo(root);
+    const known = this.store.getFileHashes(repo.id);
+    const seen = new Set<string>();
+    let changed = 0;
+    for (const f of files) {
+      seen.add(f.relPath);
+      const hash = hashFile(f.absPath);
+      if (!hash) continue;
+      if (known.get(f.relPath) !== hash) changed++;
+    }
+    let deleted = 0;
+    for (const relPath of known.keys()) if (!seen.has(relPath)) deleted++;
+    return { repo, scanned: files.length, changed, deleted };
   }
 }
 
