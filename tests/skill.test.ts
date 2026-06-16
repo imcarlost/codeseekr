@@ -1,0 +1,79 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+// You can't unit-test the skill's prose (that needs an agent following it), but
+// you CAN test the contract the prose depends on: that every concrete command,
+// flag, exit code, JSON field, and the launcher flow in SKILL.md still match the
+// real CLI. This is the drift these tests catch — the skill telling an agent to
+// run something the tool no longer does.
+
+const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+const SKILL = fs.readFileSync(path.join(root, "skills/codeseekr/SKILL.md"), "utf8");
+const CLI = path.join(root, "bin/codeseekr.js");
+
+// The committed CLI is an arm64-darwin native bundle, so only spawn it there;
+// the static (parsing) checks run everywhere.
+const nativeOK = process.platform === "darwin" && process.arch === "arm64" && fs.existsSync(CLI);
+
+const bashBlocks = (md: string): string[] => [...md.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]);
+const freshDataDir = (): string => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cs-skill-")), ".codeseekr");
+
+function cli(args: string[], dataDir: string) {
+  return spawnSync(process.execPath, [CLI, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, CODESEEKR_DATA_DIR: dataDir },
+  });
+}
+
+test("SKILL.md: every fenced bash snippet is valid shell", () => {
+  const blocks = bashBlocks(SKILL);
+  assert.ok(blocks.length >= 4, `expected several bash snippets, found ${blocks.length}`);
+  for (const code of blocks) {
+    const r = spawnSync("bash", ["-n"], { input: code, encoding: "utf8" });
+    assert.equal(r.status, 0, `invalid shell in snippet:\n${code}\n${r.stderr}`);
+  }
+});
+
+test("SKILL.md: every `$CS <subcommand>` it drives is a real CLI command", () => {
+  const referenced = new Set([...SKILL.matchAll(/\$CS\s+([a-z][a-z-]*)/g)].map((m) => m[1]));
+  assert.ok(referenced.size > 0, "skill references no $CS subcommands");
+  const cliSrc = fs.readFileSync(path.join(root, "src/cli.ts"), "utf8");
+  const defined = new Set([...cliSrc.matchAll(/\.command\("([a-z]+)"/g)].map((m) => m[1]));
+  for (const cmd of referenced) {
+    assert.ok(defined.has(cmd), `SKILL.md uses "$CS ${cmd}" but cli.ts defines no such command`);
+  }
+});
+
+test("SKILL.md: doctor exit-code table matches the CLI (fresh dir → 20 → setup)", { skip: !nativeOK }, () => {
+  const r = cli(["doctor", "--json"], freshDataDir());
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.code, 20, `expected code 20 on a fresh data dir, got ${j.code}`);
+  assert.equal(j.next, "codeseekr setup");
+  const row20 = SKILL.split("\n").find((l) => /^\|\s*`20`/.test(l));
+  assert.ok(row20 && /setup/.test(row20), "SKILL table row for code 20 should point at setup");
+});
+
+test("SKILL.md: status --json exposes the fields it tells agents to parse", { skip: !nativeOK }, () => {
+  const j = JSON.parse(cli(["status", "--json"], freshDataDir()).stdout);
+  for (const k of ["runtimeReady", "isIndexed", "repos", "dataDir"]) {
+    assert.ok(k in j, `status --json is missing documented field: ${k}`);
+  }
+});
+
+test("SessionStart launcher installs a runnable codeseekr at ~/.codeseekr/bin", { skip: !nativeOK }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cs-home-"));
+  const install = spawnSync("sh", [path.join(root, "scripts/install-launcher.sh"), root], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, CLAUDE_PLUGIN_ROOT: root },
+  });
+  assert.equal(install.status, 0, install.stderr);
+  const launcher = path.join(home, ".codeseekr/bin/codeseekr");
+  assert.ok(fs.existsSync(launcher), "launcher not created at ~/.codeseekr/bin/codeseekr");
+  const v = spawnSync("sh", [launcher, "--version"], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  assert.match(v.stdout, /^\d+\.\d+\.\d+/, `launcher --version output: ${v.stdout}${v.stderr}`);
+});
