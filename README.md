@@ -22,7 +22,7 @@ Install the plugin from the `bcilabs` marketplace (codeseekr is a private tool).
 /plugin install codeseekr@mach-marketplace         # install the plugin
 ```
 
-That's it — no npm, no compile step. **The plugin _is_ this repository** (the marketplace entry's `source` is `"."`), and the prebuilt CLI is committed to it under `bin/` — a single JS entry plus its vendored native/wasm dependencies, arm64-darwin. So installing the plugin clones the repo and `${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js` is immediately present and runnable. The only thing provisioned on first use is the Python MLX runtime + model, which downloads automatically.
+That's it — no npm, no compile step. **The plugin _is_ this repository** (the marketplace entry's `source` is `"."`), and the prebuilt CLI is committed to it under `bin/` — a single JS entry plus its vendored native/wasm dependencies, arm64-darwin. So installing the plugin clones the repo and the CLI is immediately on disk. A bundled **`SessionStart` hook** then exposes it at a stable path, **`~/.codeseekr/bin/codeseekr`**, on every session — because Claude Code neither puts `codeseekr` on `PATH` nor exports `${CLAUDE_PLUGIN_ROOT}` into the shell, the skill resolves the CLI from that path rather than guessing. The only thing provisioned on first use is the Python MLX runtime + model, which downloads automatically.
 
 > The marketplace **name** comes from `.claude-plugin/marketplace.json` (`mach-marketplace`), which is why the install target is `codeseekr@mach-marketplace`. If you serve the catalog from a different repo, adjust the `marketplace add` argument accordingly.
 

@@ -28,24 +28,42 @@ can't run here — fall back to grep/glob and tell the user.
 
 ## Resolve the `codeseekr` command
 
-This plugin ships a prebuilt, self-contained CLI, so it is already on disk after
-install — there is **nothing to build or `npm install`**. Use the first of these
-that works (run once, reuse the result as `$CS`):
+The plugin ships a prebuilt, self-contained CLI and a `SessionStart` hook that
+exposes it at a stable path — **`$HOME/.codeseekr/bin/codeseekr`** — so there is
+**nothing to build or `npm install`**. Claude Code does *not* put `codeseekr` on
+`PATH` and does *not* export `${CLAUDE_PLUGIN_ROOT}` into this shell, so don't
+rely on either. Resolve the command once and reuse it as `$CS`:
 
-1. `${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js` exists → use
-   `node "${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js"` (the bundle that shipped with
-   this plugin — the normal case).
-2. `command -v codeseekr` → a global install is on PATH; use `codeseekr`.
+1. `$HOME/.codeseekr/bin/codeseekr` exists → use it (the hook installed it — the
+   normal case).
+2. else `command -v codeseekr` succeeds → a global install is on `PATH`; use
+   `codeseekr`.
+3. else the hook hasn't run yet (e.g. you installed the plugin in this very
+   session). Find the bundled CLI in the plugin cache — the pattern is
+   single-quoted so the shell does not expand it (avoids a glob prompt):
 
-If **neither** resolves, the plugin install is incomplete (e.g. it was cloned
-from a branch that doesn't carry the bundle). Tell the user to update or
-reinstall the **codeseekr** plugin from the marketplace — do not try to build or
-`npm install` it yourself.
+   ```bash
+   CS_JS="$(find "$HOME/.claude/plugins" -type f -path '*/codeseekr/bin/codeseekr.js' 2>/dev/null | head -n1)"
+   ```
 
-For all commands below, prefix with the global data dir:
+   If `$CS_JS` is non-empty, install the stable launcher (so later calls are
+   simple) and use it:
+
+   ```bash
+   mkdir -p "$HOME/.codeseekr/bin" \
+     && printf '#!/bin/sh\nexec node "%s" "$@"\n' "$CS_JS" > "$HOME/.codeseekr/bin/codeseekr" \
+     && chmod +x "$HOME/.codeseekr/bin/codeseekr"
+   ```
+
+   If nothing is found, the plugin isn't installed correctly — tell the user to
+   reinstall the **codeseekr** plugin. Do not build or `npm install` anything.
+
+Set `$CS` to the resolved command, and export the global data dir for every call
+below:
 
 ```bash
 export CODESEEKR_DATA_DIR="$HOME/.codeseekr"
+CS="$HOME/.codeseekr/bin/codeseekr"      # or `codeseekr`, or `node "$CS_JS"`
 ```
 
 ## Runbook

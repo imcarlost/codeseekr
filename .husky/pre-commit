@@ -1,3 +1,14 @@
+# If the version env file changed, propagate it into the manifests so they never
+# drift from .env (the single source of truth for the plugin version).
+if git diff --cached --name-only | grep -qxF '.env'; then
+  echo "pre-commit: syncing version from .env …"
+  if ! node scripts/sync-version.mjs; then
+    echo "pre-commit: version sync failed — aborting commit" >&2
+    exit 1
+  fi
+  git add package.json .claude-plugin/plugin.json .claude-plugin/marketplace.json
+fi
+
 # Keep the committed CLI (bin/) in sync with src/ so the plugin — which is served
 # straight from this repo (marketplace "source": ".") — never ships a stale
 # bundle. Only rebuilds when bundle-affecting files are staged (or bin/ is
