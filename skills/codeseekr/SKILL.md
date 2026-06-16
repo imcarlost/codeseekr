@@ -39,11 +39,30 @@ rely on either. Resolve the command once and reuse it as `$CS`:
 2. else `command -v codeseekr` succeeds → a global install is on `PATH`; use
    `codeseekr`.
 3. else the hook hasn't run yet (e.g. you installed the plugin in this very
-   session). Find the bundled CLI in the plugin cache — the pattern is
-   single-quoted so the shell does not expand it (avoids a glob prompt):
+   session). Locate the bundled CLI yourself. Two things make this fragile —
+   handle both, or you will wrongly conclude codeseekr "isn't installed":
+   - **Plugin dirs are usually symlinks.** Hosts install the plugin behind a
+     symlinked directory (e.g. `~/.claude/plugins/codeseekr` → a versioned
+     cache), and plain `find` does **not** descend into a symlinked dir — it
+     silently finds nothing. Always pass **`-L`** so `find` follows symlinks.
+   - **The root differs by host.** Claude Code uses `~/.claude/plugins`; some
+     hosts export `${CLAUDE_PLUGIN_ROOT}` (try it first), or install elsewhere.
+     Probe the known roots in order and stop at the first hit.
+
+   The `-path` pattern stays single-quoted so the shell does not expand it
+   (avoids a glob prompt):
 
    ```bash
-   CS_JS="$(find "$HOME/.claude/plugins" -type f -path '*/codeseekr/bin/codeseekr.js' 2>/dev/null | head -n1)"
+   CS_JS=""
+   if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js" ]; then
+     CS_JS="${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js"
+   else
+     for root in "$HOME/.claude/plugins" "$HOME/.config/claude/plugins" "$HOME/.claude"; do
+       [ -d "$root" ] || continue
+       CS_JS="$(find -L "$root" -type f -path '*/codeseekr/bin/codeseekr.js' 2>/dev/null | head -n1)"
+       [ -n "$CS_JS" ] && break
+     done
+   fi
    ```
 
    If `$CS_JS` is non-empty, install the stable launcher (so later calls are
