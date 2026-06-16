@@ -119,8 +119,17 @@ program
   .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; json?: boolean; full?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
-      if (!seekr.isIndexed()) {
-        console.log("Nothing indexed yet. Run `codeseekr index <path>` first.");
+      // Self-report readiness so an agent can run `search` alone and branch on a
+      // non-zero exit, instead of a separate `doctor` preflight. Same exit-code
+      // contract: 10 platform · 20 runtime missing · 30 not indexed.
+      const r = seekr.searchReadiness();
+      if (r.code !== 0) {
+        process.exitCode = r.code;
+        if (opts.json) {
+          console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
+        } else {
+          console.log(r.next ? `${r.status} — run \`${r.next}\`` : r.status);
+        }
         return;
       }
       const query = queryParts.join(" ");

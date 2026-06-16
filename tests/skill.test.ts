@@ -58,6 +58,16 @@ test("SKILL.md: doctor exit-code table matches the CLI (fresh dir → 20 → set
   assert.ok(row20 && /setup/.test(row20), "SKILL table row for code 20 should point at setup");
 });
 
+test("search --json self-reports readiness with a structured error + matching exit code", { skip: !nativeOK }, () => {
+  const r = cli(["search", "anything", "--json"], freshDataDir());
+  const j = JSON.parse(r.stdout);
+  // Fresh data dir → runtime not provisioned takes precedence over not-indexed.
+  assert.equal(j.code, 20, `expected readiness code 20 on a fresh data dir, got ${j.code}`);
+  assert.equal(r.status, 20, `exit code should mirror the readiness code, got ${r.status}`);
+  assert.equal(j.next, "codeseekr setup");
+  assert.ok("error" in j, "structured search error should carry an `error` field");
+});
+
 test("SKILL.md: status --json exposes the fields it tells agents to parse", { skip: !nativeOK }, () => {
   const j = JSON.parse(cli(["status", "--json"], freshDataDir()).stdout);
   for (const k of ["runtimeReady", "isIndexed", "repos", "dataDir"]) {

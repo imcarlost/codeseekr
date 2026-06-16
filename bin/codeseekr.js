@@ -4620,6 +4620,28 @@ var Codeseekr = class {
   isIndexed() {
     return this.store.stats().chunks > 0;
   }
+  /**
+   * Blocking readiness for a search, using the same exit-code contract as
+   * `doctor` but without its (potentially slow) staleness walk: 0 ready · 10
+   * platform unsupported · 20 runtime missing · 30 not indexed. Staleness (40)
+   * is deliberately omitted — a slightly stale index still returns useful hits,
+   * so search should not refuse to run on it. Lets an agent issue a single
+   * `search` call and branch only when it exits non-zero.
+   */
+  searchReadiness() {
+    const appleSilicon = process.platform === "darwin" && process.arch === "arm64";
+    const nodeOk = Number(process.versions.node.split(".")[0]) >= 24;
+    if (!appleSilicon || !nodeOk) {
+      return {
+        code: 10,
+        status: "environment unsupported",
+        next: appleSilicon ? void 0 : "use an Apple Silicon Mac"
+      };
+    }
+    if (!this.runtimeReady()) return { code: 20, status: "runtime not provisioned", next: "codeseekr setup" };
+    if (!this.isIndexed()) return { code: 30, status: "nothing indexed", next: "codeseekr index <path>" };
+    return { code: 0, status: "ready" };
+  }
   /** Resolve repo names/paths to Repo records; empty/undefined → all repos. */
   resolveRepos(names) {
     if (!names || names.length === 0) return this.store.listRepos();
@@ -5029,8 +5051,14 @@ program2.command("index").description("Index one or more repositories (increment
 program2.command("search").description("Hybrid semantic search across the index.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("--json", "output JSON").option("--full", "print full chunk content (default: a snippet)").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
-    if (!seekr.isIndexed()) {
-      console.log("Nothing indexed yet. Run `codeseekr index <path>` first.");
+    const r = seekr.searchReadiness();
+    if (r.code !== 0) {
+      process.exitCode = r.code;
+      if (opts.json) {
+        console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
+      } else {
+        console.log(r.next ? `${r.status} \u2014 run \`${r.next}\`` : r.status);
+      }
       return;
     }
     const query = queryParts.join(" ");

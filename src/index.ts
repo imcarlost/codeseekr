@@ -128,6 +128,29 @@ export class Codeseekr {
     return this.store.stats().chunks > 0;
   }
 
+  /**
+   * Blocking readiness for a search, using the same exit-code contract as
+   * `doctor` but without its (potentially slow) staleness walk: 0 ready · 10
+   * platform unsupported · 20 runtime missing · 30 not indexed. Staleness (40)
+   * is deliberately omitted — a slightly stale index still returns useful hits,
+   * so search should not refuse to run on it. Lets an agent issue a single
+   * `search` call and branch only when it exits non-zero.
+   */
+  searchReadiness(): { code: 0 | 10 | 20 | 30; status: string; next?: string } {
+    const appleSilicon = process.platform === "darwin" && process.arch === "arm64";
+    const nodeOk = Number(process.versions.node.split(".")[0]) >= 24;
+    if (!appleSilicon || !nodeOk) {
+      return {
+        code: 10,
+        status: "environment unsupported",
+        next: appleSilicon ? undefined : "use an Apple Silicon Mac",
+      };
+    }
+    if (!this.runtimeReady()) return { code: 20, status: "runtime not provisioned", next: "codeseekr setup" };
+    if (!this.isIndexed()) return { code: 30, status: "nothing indexed", next: "codeseekr index <path>" };
+    return { code: 0, status: "ready" };
+  }
+
   /** Resolve repo names/paths to Repo records; empty/undefined → all repos. */
   private resolveRepos(names?: string[]): Repo[] {
     if (!names || names.length === 0) return this.store.listRepos();

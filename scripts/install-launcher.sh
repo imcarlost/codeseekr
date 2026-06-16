@@ -30,7 +30,7 @@ chmod +x "$dst/codeseekr"
 # call. The symlink points at the shim above, so plugin updates are picked up
 # without re-symlinking. We only write into a dir that already exists on PATH and
 # is writable, so we never silently create a shadow that isn't on PATH.
-for pathdir in "$HOME/.local/bin" "$HOME/bin"; do
+for pathdir in "$HOME/.local/bin" "$HOME/bin" /opt/homebrew/bin /usr/local/bin; do
   case ":${PATH}:" in *":$pathdir:"*) ;; *) continue ;; esac
   [ -d "$pathdir" ] && [ -w "$pathdir" ] || continue
   ln -sf "$dst/codeseekr" "$pathdir/codeseekr"

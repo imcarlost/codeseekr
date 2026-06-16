@@ -10,6 +10,13 @@ natural-language queries with hybrid (dense + BM25) retrieval, entirely
 on-device. This skill drives its CLI: it ensures codeseekr is installed and
 ready, makes sure the current project is indexed and fresh, then runs searches.
 
+> **`setup`, `index`, `reindex`, `search`, `doctor`, and `status` are CLI
+> subcommands — run them through the Bash tool as `$CS <subcommand>` (e.g.
+> `$CS index .`). They are NOT skills. Never call them via the Skill tool;
+> there is no `codeseekr:index` / `codeseekr:search` skill, and doing so fails
+> with "Unknown skill". `codeseekr` is one skill (this one) that shells out to
+> the `codeseekr` binary.**
+
 **Hard requirement:** Apple Silicon Mac (the MLX embedding runtime is
 arm64-darwin only) and Node ≥ 24. If `codeseekr doctor` exits `10`, codeseekr
 can't run here — fall back to grep/glob and tell the user.
@@ -42,11 +49,11 @@ Resolve it once and reuse it as `$CS`, in this order:
    the hook has run, or with a global install). Best: it matches the user's
    `Bash(codeseekr:*)` permission, so calls aren't re-approved.
 2. else `$HOME/.codeseekr/bin/codeseekr` exists → the shim is present but not on
-   `PATH`. Symlink it onto `PATH` so future calls are the bare command, then use
-   it:
+   `PATH`. Symlink it onto `PATH` so the bare command resolves (the **Set `$CS`**
+   block below then picks it up — don't keep using the long path):
 
    ```bash
-   for d in "$HOME/.local/bin" "$HOME/bin"; do
+   for d in "$HOME/.local/bin" "$HOME/bin" /opt/homebrew/bin /usr/local/bin; do
      case ":$PATH:" in *":$d:"*) ;; *) continue ;; esac
      [ -d "$d" ] && [ -w "$d" ] && ln -sf "$HOME/.codeseekr/bin/codeseekr" "$d/codeseekr" && break
    done
@@ -85,7 +92,7 @@ Resolve it once and reuse it as `$CS`, in this order:
    mkdir -p "$HOME/.codeseekr/bin" \
      && printf '#!/bin/sh\nexec node "%s" "$@"\n' "$CS_JS" > "$HOME/.codeseekr/bin/codeseekr" \
      && chmod +x "$HOME/.codeseekr/bin/codeseekr"
-   for d in "$HOME/.local/bin" "$HOME/bin"; do
+   for d in "$HOME/.local/bin" "$HOME/bin" /opt/homebrew/bin /usr/local/bin; do
      case ":$PATH:" in *":$d:"*) ;; *) continue ;; esac
      [ -d "$d" ] && [ -w "$d" ] && ln -sf "$HOME/.codeseekr/bin/codeseekr" "$d/codeseekr" && break
    done
@@ -94,56 +101,58 @@ Resolve it once and reuse it as `$CS`, in this order:
    If nothing is found, the plugin isn't installed correctly — tell the user to
    reinstall the **codeseekr** plugin. Do not build or `npm install` anything.
 
-Set `$CS` to the resolved command (`codeseekr` when it's on `PATH`, otherwise
-`$HOME/.codeseekr/bin/codeseekr` or `node "$CS_JS"`). The data dir defaults to
-`$HOME/.codeseekr` — **do not export `CODESEEKR_DATA_DIR`**; the CLI creates the
-dir on demand.
+**Set `$CS`.** Always prefer the bare `codeseekr` — it matches the user's
+`Bash(codeseekr:*)` allowlist, so calls aren't re-approved; the long shim path
+does **not** match and will keep prompting. After any linking above, re-check and
+only fall back to the shim if the bare command still doesn't resolve. The data
+dir defaults to `$HOME/.codeseekr` — **do not export `CODESEEKR_DATA_DIR`**; the
+CLI creates the dir on demand.
 
 ```bash
-CS=codeseekr      # or "$HOME/.codeseekr/bin/codeseekr", or: CS="node \"$CS_JS\""
+if command -v codeseekr >/dev/null 2>&1; then
+  CS=codeseekr                                     # preferred — matches the allowlist
+elif [ -x "$HOME/.codeseekr/bin/codeseekr" ]; then
+  CS="$HOME/.codeseekr/bin/codeseekr"              # shim present but no writable PATH dir
+else
+  CS="node \"$CS_JS\""                             # last resort (hook hasn't run)
+fi
 ```
 
 ## Runbook
 
-Run `doctor` first and branch on its **exit code** (it never loads the model, so
-it's fast and cheap):
+**The happy path is one command — just search.** `search` self-reports readiness
+through its exit code, so when the project is already set up you do **not** need a
+`doctor` preflight. Run it and branch on the exit code:
 
 ```bash
-$CS doctor --repo "$REPO" --json   # $REPO = current project's folder name
+$CS search "where do we validate JWTs?" --repo "$REPO" --json   # $REPO = project folder name
+echo "EXIT: $?"
 ```
 
 | Exit | Meaning | Do this |
 | ---- | ------- | ------- |
-| `0`  | ready & up to date | go straight to **Search** |
-| `10` | not Apple Silicon / Node < 24 | stop — codeseekr can't run; fall back to grep |
-| `20` | embedding runtime not provisioned | `$CS setup` (**first run only**; downloads the model — several minutes. Tell the user this is happening and let it finish — do not re-run `doctor` or `setup` while it works) |
-| `30` | nothing indexed | index this project (see below) |
-| `40` | index stale | `$CS reindex --repo "$REPO"` |
+| `0`  | hits returned | parse the JSON array of hits — **done** |
+| `10` | not Apple Silicon / Node < 24 | stop — codeseekr can't run here; fall back to grep |
+| `20` | embedding runtime not provisioned | `$CS setup`, then **re-run the search** |
+| `30` | nothing indexed | `$CS index .`, then **re-run the search** |
 
-On a first-ever run the normal sequence is **`doctor` (→ 20) → `setup` (one slow
-download) → `index .` → `search`**. Run each step once and wait for it to finish;
-the slowness is the model download, not an error.
+On exit `0` stdout is the array of hits. On `10`/`20`/`30` stdout is
+`{"error","code","next"}` instead — branch on the code, don't try to parse hits.
 
-After resolving a non-zero code, re-run `doctor` (or proceed once you know the
-remaining steps). Then:
+- **`20` (setup):** `$CS setup` downloads the model — **first run only**, several
+  minutes. Tell the user it's happening and let it finish; do not re-run `setup`
+  while it works. Then re-run the search.
+- **`30` (index):** `$CS index .` registers this project under its folder name
+  and embeds it (incremental and safe to re-run; only changed files re-embed).
+  Then re-run the search.
 
-**Index the current project** (incremental and safe to re-run; only changed
-files are re-embedded):
+So a first-ever run is just: **search (→ 20) → `setup` → search (→ 30) →
+`index .` → search**. Each step runs once; the slowness is the model download,
+not an error.
 
-```bash
-$CS index .            # registers the repo under its folder name
-```
-
-**Check freshness cheaply** without re-embedding:
-
-```bash
-$CS reindex --dry-run --repo "$REPO" --json   # {changed, deleted, stale} per repo
-```
-
-**Search:**
+**More search forms:**
 
 ```bash
-$CS search "where do we validate JWTs?" --repo "$REPO" --json
 $CS search "retry/backoff logic" --repo "$REPO" -k 8 --json
 $CS search "Store.denseSearch" --repo "$REPO" --full --json   # full chunk bodies
 ```
@@ -152,6 +161,23 @@ Parse the JSON hits — each has `repoName`, `relPath`, `startLine`/`endLine`,
 `symbol`, `score`, and `content`. Top hits usually carry the full chunk (often
 the whole answer); use `--full` when you need complete bodies, and drop `--repo`
 to search across every indexed project.
+
+**Freshness (optional).** `search` deliberately does **not** block on a stale
+index — a few changed files still return useful hits. When you want results to
+reflect the latest edits, refresh first (cheap; only changed files re-embed):
+
+```bash
+$CS reindex --dry-run --repo "$REPO" --json   # {changed, deleted} — no embedding
+$CS reindex --repo "$REPO"                     # re-embed only what changed
+```
+
+**Detailed health (optional).** For a full breakdown — platform, node, python,
+runtime, index, staleness — run `doctor`; it never loads the model. Its exit
+codes match search's plus `40` (stale):
+
+```bash
+$CS doctor --repo "$REPO" --json
+```
 
 ## Notes
 

@@ -18,7 +18,7 @@ From inside Claude Code:
 ## What's in the plugin
 
 - **The committed CLI** (`bin/codeseekr.js` and friends): the same binary you'd run standalone.
-- **A skill** (`skills/codeseekr/SKILL.md`): teaches the agent the full runbook: resolve the CLI, keep one global index, branch on `doctor`, then search.
+- **A skill** (`skills/codeseekr/SKILL.md`): teaches the agent the full runbook: resolve the CLI, keep one global index, then search (which self-reports readiness, so `doctor` is only a fallback).
 - **A `SessionStart` hook** (`hooks/hooks.json`): exposes the CLI at a stable path on every session.
 
 ## The `SessionStart` hook and stable launcher
