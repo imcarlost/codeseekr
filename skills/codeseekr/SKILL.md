@@ -142,16 +142,17 @@ On exit `0` stdout is the array of hits. On `10`/`20`/`30` stdout is
 `{"error","code","next"}` instead — branch on the code, don't try to parse hits.
 
 - **`20` (setup):** `$CS setup` installs the MLX deps and downloads the model —
-  **first run only**, and it can take **several minutes**. This exceeds the
-  default command timeout, so run it with an extended timeout (up to 10 min) or
-  in the background, tell the user it's happening, and let it finish — slowness
-  here is the download, not a hang. Do not re-run `setup` while it works. Then
-  re-run the search.
+  **first run only**, and it can take **several minutes**. Run it with a **3
+  minute** foreground timeout (`180000` ms); if it hasn't finished by then, move
+  it to the **background** and poll instead of blocking longer. Tell the user
+  it's happening and let it finish — slowness here is the download, not a hang.
+  Do not re-run `setup` while it works. Then re-run the search.
 - **`30` (index):** `$CS index .` registers this project under its folder name
   and embeds it (incremental and safe to re-run; only changed files re-embed).
   It requires the runtime, so it only succeeds after `setup`; if it exits `20`,
   run `setup` first. It does **not** download anything itself — no hidden hang.
-  Then re-run the search.
+  A first index of a large repo can still take a while; apply the same **3
+  minute then background** rule as setup. Then re-run the search.
 
 So a first-ever run is just: **search (→ 20) → `setup` → search (→ 30) →
 `index .` → search**. Each step runs once; the slowness is the model download,
