@@ -87,6 +87,21 @@ program
   .option("-f, --force", "re-embed every file, ignoring the incremental cache")
   .action(async (paths: string[], opts: { name?: string; force?: boolean }) => {
     const seekr = makeCodeseekr();
+    // Fail fast (same exit-code contract as search/doctor) instead of silently
+    // provisioning the runtime mid-index — that download can take several
+    // minutes inside the warm daemon and looks like a hang. Provisioning is the
+    // job of the explicit, loud `setup` command.
+    const r = seekr.searchReadiness();
+    if (r.code === 10 || r.code === 20) {
+      process.exitCode = r.code;
+      console.error(
+        r.code === 10
+          ? `${r.status} — codeseekr requires an Apple Silicon Mac (darwin/arm64).`
+          : "Embedding runtime not provisioned. Run `codeseekr setup` first — the first run installs the MLX deps and downloads the model (several minutes), then re-run `index`.",
+      );
+      seekr.close();
+      return;
+    }
     const dash = makeDashboard(seekr);
     try {
       const targets = paths.length ? paths : [process.cwd()];

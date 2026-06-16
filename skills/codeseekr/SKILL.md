@@ -7,8 +7,10 @@ description: Semantic code search across one or many local repositories. Use whe
 
 codeseekr indexes a repo with AST-aware chunking + MLX embeddings and answers
 natural-language queries with hybrid (dense + BM25) retrieval, entirely
-on-device. This skill drives its CLI: it ensures codeseekr is installed and
-ready, makes sure the current project is indexed and fresh, then runs searches.
+on-device. This skill drives its CLI. **The flow is search-first:** just run
+`search` and let its exit code tell you whether you still need to `setup` or
+`index`. Do **not** proactively `index` or `setup` "to be safe" — that runs a
+slow model download up front for no reason. Resolve the command, then search.
 
 > **`setup`, `index`, `reindex`, `search`, `doctor`, and `status` are CLI
 > subcommands — run them through the Bash tool as `$CS <subcommand>` (e.g.
@@ -139,11 +141,16 @@ echo "EXIT: $?"
 On exit `0` stdout is the array of hits. On `10`/`20`/`30` stdout is
 `{"error","code","next"}` instead — branch on the code, don't try to parse hits.
 
-- **`20` (setup):** `$CS setup` downloads the model — **first run only**, several
-  minutes. Tell the user it's happening and let it finish; do not re-run `setup`
-  while it works. Then re-run the search.
+- **`20` (setup):** `$CS setup` installs the MLX deps and downloads the model —
+  **first run only**, and it can take **several minutes**. This exceeds the
+  default command timeout, so run it with an extended timeout (up to 10 min) or
+  in the background, tell the user it's happening, and let it finish — slowness
+  here is the download, not a hang. Do not re-run `setup` while it works. Then
+  re-run the search.
 - **`30` (index):** `$CS index .` registers this project under its folder name
   and embeds it (incremental and safe to re-run; only changed files re-embed).
+  It requires the runtime, so it only succeeds after `setup`; if it exits `20`,
+  run `setup` first. It does **not** download anything itself — no hidden hang.
   Then re-run the search.
 
 So a first-ever run is just: **search (→ 20) → `setup` → search (→ 30) →

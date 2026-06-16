@@ -68,6 +68,14 @@ test("search --json self-reports readiness with a structured error + matching ex
   assert.ok("error" in j, "structured search error should carry an `error` field");
 });
 
+test("index fails fast with exit 20 when the runtime isn't provisioned (no silent download hang)", { skip: !nativeOK }, () => {
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), "cs-proj-"));
+  fs.writeFileSync(path.join(proj, "a.txt"), "hello\n");
+  const r = cli(["index", proj], freshDataDir());
+  assert.equal(r.status, 20, `index on an unprovisioned runtime should exit 20, got ${r.status}`);
+  assert.match(r.stderr, /codeseekr setup/, "index should point the user at `codeseekr setup`");
+});
+
 test("SKILL.md: status --json exposes the fields it tells agents to parse", { skip: !nativeOK }, () => {
   const j = JSON.parse(cli(["status", "--json"], freshDataDir()).stdout);
   for (const k of ["runtimeReady", "isIndexed", "repos", "dataDir"]) {

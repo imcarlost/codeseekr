@@ -5028,6 +5028,15 @@ program2.command("setup").description("Provision the Python embedding runtime an
 });
 program2.command("index").description("Index one or more repositories (incremental by default).").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "name for the repo (single path only)").option("-f, --force", "re-embed every file, ignoring the incremental cache").action(async (paths, opts) => {
   const seekr = makeCodeseekr();
+  const r = seekr.searchReadiness();
+  if (r.code === 10 || r.code === 20) {
+    process.exitCode = r.code;
+    console.error(
+      r.code === 10 ? `${r.status} \u2014 codeseekr requires an Apple Silicon Mac (darwin/arm64).` : "Embedding runtime not provisioned. Run `codeseekr setup` first \u2014 the first run installs the MLX deps and downloads the model (several minutes), then re-run `index`."
+    );
+    seekr.close();
+    return;
+  }
   const dash = makeDashboard(seekr);
   try {
     const targets = paths.length ? paths : [process.cwd()];
@@ -5037,8 +5046,8 @@ program2.command("index").description("Index one or more repositories (increment
     dash.start();
     for (const target of targets) {
       dash.log(`Indexing ${path8.resolve(target)} \u2026`);
-      const r = await seekr.indexRepo(target, { name: opts.name, force: opts.force, onProgress: dash.update });
-      dash.log(summaryLine(r));
+      const r2 = await seekr.indexRepo(target, { name: opts.name, force: opts.force, onProgress: dash.update });
+      dash.log(summaryLine(r2));
     }
   } catch (err) {
     dash.stop();
