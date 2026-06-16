@@ -4,7 +4,11 @@ import fs from "node:fs";
 import type { CodeseekrConfig } from "./types.js";
 
 const DEFAULTS: CodeseekrConfig = {
-  dataDir: path.join(process.cwd(), ".codeseekr"),
+  // One global index under the user's home dir by default, so every project is
+  // registered as a repo in a single store (the Python venv + model are
+  // provisioned once, not per project). Override per-project with a
+  // ./codeseekr.config.json `dataDir` or the CODESEEKR_DATA_DIR env var.
+  dataDir: path.join(os.homedir(), ".codeseekr"),
   embedding: {
     model: "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ",
     python: "python3",

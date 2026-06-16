@@ -23,3 +23,16 @@ cat > "$dst/codeseekr" <<EOF
 exec node "$root/bin/codeseekr.js" "\$@"
 EOF
 chmod +x "$dst/codeseekr"
+
+# Also expose it as a bare `codeseekr` on PATH (best effort). This lets the user
+# run `codeseekr …` directly and — crucially — allowlist it once with a single
+# Claude Code permission rule, `Bash(codeseekr:*)`, instead of approving every
+# call. The symlink points at the shim above, so plugin updates are picked up
+# without re-symlinking. We only write into a dir that already exists on PATH and
+# is writable, so we never silently create a shadow that isn't on PATH.
+for pathdir in "$HOME/.local/bin" "$HOME/bin"; do
+  case ":${PATH}:" in *":$pathdir:"*) ;; *) continue ;; esac
+  [ -d "$pathdir" ] && [ -w "$pathdir" ] || continue
+  ln -sf "$dst/codeseekr" "$pathdir/codeseekr"
+  break
+done

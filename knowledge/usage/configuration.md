@@ -54,7 +54,7 @@ Handy for CI and scripted launches; they override config files.
 
 | Variable | Effect |
 | -------- | ------ |
-| `CODESEEKR_DATA_DIR` | where the SQLite index lives |
+| `CODESEEKR_DATA_DIR` | where the SQLite index lives (default `~/.codeseekr`) |
 | `CODESEEKR_MODEL` | Hugging Face id of the MLX embedding model |
 | `CODESEEKR_PYTHON` | Python interpreter that runs the MLX worker |
 | `CODESEEKR_AUTO_SETUP` | `0`/`false`/`no` to skip provisioning the managed venv |

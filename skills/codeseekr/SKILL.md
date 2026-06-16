@@ -16,10 +16,12 @@ can't run here — fall back to grep/glob and tell the user.
 
 ## Conventions this skill follows
 
-- **One global index for all projects.** Always export
-  `CODESEEKR_DATA_DIR="$HOME/.codeseekr"` so every project is registered as a
-  repo under a single index — the Python venv + model are provisioned once, not
-  per project.
+- **One global index for all projects.** codeseekr defaults its data dir to
+  `$HOME/.codeseekr`, so every project is registered as a repo under a single
+  index and the Python venv + model are provisioned once, not per project. You
+  no longer need to export `CODESEEKR_DATA_DIR` — leave it unset. (Set it, or a
+  `./codeseekr.config.json` `dataDir`, only if a project explicitly needs an
+  isolated index.)
 - **One repo per project, named by its folder.** `codeseekr index .` registers
   the project under its directory basename. Scope searches to the current
   project with `--repo <basename>` so results don't bleed across projects.
@@ -29,15 +31,26 @@ can't run here — fall back to grep/glob and tell the user.
 ## Resolve the `codeseekr` command
 
 The plugin ships a prebuilt, self-contained CLI and a `SessionStart` hook that
-exposes it at a stable path — **`$HOME/.codeseekr/bin/codeseekr`** — so there is
-**nothing to build or `npm install`**. Claude Code does *not* put `codeseekr` on
-`PATH` and does *not* export `${CLAUDE_PLUGIN_ROOT}` into this shell, so don't
-rely on either. Resolve the command once and reuse it as `$CS`:
+exposes it as a plain **`codeseekr`** command on `PATH` (and at the stable path
+`$HOME/.codeseekr/bin/codeseekr`) — so there is **nothing to build or
+`npm install`**. Prefer the bare command: it is what the user allowlists once
+with `Bash(codeseekr:*)` to avoid per-call approvals.
 
-1. `$HOME/.codeseekr/bin/codeseekr` exists → use it (the hook installed it — the
-   normal case).
-2. else `command -v codeseekr` succeeds → a global install is on `PATH`; use
-   `codeseekr`.
+Resolve it once and reuse it as `$CS`, in this order:
+
+1. `command -v codeseekr` succeeds → use **`codeseekr`** (the normal case once
+   the hook has run, or with a global install). Best: it matches the user's
+   `Bash(codeseekr:*)` permission, so calls aren't re-approved.
+2. else `$HOME/.codeseekr/bin/codeseekr` exists → the shim is present but not on
+   `PATH`. Symlink it onto `PATH` so future calls are the bare command, then use
+   it:
+
+   ```bash
+   for d in "$HOME/.local/bin" "$HOME/bin"; do
+     case ":$PATH:" in *":$d:"*) ;; *) continue ;; esac
+     [ -d "$d" ] && [ -w "$d" ] && ln -sf "$HOME/.codeseekr/bin/codeseekr" "$d/codeseekr" && break
+   done
+   ```
 3. else the hook hasn't run yet (e.g. you installed the plugin in this very
    session). Locate the bundled CLI yourself. Two things make this fragile —
    handle both, or you will wrongly conclude codeseekr "isn't installed":
@@ -65,26 +78,29 @@ rely on either. Resolve the command once and reuse it as `$CS`:
    fi
    ```
 
-   If `$CS_JS` is non-empty, install the stable launcher (so later calls are
-   simple) and use it:
+   If `$CS_JS` is non-empty, install the stable shim **and** symlink it onto
+   `PATH`, then use the bare command:
 
    ```bash
    mkdir -p "$HOME/.codeseekr/bin" \
      && printf '#!/bin/sh\nexec node "%s" "$@"\n' "$CS_JS" > "$HOME/.codeseekr/bin/codeseekr" \
      && chmod +x "$HOME/.codeseekr/bin/codeseekr"
+   for d in "$HOME/.local/bin" "$HOME/bin"; do
+     case ":$PATH:" in *":$d:"*) ;; *) continue ;; esac
+     [ -d "$d" ] && [ -w "$d" ] && ln -sf "$HOME/.codeseekr/bin/codeseekr" "$d/codeseekr" && break
+   done
    ```
 
    If nothing is found, the plugin isn't installed correctly — tell the user to
    reinstall the **codeseekr** plugin. Do not build or `npm install` anything.
 
-Set `$CS` to the resolved command, then create the global data dir once and
-export it for every call below (the CLI also creates it on demand, but doing it
-up front keeps the first run clean):
+Set `$CS` to the resolved command (`codeseekr` when it's on `PATH`, otherwise
+`$HOME/.codeseekr/bin/codeseekr` or `node "$CS_JS"`). The data dir defaults to
+`$HOME/.codeseekr` — **do not export `CODESEEKR_DATA_DIR`**; the CLI creates the
+dir on demand.
 
 ```bash
-export CODESEEKR_DATA_DIR="$HOME/.codeseekr"
-mkdir -p "$CODESEEKR_DATA_DIR"
-CS="$HOME/.codeseekr/bin/codeseekr"      # or `codeseekr`, or `node "$CS_JS"`
+CS=codeseekr      # or "$HOME/.codeseekr/bin/codeseekr", or: CS="node \"$CS_JS\""
 ```
 
 ## Runbook

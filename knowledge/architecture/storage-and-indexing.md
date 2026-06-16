@@ -45,4 +45,4 @@ The vector index is created for a fixed dimensionality, recorded in `meta.embedd
 
 ## Where it lives
 
-The data dir defaults to `.codeseekr` in the current directory, but the Claude Code skill and most CLI workflows set `CODESEEKR_DATA_DIR=~/.codeseekr` so a **single global index** serves every project (each registered as its own repo). The database path is always `<dataDir>/seekr.db`. The managed Python venv lives alongside it under `<dataDir>/pyenv`; see [Embeddings & MLX](embeddings-and-mlx.md).
+The data dir defaults to `~/.codeseekr`, so a **single global index** serves every project (each registered as its own repo) and the venv + model are provisioned once. Override it per-project with a `./codeseekr.config.json` `dataDir` or `CODESEEKR_DATA_DIR` when a project needs an isolated index. The database path is always `<dataDir>/seekr.db`. The managed Python venv lives alongside it under `<dataDir>/pyenv`; see [Embeddings & MLX](embeddings-and-mlx.md).

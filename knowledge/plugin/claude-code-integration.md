@@ -23,15 +23,17 @@ From inside Claude Code:
 
 ## The `SessionStart` hook and stable launcher
 
-Claude Code does **not** put `codeseekr` on `PATH`, and it does **not** export `${CLAUDE_PLUGIN_ROOT}` into the shell. So the skill can't rely on either to find the CLI. The `SessionStart` hook solves this by installing a tiny launcher at a predictable location, **`~/.codeseekr/bin/codeseekr`**, that execs the bundled `bin/codeseekr.js`. Every session gets it, so the skill (and you) can call that one stable path.
+Claude Code does **not** put `codeseekr` on `PATH` by default, and it does **not** export `${CLAUDE_PLUGIN_ROOT}` into the shell. So the skill can't rely on the env var to find the CLI. The `SessionStart` hook solves this by installing a tiny launcher at a predictable location, **`~/.codeseekr/bin/codeseekr`**, that execs the bundled `bin/codeseekr.js`. It then symlinks that launcher into the first writable `PATH` dir it finds (`~/.local/bin`, then `~/bin`), so a bare **`codeseekr`** command works in the shell. Every session refreshes both, so the launcher always points at the current plugin version.
+
+The bare command matters for permissions: with `codeseekr` on `PATH`, the user can auto-approve every call by allowlisting **`Bash(codeseekr:*)`** once, instead of approving each invocation.
 
 ## How the skill resolves the CLI
 
 The skill resolves the command once, in priority order, and reuses it:
 
-1. **`~/.codeseekr/bin/codeseekr` exists**: use it. This is the normal case (the hook installed it).
-2. **`command -v codeseekr` succeeds**: a global install is on `PATH`; use it.
-3. **The hook hasn't run yet** (e.g. you installed the plugin in this very session): locate the bundled CLI directly, then install the stable launcher for next time.
+1. **`command -v codeseekr` succeeds**: use the bare `codeseekr`. This is the normal case (the hook symlinked it onto `PATH`) and it matches the `Bash(codeseekr:*)` permission.
+2. **`~/.codeseekr/bin/codeseekr` exists**: the shim is present but not on `PATH`; symlink it onto `PATH`, then use it.
+3. **The hook hasn't run yet** (e.g. you installed the plugin in this very session): locate the bundled CLI directly, then install the stable launcher and `PATH` symlink for next time.
 
 Step 3 is fiddly for two reasons the skill handles explicitly:
 
@@ -42,7 +44,7 @@ If nothing is found, the plugin isn't installed correctly and the fix is to rein
 
 ## Conventions the skill follows
 
-- **One global index for all projects.** It exports `CODESEEKR_DATA_DIR="$HOME/.codeseekr"` so every project is a repo under a single index, provisioning the venv + model once rather than per project.
+- **One global index for all projects.** The CLI defaults its data dir to `$HOME/.codeseekr`, so every project is a repo under a single index, provisioning the venv + model once rather than per project. No `CODESEEKR_DATA_DIR` export is needed.
 - **One repo per project, named by its folder.** `index .` registers under the directory basename; searches scope to it with `--repo <basename>` so results don't bleed across projects.
 - **Always `--json`** on `status`, `doctor`, `reindex --dry-run`, and `search` for parseable output.
 
