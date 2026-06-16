@@ -36,8 +36,14 @@ const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const out = path.join(root, "bundle");
 const binDir = path.join(out, "bin");
 
-/** Packages kept external (resolved from the vendored node_modules at runtime). */
-const EXTERNAL = ["better-sqlite3", "sqlite-vec", "web-tree-sitter", "tree-sitter-wasms"];
+/**
+ * Packages resolved from the vendored node_modules at runtime. The first four
+ * carry on-disk assets (native addon / loadable extension / .wasm). `ignore` is
+ * pure JS but src/indexer/walk.ts loads it via `createRequire(...)("ignore")`,
+ * which esbuild can't inline — without vendoring it the bundle throws
+ * "Cannot find module 'ignore'" on a machine with no repo node_modules.
+ */
+const EXTERNAL = ["better-sqlite3", "sqlite-vec", "web-tree-sitter", "tree-sitter-wasms", "ignore"];
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 

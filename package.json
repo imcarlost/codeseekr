@@ -17,8 +17,9 @@
     "cli": "node dist/cli.js",
     "test": "tsx --test tests/*.test.ts",
     "bundle": "npm run build && node scripts/bundle.mjs",
+    "sync-bin": "node scripts/sync-bin.mjs",
     "clean": "rm -rf dist bundle",
-    "prepare": "node scripts/prepare.mjs",
+    "prepare": "node scripts/prepare.mjs && husky",
     "prepublishOnly": "npm run build"
   },
   "files": [
@@ -27,7 +28,7 @@
     "requirements.txt"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "dependencies": {
     "better-sqlite3": "^11.7.0",
@@ -39,8 +40,9 @@
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",
-    "@types/node": "^22.10.2",
+    "@types/node": "^24.13.2",
     "esbuild": "^0.28.1",
+    "husky": "^9.1.7",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   }

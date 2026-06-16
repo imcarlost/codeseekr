@@ -1,4 +1,8 @@
 node_modules/
+# …except the vendored native/wasm deps under bin/: the plugin ships them so the
+# committed CLI runs straight from a clone (see scripts/sync-bin.mjs).
+!bin/node_modules/
+!bin/node_modules/**
 *.log
 .DS_Store
 
@@ -11,5 +15,10 @@ node_modules/
 # Planning doc — local only
 PLAN.md
 
-# Option C bundle artifact (built in CI, attached to releases)
+# Build artifacts, produced on demand and never committed:
+#  - dist/   tsc output; rebuilt by `npm run build` / scripts/prepare.mjs
+#  - bundle/ esbuild scratch for the standalone release tarball (scripts/bundle.mjs)
+# NOTE: the plugin's runnable CLI lives in committed bin/ (scripts/sync-bin.mjs),
+# NOT here — these two dirs are just intermediate build output.
+dist/
 bundle/

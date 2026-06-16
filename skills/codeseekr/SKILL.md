@@ -11,7 +11,7 @@ on-device. This skill drives its CLI: it ensures codeseekr is installed and
 ready, makes sure the current project is indexed and fresh, then runs searches.
 
 **Hard requirement:** Apple Silicon Mac (the MLX embedding runtime is
-arm64-darwin only) and Node ≥ 20. If `codeseekr doctor` exits `10`, codeseekr
+arm64-darwin only) and Node ≥ 24. If `codeseekr doctor` exits `10`, codeseekr
 can't run here — fall back to grep/glob and tell the user.
 
 ## Conventions this skill follows
@@ -28,19 +28,19 @@ can't run here — fall back to grep/glob and tell the user.
 
 ## Resolve the `codeseekr` command
 
-Use the first of these that works (run once, reuse the result as `$CS`):
+This plugin ships a prebuilt, self-contained CLI, so it is already on disk after
+install — there is **nothing to build or `npm install`**. Use the first of these
+that works (run once, reuse the result as `$CS`):
 
-1. `command -v codeseekr` → a global install is on PATH; use `codeseekr`.
-2. `${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js` exists → use
-   `node "${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js"` (self-contained bundle that
-   ships with this plugin).
-3. Otherwise **bootstrap** (confirm with the user first — it installs software):
-   ```bash
-   npm install -g git+ssh://git@github.com/bcilabs/codeseekr.git
-   ```
-   Requires SSH access to the `bcilabs` GitHub org. If it fails with a
-   permission/auth error, tell the user they need that access; do not retry
-   blindly.
+1. `${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js` exists → use
+   `node "${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js"` (the bundle that shipped with
+   this plugin — the normal case).
+2. `command -v codeseekr` → a global install is on PATH; use `codeseekr`.
+
+If **neither** resolves, the plugin install is incomplete (e.g. it was cloned
+from a branch that doesn't carry the bundle). Tell the user to update or
+reinstall the **codeseekr** plugin from the marketplace — do not try to build or
+`npm install` it yourself.
 
 For all commands below, prefix with the global data dir:
 
@@ -60,7 +60,7 @@ $CS doctor --repo "$REPO" --json   # $REPO = current project's folder name
 | Exit | Meaning | Do this |
 | ---- | ------- | ------- |
 | `0`  | ready & up to date | go straight to **Search** |
-| `10` | not Apple Silicon / Node < 20 | stop — codeseekr can't run; fall back to grep |
+| `10` | not Apple Silicon / Node < 24 | stop — codeseekr can't run; fall back to grep |
 | `20` | embedding runtime not provisioned | `$CS setup` (first run downloads the model — minutes; tell the user) |
 | `30` | nothing indexed | index this project (see below) |
 | `40` | index stale | `$CS reindex --repo "$REPO"` |

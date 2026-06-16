@@ -1,0 +1,14 @@
+{
+  "name": "codeseekr-bin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Prebuilt, self-contained codeseekr CLI shipped inside the plugin (arm64-darwin).",
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "sqlite-vec": "^0.1.6",
+    "web-tree-sitter": "^0.24.5",
+    "tree-sitter-wasms": "^0.1.11",
+    "ignore": "^6.0.2"
+  }
+}

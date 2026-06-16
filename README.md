@@ -6,7 +6,7 @@ Everything runs on your machine: chunking, embeddings (a native [MLX](https://gi
 
 ## Getting started
 
-codeseekr ships as a **Claude Code plugin** with a prebuilt, self-contained CLI bundled inside it. Installing the plugin delivers everything — there is **no `npm install`, no build step, no compiling native modules**. The only things you need on the machine are the [requirements](#requirements): an Apple Silicon Mac, Node ≥ 20, and `python3`.
+codeseekr ships as a **Claude Code plugin** with a prebuilt, self-contained CLI committed inside it (in `bin/`). Installing the plugin delivers everything — there is **no `npm install`, no build step, no compiling native modules**. The only things you need on the machine are the [requirements](#requirements): an Apple Silicon Mac, Node 24, and `python3`.
 
 There are two ways to use it, both npm-free:
 
@@ -15,18 +15,20 @@ There are two ways to use it, both npm-free:
 
 ## Use with AI agents (Claude Code plugin)
 
-Install the plugin from the internal `bcilabs` marketplace (codeseekr is a private tool). From inside Claude Code:
+Install the plugin from the `bcilabs` marketplace (codeseekr is a private tool). From inside Claude Code:
 
 ```text
-/plugin marketplace add bcilabs/codeseekr     # add the marketplace (one time)
-/plugin install codeseekr                       # install the plugin
+/plugin marketplace add bcilabs/codeseekr        # add the marketplace (one time)
+/plugin install codeseekr@mach-marketplace         # install the plugin
 ```
 
-That's it — no npm, no SSH, no compile step. The plugin is **published prebuilt**: on each version tag, CI builds the self-contained CLI on an Apple-Silicon runner and pushes it — together with the skill and plugin manifest — to a clone-ready `dist` branch that the marketplace serves (see `.github/workflows/bundle.yml`). So a freshly installed plugin already contains `${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js` (the prebuilt CLI, arm64-darwin) and the embedding worker. The only thing provisioned on first use is the Python MLX runtime + model, which downloads automatically.
+That's it — no npm, no compile step. **The plugin _is_ this repository** (the marketplace entry's `source` is `"."`), and the prebuilt CLI is committed to it under `bin/` — a single JS entry plus its vendored native/wasm dependencies, arm64-darwin. So installing the plugin clones the repo and `${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js` is immediately present and runnable. The only thing provisioned on first use is the Python MLX runtime + model, which downloads automatically.
+
+> The marketplace **name** comes from `.claude-plugin/marketplace.json` (`mach-marketplace`), which is why the install target is `codeseekr@mach-marketplace`. If you serve the catalog from a different repo, adjust the `marketplace add` argument accordingly.
 
 Once installed, just ask the agent to find something ("where do we validate JWTs?") and it will index the current project on first use, then search it. The plugin bundles a **skill** (`codeseekr`) that teaches the agent the full runbook:
 
-- **Resolves the CLI** — a global `codeseekr` on `PATH` if you have one, otherwise the self-contained bundle shipped with the plugin (`node ${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js`).
+- **Resolves the CLI** — the committed CLI shipped with the plugin (`node ${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js`), or a global `codeseekr` on `PATH` if you have one.
 - **Keeps one global index for every project** (`CODESEEKR_DATA_DIR=~/.codeseekr`), registering each project as a named repo so the embedding runtime is provisioned once and queries can be scoped per project with `--repo`.
 - **Branches on `codeseekr doctor`'s exit code** to provision the runtime, index, or reindex as needed before searching.
 
@@ -34,22 +36,23 @@ If you don't use Claude Code, the same capabilities are available directly throu
 
 ## Use the CLI directly
 
-The plugin's CLI is a normal executable you can run yourself — no global install required. Point `node` at the bundled entry inside the installed plugin:
+The CLI is a committed executable you can run yourself — no global install, no build. There are three npm-free ways to get at it:
+
+**From an installed plugin.** `${CLAUDE_PLUGIN_ROOT}` points at the installed plugin (the cloned repo); run the committed entry directly, and alias it to type just `codeseekr`:
 
 ```bash
-# Inside Claude Code, ${CLAUDE_PLUGIN_ROOT} points at the installed plugin.
-# Elsewhere, it's wherever Claude Code unpacked the plugin, e.g.
-#   ~/.claude/plugins/.../codeseekr/
 node "<plugin-root>/bin/codeseekr.js" --help
-```
-
-To type just `codeseekr`, drop an alias in your shell profile:
-
-```bash
 alias codeseekr='node "<plugin-root>/bin/codeseekr.js"'
 ```
 
-Prefer a copy you control, outside Claude Code? Download the prebuilt bundle from the [GitHub Releases](https://github.com/bcilabs/codeseekr/releases) page (`codeseekr-bundle-<version>.tar.gz`), unpack it, and run it the same way — it's fully self-contained (vendored native deps + the MLX worker), so there is still no npm step:
+**From a clone.** Because `bin/` is committed, cloning the repo gives you a ready-to-run CLI — no `npm install`, no compile:
+
+```bash
+git clone git@github.com:bcilabs/codeseekr.git
+alias codeseekr='node "$PWD/codeseekr/bin/codeseekr.js"'
+```
+
+**From a release tarball.** Prefer a standalone copy? Download `codeseekr-bundle-<version>.tar.gz` from [GitHub Releases](https://github.com/bcilabs/codeseekr/releases), unpack it, and run it the same way — it's fully self-contained (vendored native deps + the MLX worker):
 
 ```bash
 mkdir -p ~/.local/codeseekr
@@ -95,7 +98,7 @@ The daemon is fully self-managing: the first request that needs it spawns it, an
 ## Requirements
 
 - **Apple Silicon Mac** (MLX runs on the M-series GPU)
-- **Node.js ≥ 20**
+- **Node.js 24** — the committed CLI's native addon (`better-sqlite3`) is built for Node 24's ABI, so the running `node` must be on the 24 major
 - **Python 3** (the `python3` on your `PATH`)
 
 That's it — no npm, no manual dependency install. The CLI bundle ships its native dependencies prebuilt. On the first `index` (or `codeseekr setup`), codeseekr provisions its own embedding runtime: it creates a managed virtualenv under the data dir (`.codeseekr/pyenv`) and installs [`mlx-embeddings`](https://github.com/Blaizzy/mlx-embeddings) into it, then downloads the model from Hugging Face (cached locally thereafter). This is what makes the **CLI self-contained**: install the plugin and go.
@@ -148,7 +151,7 @@ For automated callers (CI, AI agents), three commands give a machine-readable co
   | Exit | Meaning | Suggested next step |
   | ---- | ------- | ------------------- |
   | `0`  | ready & up to date | search |
-  | `10` | platform unsupported (not Apple Silicon, or Node < 20) | — |
+  | `10` | platform unsupported (not Apple Silicon, or Node < 24) | — |
   | `20` | embedding runtime not provisioned | `codeseekr setup` |
   | `30` | nothing indexed | `codeseekr index <path>` |
   | `40` | index stale | `codeseekr reindex` |
@@ -199,16 +202,17 @@ Handy environment variables:
 
 ## Building from source (contributors)
 
-End users never need this — the published plugin and release bundle are prebuilt. You only need npm if you're hacking on codeseekr itself.
+End users never need this — the plugin ships the prebuilt CLI in committed `bin/`. You only need npm if you're hacking on codeseekr itself.
 
 ```bash
-npm install
-npm run build        # compiles TypeScript to dist/
+npm install          # installs deps and the husky git hooks
+npm run build        # tsc → dist/ (for `node dist/cli.js` during dev)
 npm test             # run the unit tests
-npm run cli -- --help
-
-# Produce the self-contained plugin bundle (arm64-darwin):
-npm run bundle       # → bundle/, runnable as `node bundle/bin/codeseekr.js`
+npm run sync-bin     # rebuild the committed bin/ from src/ (esbuild + vendored deps)
 ```
 
-`npm run bundle` is what CI runs on an Apple-Silicon runner to produce the prebuilt CLI that ships inside the plugin and is attached to each GitHub Release (see `.github/workflows/bundle.yml`). It bundles the TypeScript to a single file with esbuild, vendors the native/wasm deps and the MLX worker, and fetches the arm64 prebuilt `better-sqlite3` binary.
+**The committed `bin/` is the distribution artifact.** A husky `pre-commit` hook runs `sync-bin` and `git add bin` whenever you stage changes under `src/` (or `package.json`), so `bin/` can never drift from the source — you don't rebuild it by hand. Bypass with `git commit --no-verify` if you must.
+
+> **Node ABI.** `bin/node_modules/better-sqlite3` is a prebuilt native addon locked to the Node **major** it was vendored under. Vendor `bin/` on the major the plugin targets — **Node 24** (pinned in `.github/workflows/bundle.yml`); `sync-bin` warns if your Node major differs (override with `CODESEEKR_BIN_NODE_MAJOR`). The native binary is only re-vendored when `bin/node_modules` is missing or you pass `FORCE_DEPS=1`, so a one-time vendor under the target major is what counts. Users must run codeseekr on the same Node major.
+
+`npm run bundle` produces the alternative standalone tarball in `bundle/` (attached to each GitHub Release); it uses the same esbuild + vendoring as `sync-bin`. CI runs it on an Apple-Silicon runner pinned to the target Node major.

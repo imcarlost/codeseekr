@@ -16,7 +16,7 @@ name: Build plugin bundle
 # targets this Node line — `codeseekr doctor` reports the running Node so a
 # mismatch is visible. Bump NODE_VERSION (and rebuild) when the target moves.
 env:
-  NODE_VERSION: "20"
+  NODE_VERSION: "24"
 
 on:
   push:

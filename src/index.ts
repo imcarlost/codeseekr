@@ -183,8 +183,8 @@ export class Codeseekr {
 
     const nodeMajor = Number(process.versions.node.split(".")[0]);
     const node: DoctorCheck = {
-      ok: nodeMajor >= 20,
-      detail: nodeMajor >= 20 ? `node ${process.versions.node}` : `node ${process.versions.node} — requires ≥ 20`,
+      ok: nodeMajor >= 24,
+      detail: nodeMajor >= 24 ? `node ${process.versions.node}` : `node ${process.versions.node} — requires ≥ 24`,
     };
 
     const pyVer = pythonVersion(this.config.embedding.python);
