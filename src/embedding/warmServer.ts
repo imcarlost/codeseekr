@@ -26,6 +26,11 @@ export interface WarmServerArgs {
  * clients (CLI invocations) share one daemon.
  */
 export async function runWarmServer(args: WarmServerArgs): Promise<void> {
+  // This daemon is a separate process that never opens a Store, so it can't rely
+  // on the Store's mkdir. Ensure the data dir exists before we bind the socket or
+  // write the daemon log there — otherwise a fresh dataDir ENOENTs the listen().
+  fs.mkdirSync(args.dataDir, { recursive: true });
+
   // Another daemon already serving this socket? Defer to it.
   if (await isLive(args.socket)) {
     log(args, "another daemon already live — exiting");

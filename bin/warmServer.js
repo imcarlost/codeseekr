@@ -252,6 +252,7 @@ function socketPathFor(dataDir, model) {
 
 // src/embedding/warmServer.ts
 async function runWarmServer(args) {
+  fs2.mkdirSync(args.dataDir, { recursive: true });
   if (await isLive(args.socket)) {
     log(args, "another daemon already live \u2014 exiting");
     return;

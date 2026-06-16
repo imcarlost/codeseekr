@@ -58,11 +58,13 @@ rely on either. Resolve the command once and reuse it as `$CS`:
    If nothing is found, the plugin isn't installed correctly — tell the user to
    reinstall the **codeseekr** plugin. Do not build or `npm install` anything.
 
-Set `$CS` to the resolved command, and export the global data dir for every call
-below:
+Set `$CS` to the resolved command, then create the global data dir once and
+export it for every call below (the CLI also creates it on demand, but doing it
+up front keeps the first run clean):
 
 ```bash
 export CODESEEKR_DATA_DIR="$HOME/.codeseekr"
+mkdir -p "$CODESEEKR_DATA_DIR"
 CS="$HOME/.codeseekr/bin/codeseekr"      # or `codeseekr`, or `node "$CS_JS"`
 ```
 
@@ -79,9 +81,13 @@ $CS doctor --repo "$REPO" --json   # $REPO = current project's folder name
 | ---- | ------- | ------- |
 | `0`  | ready & up to date | go straight to **Search** |
 | `10` | not Apple Silicon / Node < 24 | stop — codeseekr can't run; fall back to grep |
-| `20` | embedding runtime not provisioned | `$CS setup` (first run downloads the model — minutes; tell the user) |
+| `20` | embedding runtime not provisioned | `$CS setup` (**first run only**; downloads the model — several minutes. Tell the user this is happening and let it finish — do not re-run `doctor` or `setup` while it works) |
 | `30` | nothing indexed | index this project (see below) |
 | `40` | index stale | `$CS reindex --repo "$REPO"` |
+
+On a first-ever run the normal sequence is **`doctor` (→ 20) → `setup` (one slow
+download) → `index .` → `search`**. Run each step once and wait for it to finish;
+the slowness is the model download, not an error.
 
 After resolving a non-zero code, re-run `doctor` (or proceed once you know the
 remaining steps). Then:
