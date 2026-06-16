@@ -1,0 +1,53 @@
+# Claude Code Integration
+
+Codeseekr ships as a **Claude Code plugin**. Installing it delivers everything; there is no `npm install`, no build step, and no compiling native modules. The agent then indexes and searches on your behalf.
+
+## Installing
+
+From inside Claude Code:
+
+```text
+/plugin marketplace add bcilabs/codeseekr      # add the marketplace (one time)
+/plugin install codeseekr@mach-marketplace     # install the plugin
+```
+
+**The plugin *is* this repository**: the marketplace entry's `source` is `"."`, and the prebuilt CLI is committed under `bin/` (a single JS entry plus its vendored native/WASM dependencies, arm64-darwin). So installing the plugin clones the repo and the CLI is immediately on disk; the only thing provisioned on first use is the Python MLX runtime + model, which downloads automatically. See [Distribution & `bin/`](distribution-and-bin.md).
+
+> The marketplace **name** comes from `.claude-plugin/marketplace.json` (`mach-marketplace`), which is why the install target is `codeseekr@mach-marketplace`. If you serve the catalog from a different repo, adjust the `marketplace add` argument accordingly.
+
+## What's in the plugin
+
+- **The committed CLI** (`bin/codeseekr.js` and friends): the same binary you'd run standalone.
+- **A skill** (`skills/codeseekr/SKILL.md`): teaches the agent the full runbook: resolve the CLI, keep one global index, branch on `doctor`, then search.
+- **A `SessionStart` hook** (`hooks/hooks.json`): exposes the CLI at a stable path on every session.
+
+## The `SessionStart` hook and stable launcher
+
+Claude Code does **not** put `codeseekr` on `PATH`, and it does **not** export `${CLAUDE_PLUGIN_ROOT}` into the shell. So the skill can't rely on either to find the CLI. The `SessionStart` hook solves this by installing a tiny launcher at a predictable location, **`~/.codeseekr/bin/codeseekr`**, that execs the bundled `bin/codeseekr.js`. Every session gets it, so the skill (and you) can call that one stable path.
+
+## How the skill resolves the CLI
+
+The skill resolves the command once, in priority order, and reuses it:
+
+1. **`~/.codeseekr/bin/codeseekr` exists**: use it. This is the normal case (the hook installed it).
+2. **`command -v codeseekr` succeeds**: a global install is on `PATH`; use it.
+3. **The hook hasn't run yet** (e.g. you installed the plugin in this very session): locate the bundled CLI directly, then install the stable launcher for next time.
+
+Step 3 is fiddly for two reasons the skill handles explicitly:
+
+- **Plugin dirs are usually symlinks.** Hosts install the plugin behind a symlinked directory, and a plain `find` won't descend into a symlinked dir, so the skill passes `-L` to follow symlinks.
+- **The root differs by host.** Claude Code uses `~/.claude/plugins`; some hosts export `${CLAUDE_PLUGIN_ROOT}` or install elsewhere. The skill probes known roots in order and stops at the first hit.
+
+If nothing is found, the plugin isn't installed correctly and the fix is to reinstall it, never to `npm install` or build anything.
+
+## Conventions the skill follows
+
+- **One global index for all projects.** It exports `CODESEEKR_DATA_DIR="$HOME/.codeseekr"` so every project is a repo under a single index, provisioning the venv + model once rather than per project.
+- **One repo per project, named by its folder.** `index .` registers under the directory basename; searches scope to it with `--repo <basename>` so results don't bleed across projects.
+- **Always `--json`** on `status`, `doctor`, `reindex --dry-run`, and `search` for parseable output.
+
+The runbook the skill drives is the same one documented in [Scripting & Agents](../usage/scripting-and-agents.md).
+
+## Not using Claude Code?
+
+The same capabilities are available directly through the [CLI](../usage/cli-reference.md) and the machine-readable [scripting commands](../usage/scripting-and-agents.md).

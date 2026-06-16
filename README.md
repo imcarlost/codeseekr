@@ -1,208 +1,78 @@
 # Codeseekr
 
-Local-first semantic code search for developers and AI agents. Point it at one repository or many, and ask questions in natural language, like *"where do we validate JWTs?"*, and get back the exact code chunks with file paths, line numbers, and symbol names.
+**Semantic code search that runs entirely on your Mac.** Point it at one repo or many, ask in plain English (*"where do we validate JWTs?"*), and get back the exact code, with file paths, line numbers, and symbol names.
 
-Everything runs on your machine: chunking, embeddings (a native [MLX](https://github.com/ml-explore/mlx) model on Apple Silicon), the vector store, and search. No code ever leaves your laptop and there is no cloud provider; the only "server" is a local, auto-managed embedding daemon you never have to start or stop.
-
-## Getting started
-
-codeseekr ships as a **Claude Code plugin** with a prebuilt, self-contained CLI committed inside it (in `bin/`). Installing the plugin delivers everything — there is **no `npm install`, no build step, no compiling native modules**. The only things you need on the machine are the [requirements](#requirements): an Apple Silicon Mac, Node 24, and `python3`.
-
-There are two ways to use it, both npm-free:
-
-1. **[As a Claude Code plugin](#use-with-ai-agents-claude-code-plugin)** — install the plugin and ask the agent to find things; it indexes and searches for you.
-2. **[As a standalone CLI](#use-the-cli-directly)** — the same bundled `codeseekr` binary the plugin uses, runnable from your terminal.
-
-## Use with AI agents (Claude Code plugin)
-
-Install the plugin from the `bcilabs` marketplace (codeseekr is a private tool). From inside Claude Code:
-
-```text
-/plugin marketplace add bcilabs/codeseekr        # add the marketplace (one time)
-/plugin install codeseekr@mach-marketplace         # install the plugin
-```
-
-That's it — no npm, no compile step. **The plugin _is_ this repository** (the marketplace entry's `source` is `"."`), and the prebuilt CLI is committed to it under `bin/` — a single JS entry plus its vendored native/wasm dependencies, arm64-darwin. So installing the plugin clones the repo and the CLI is immediately on disk. A bundled **`SessionStart` hook** then exposes it at a stable path, **`~/.codeseekr/bin/codeseekr`**, on every session — because Claude Code neither puts `codeseekr` on `PATH` nor exports `${CLAUDE_PLUGIN_ROOT}` into the shell, the skill resolves the CLI from that path rather than guessing. The only thing provisioned on first use is the Python MLX runtime + model, which downloads automatically.
-
-> The marketplace **name** comes from `.claude-plugin/marketplace.json` (`mach-marketplace`), which is why the install target is `codeseekr@mach-marketplace`. If you serve the catalog from a different repo, adjust the `marketplace add` argument accordingly.
-
-Once installed, just ask the agent to find something ("where do we validate JWTs?") and it will index the current project on first use, then search it. The plugin bundles a **skill** (`codeseekr`) that teaches the agent the full runbook:
-
-- **Resolves the CLI** — the committed CLI shipped with the plugin (`node ${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js`), or a global `codeseekr` on `PATH` if you have one.
-- **Keeps one global index for every project** (`CODESEEKR_DATA_DIR=~/.codeseekr`), registering each project as a named repo so the embedding runtime is provisioned once and queries can be scoped per project with `--repo`.
-- **Branches on `codeseekr doctor`'s exit code** to provision the runtime, index, or reindex as needed before searching.
-
-If you don't use Claude Code, the same capabilities are available directly through the [CLI](#use-the-cli-directly) and the machine-readable [scripting commands](#scripting--agents).
-
-## Use the CLI directly
-
-The CLI is a committed executable you can run yourself — no global install, no build. There are three npm-free ways to get at it:
-
-**From an installed plugin.** `${CLAUDE_PLUGIN_ROOT}` points at the installed plugin (the cloned repo); run the committed entry directly, and alias it to type just `codeseekr`:
+No cloud. No code ever leaves your laptop. The chunking, embeddings, vector store, and search all run locally; the only "server" is a tiny embedding daemon that manages itself.
 
 ```bash
-node "<plugin-root>/bin/codeseekr.js" --help
-alias codeseekr='node "<plugin-root>/bin/codeseekr.js"'
+codeseekr index ~/work/api
+codeseekr search "where do we validate JWTs?"
 ```
 
-**From a clone.** Because `bin/` is committed, cloning the repo gives you a ready-to-run CLI — no `npm install`, no compile:
+## Why it's nice
+
+- 🔒 **Local-first.** Everything runs on-device via Apple's [MLX](https://github.com/ml-explore/mlx) on Apple Silicon. No network at query time.
+- 🧠 **Understands meaning.** It finds the right code even when your words don't match the source, by combining semantic (vector) and keyword (BM25) search.
+- 📦 **Zero setup.** No `npm install`, no build, no native compiling. Install and go.
+- 🤖 **Built for agents.** It ships as a Claude Code plugin and speaks JSON for scripts.
+- ⚡ **Fast.** A warm model daemon keeps searches sub-second.
+
+## Get started
+
+You need an **Apple Silicon Mac**, **Node.js 24**, and **Python 3**. That's it.
+
+### As a Claude Code plugin
+
+```text
+/plugin marketplace add bcilabs/codeseekr      # one time
+/plugin install codeseekr@mach-marketplace
+```
+
+Then just ask the agent to find something. It indexes the project on first use and searches it for you.
+
+### As a CLI
 
 ```bash
 git clone git@github.com:bcilabs/codeseekr.git
 alias codeseekr='node "$PWD/codeseekr/bin/codeseekr.js"'
-```
 
-Then index and search from the terminal:
-
-```bash
-codeseekr setup                          # one-time: provision the MLX runtime + model
+codeseekr setup                          # one-time: provision the model
 codeseekr index ~/work/api               # index a repo (incremental on re-run)
-codeseekr search "where do we validate JWTs?"
 codeseekr search "retry logic" -k 5 --repo api
-codeseekr status                         # what's indexed
 ```
-
-Re-running `index` is always safe; only changed files are re-embedded. See [CLI usage](#cli-usage) for every command.
-
-## How it works
-
-```
- repo(s) ──▶ AST chunking ──▶ embeddings ──▶ sqlite-vec (dense)
-                  │                            +
-                  └──────────────────────────▶ FTS5 (BM25 sparse)
-                                               │
- query ────────────────────────────────────────┴──▶ RRF fusion ──▶ ranked chunks
-```
-
-- **AST chunking**: [tree-sitter](https://tree-sitter.github.io) splits files along real semantic boundaries (functions, classes, methods) instead of fixed line windows. Large definitions recurse into their members; gaps (imports, top-level code) and unsupported languages fall back to line windows.
-- **Hybrid retrieval**: a dense vector search (cosine over [sqlite-vec](https://github.com/asg017/sqlite-vec)) and a sparse keyword search (SQLite **FTS5 / BM25**) run in parallel and are merged with **Reciprocal Rank Fusion**, then re-ranked to demote docs/tests below implementation and de-duplicated so one file can't flood the results (`maxPerFile`).
-- **Token-efficient results**: results are sized for an agent's context window — the top hits carry their full source (an AST chunk is usually the whole answer, so no follow-up file read is needed), the rest are previewed to a few lines; pass `--full` to expand every hit.
-- **Incremental indexing**: files are hashed (SHA-256); only changed files are re-chunked and re-embedded, and deleted files are pruned automatically.
-- **Single or multi-repo**: register as many repositories as you like under one index and search across all of them or filter to specific repos.
-- **Local-first, warm by default**: embeddings run natively via Apple's MLX framework. The default is [`mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ`](https://huggingface.co/mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ). A shared **warm embedding server** loads the model once and is reused across every CLI call, so searches stay sub-second instead of paying a model reload each time; it unloads itself after an idle timeout (default 3 min) to free memory. No cloud, no network.
-
-### Warm embedding server
-
-Loading the embedding model costs several seconds. To avoid paying that on every invocation, codeseekr runs a small background daemon (one per `dataDir` + model) that loads the model once and serves embeddings over a local unix socket. Every CLI command connects to it, so once it's warm a search is typically **sub-second** rather than a 10s cold start.
-
-The daemon is fully self-managing: the first request that needs it spawns it, and it shuts down and frees the model **`idleTimeoutMs` after the last request** (default 180000 ms / 3 min). Nothing to start or stop. If it can't run (e.g. a non–Apple-Silicon machine), codeseekr transparently falls back to loading the model in-process. Disable it entirely with `CODESEEKR_WARM_SERVER=0`, or tune the timeout with `CODESEEKR_EMBED_IDLE_MS`.
-
-## Requirements
-
-- **Apple Silicon Mac** (MLX runs on the M-series GPU)
-- **Node.js 24** — the committed CLI's native addon (`better-sqlite3`) is built for Node 24's ABI, so the running `node` must be on the 24 major
-- **Python 3** (the `python3` on your `PATH`)
-
-That's it — no npm, no manual dependency install. The CLI bundle ships its native dependencies prebuilt. On the first `index` (or `codeseekr setup`), codeseekr provisions its own embedding runtime: it creates a managed virtualenv under the data dir (`.codeseekr/pyenv`) and installs [`mlx-embeddings`](https://github.com/Blaizzy/mlx-embeddings) into it, then downloads the model from Hugging Face (cached locally thereafter). This is what makes the **CLI self-contained**: install the plugin and go.
-
-To use an interpreter you manage yourself, set `CODESEEKR_PYTHON` and turn off auto-setup (`CODESEEKR_AUTO_SETUP=0`); install the MLX deps with `pip install -r requirements.txt`. Pick a different MLX embedding model with `CODESEEKR_MODEL`; see [Configuration](#configuration).
-
-## CLI usage
-
-```bash
-# One-time: provision the embedding runtime and warm up the model
-codeseekr setup
-
-# Index the current directory (no path needed; equivalent to `codeseekr index .`)
-codeseekr index
-# …or pass one or more explicit paths
-codeseekr index ~/work/api ~/work/web-client
-
-# Ask questions
-codeseekr search "how are dense and sparse results combined"
-codeseekr search "validate a json web token" -k 5
-codeseekr search "retry logic" --repo api          # restrict to one repo
-codeseekr search "retry logic" --repo api web      # …or several repos
-codeseekr search "Store.denseSearch" --full        # full chunk bodies
-codeseekr search "rate limiting" --json            # machine-readable output
-
-# Manage the index
-codeseekr repos list
-codeseekr status                  # human-readable summary
-codeseekr status --json           # machine-readable snapshot (for agents/scripts)
-codeseekr doctor                  # health check; exit code signals what's wrong
-codeseekr reindex                 # incremental refresh of all repos
-codeseekr reindex --repo api web  # …or just some repos
-codeseekr reindex --dry-run       # report drift without re-embedding
-codeseekr reindex --force         # re-embed everything
-codeseekr repos remove api
-```
-
-> `codeseekr` here is whatever you aliased the bundled CLI to (see [Use the CLI directly](#use-the-cli-directly)); without an alias, substitute `node "<plugin-root>/bin/codeseekr.js"`.
 
 Re-running `index` is always safe; only changed files are re-embedded.
 
-## Scripting & agents
+## How it works
 
-For automated callers (CI, AI agents), three commands give a machine-readable contract so a script can decide what to do without parsing prose:
+**1. Your code gets split into pieces.** Codeseekr reads each file and cuts it along real code boundaries (a function, a class, a method) using tree-sitter. Each piece is called a *chunk*. This keeps related lines together instead of cutting through the middle of a function.
 
-- **`codeseekr status --json`** — a snapshot of the index: `{ runtimeReady, isIndexed, repos: [{ name, path, files, chunks, lastIndexedAt }], model, dims, dataDir }`.
-- **`codeseekr reindex --dry-run [--json]`** — report per-repo drift (`changed`/`deleted` file counts, `stale` flag) **without** re-embedding, so "is the index outdated?" is answerable cheaply.
-- **`codeseekr doctor [--json]`** — a health check whose **exit code** is the signal:
+**2. Each chunk gets turned into a list of numbers.** A small AI model reads a chunk and outputs a vector: a long list of numbers that captures what the code *means*. Two chunks that do similar things end up with similar numbers, even if they don't share any words. This is what lets you search by meaning.
 
-  | Exit | Meaning | Suggested next step |
-  | ---- | ------- | ------------------- |
-  | `0`  | ready & up to date | search |
-  | `10` | platform unsupported (not Apple Silicon, or Node < 24) | — |
-  | `20` | embedding runtime not provisioned | `codeseekr setup` |
-  | `30` | nothing indexed | `codeseekr index <path>` |
-  | `40` | index stale | `codeseekr reindex` |
+**3. Those vectors get placed in a "vector database."** Think of every chunk as a dot in space, positioned by its numbers. Chunks that mean similar things land near each other, forming clusters. When you ask a question, your question becomes a dot too, and the search finds the nearest dots. The picture below shows what that space looks like once thousands of chunks are placed in it, similar things naturally group together:
 
-  `--json` emits the full diagnostic (every check plus the chosen `code`, `status`, and `next`). None of these commands load the embedding model.
+![A vector space where similar items cluster together](assets/vector-db.webp)
 
-## Configuration
+**4. Your question is searched two ways at once.** Codeseekr runs your query through both kinds of search and merges the results:
 
-Resolution order (later overrides earlier): built-in defaults → `~/.codeseekr/config.json` → `./codeseekr.config.json` → environment variables → programmatic overrides.
+| | **Dense (vector) search** | **Sparse (BM25 keyword) search** |
+|---|---|---|
+| **What it matches** | Meaning and intent | Exact words and symbols |
+| **Good for questions like** | *"where do we validate JWTs?"* — finds `verifyToken()` even though "JWT" never appears | *"find `RETRY_MAX_ATTEMPTS`"* — finds the exact constant by name |
+| **Strength** | Catches the right code when your words don't match the source | Nails exact identifiers, error strings, rare names |
+| **Weakness** | Can miss an exact literal you typed verbatim | Misses anything phrased differently from the code |
 
-```jsonc
-// codeseekr.config.json
-{
-  "dataDir": ".codeseekr",
-  "embedding": {
-    "model": "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ",
-    "python": "python3",
-    "autoSetup": true,            // provision mlx-embeddings into a managed venv
-    "batchSize": 16,
-    "maxLength": 1024,
-    "queryInstruction": "Given a code search query, retrieve relevant code chunks that satisfy it",
-    "warmServer": true,           // reuse a shared, auto-managed embedding daemon
-    "idleTimeoutMs": 180000       // unload the model 3 min after the last request
-  },
-  "chunking": { "maxChars": 1800, "minChars": 24 },
-  "search":   {
-    "candidates": 50,             // candidates pulled from each retriever before fusion
-    "rrfK": 60,                   // RRF damping constant
-    "maxPerFile": 2,              // max chunks any one file may contribute
-    "docPenalty": 0.55,           // score multiplier for docs (.md/.txt/…)
-    "testPenalty": 0.7            // score multiplier for test/spec files
-  }
-}
-```
+**5. The two result lists are fused into one.** A step called *RRF fusion* (Reciprocal Rank Fusion) takes both ranked lists and combines them, so a chunk that scored well on either search rises to the top. That's what *hybrid* means: you get the meaning-matching of dense search and the exact-match precision of sparse search in a single ranked, de-duplicated result list. A question like *"how is rate limiting configured?"* benefits from both, dense search finds the throttling logic by concept, while sparse search locks onto the literal `rateLimit` config key.
 
-`queryInstruction` is prepended to queries (not documents) using Qwen3-Embedding's recommended `Instruct: … \nQuery: …` format; set it to `""` to disable.
+## Learn more
 
-Handy environment variables:
+The full story lives in the **[knowledge base](knowledge/INDEX.md)**: architecture, configuration, the CLI reference, the agent contract, and contributor docs.
 
-| Variable                  | Effect                                          |
-| ------------------------- | ----------------------------------------------- |
-| `CODESEEKR_DATA_DIR`    | Where the SQLite index lives                      |
-| `CODESEEKR_MODEL`       | Hugging Face id of the MLX embedding model        |
-| `CODESEEKR_PYTHON`      | Python interpreter that runs the MLX worker       |
-| `CODESEEKR_AUTO_SETUP`  | `0`/`false` to skip provisioning the managed venv |
-| `CODESEEKR_WARM_SERVER` | `0`/`false` to disable the warm embedding daemon  |
-| `CODESEEKR_EMBED_IDLE_MS` | Idle ms before the warm daemon unloads the model |
+- [Getting Started](knowledge/getting-started.md): requirements and your first search
+- [Architecture Overview](knowledge/architecture/overview.md): the pipeline end to end
+- [CLI Reference](knowledge/usage/cli-reference.md): every command and flag
+- [Configuration](knowledge/usage/configuration.md): config files and environment variables
+- [Scripting and Agents](knowledge/usage/scripting-and-agents.md): `--json` output and `doctor` exit codes
+- [Claude Code Integration](knowledge/plugin/claude-code-integration.md): how the plugin, skill, and hook fit together
+- [Building from Source](knowledge/contributing/building-from-source.md): for contributors
 
-## Building from source (contributors)
-
-End users never need this — the plugin ships the prebuilt CLI in committed `bin/`. You only need npm if you're hacking on codeseekr itself.
-
-```bash
-npm install          # installs deps and the husky git hooks
-npm run build        # tsc → dist/ (for `node dist/cli.js` during dev)
-npm test             # run the unit tests
-npm run sync-bin     # rebuild the committed bin/ from src/ (esbuild + vendored deps)
-```
-
-**The committed `bin/` is the distribution artifact.** A husky `pre-commit` hook runs `sync-bin` and `git add bin` whenever you stage changes under `src/` (or `package.json`), so `bin/` can never drift from the source — you don't rebuild it by hand. Bypass with `git commit --no-verify` if you must.
-
-> **Node ABI.** `bin/node_modules/better-sqlite3` is a prebuilt native addon locked to the Node **major** it was vendored under. Vendor `bin/` on the major the plugin targets — **Node 24** (the `engines.node` floor in `package.json`); `sync-bin` warns if your Node major differs (override with `CODESEEKR_BIN_NODE_MAJOR`). The native binary is only re-vendored when `bin/node_modules` is missing or you pass `FORCE_DEPS=1`, so a one-time vendor under the target major is what counts. Users must run codeseekr on the same Node major.
