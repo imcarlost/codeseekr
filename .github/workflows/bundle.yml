@@ -2,8 +2,14 @@ name: Build plugin bundle
 
 # Produces the self-contained Option C bundle (see PLAN.md, Section B6) on a
 # macos-arm64 runner so the vendored better-sqlite3 binary is the right arch.
-# On a version tag it attaches the bundle to the GitHub Release; otherwise it
-# uploads it as a workflow artifact.
+# On a version tag it attaches the bundle to the GitHub Release AND publishes a
+# clone-ready, prebuilt plugin to the `dist` branch; otherwise it uploads the
+# bundle as a workflow artifact.
+#
+# The `dist` branch is what the marketplace serves: it carries the plugin
+# manifest + skill alongside the extracted bundle, so a cloned plugin already
+# has `${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js` — the path the skill runs. That
+# is the whole point of bundling: installing the plugin needs no npm/SSH/compile.
 #
 # Node is PINNED here on purpose: better-sqlite3's prebuilt native addon is
 # ABI-locked to the Node major it was installed under. The plugin therefore
@@ -84,3 +90,38 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "${GITHUB_REF_NAME}" "${TARBALL}" --clobber
+
+      # Assemble the prebuilt plugin (manifest + skill + bundle) and publish it
+      # to the `dist` branch the marketplace clones. The bundle tarball already
+      # lays out bin/, node_modules/, package.json and requirements.* at its
+      # root — exactly the layout the skill expects under ${CLAUDE_PLUGIN_ROOT},
+      # so after this step `${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js` exists and
+      # the skill's "self-contained bundle" path (step 2) just works.
+      - name: Publish prebuilt plugin to the dist branch
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          STAGE="$(mktemp -d)"
+
+          # Extract the bundle at the plugin root, then add the plugin metadata
+          # and skill from this tagged ref (the source of truth for both).
+          tar -xzf "${TARBALL}" -C "$STAGE"
+          mkdir -p "$STAGE/.claude-plugin"
+          cp .claude-plugin/plugin.json "$STAGE/.claude-plugin/"
+          cp -R skills "$STAGE/skills"
+          cp LICENSE README.md "$STAGE/"
+
+          # Publish as a single-snapshot orphan branch: the prebuilt plugin is
+          # clone-ready without bloating history with native binaries on every
+          # release. Force-push replaces the previous snapshot.
+          cd "$STAGE"
+          git init -q
+          git checkout -q --orphan dist
+          git add -A
+          git -c user.name="codeseekr-ci" -c user.email="ci@users.noreply.github.com" \
+            commit -qm "codeseekr plugin ${VERSION} (prebuilt bundle)"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:dist
+          echo "Published prebuilt plugin to the dist branch (codeseekr ${VERSION})."

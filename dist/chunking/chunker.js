@@ -11,14 +11,11 @@ class ParserPool {
     async init() {
         if (this.initialized)
             return;
-        // tree-sitter grammars are multi-MB wasm modules whose parse tables compile
-        // to a few enormous functions. V8 baseline-compiles them with Liftoff, then
-        // tier-ups to the optimizing compiler (Turboshaft) on a background thread —
-        // and optimizing one of those giant functions grows the compiler Zone until
-        // the process OOMs ("Fatal process out of memory: Zone"). Liftoff is plenty
-        // fast for short-lived per-file parsing, so pin grammars to it and skip the
-        // ruinous tier-up. Must run before the first wasm module compiles. (This is
-        // a V8 flag, so it can't be set via NODE_OPTIONS.)
+        // Belt-and-suspenders: pin tree-sitter grammar wasm to Liftoff to avoid the
+        // optimizing-compiler (Turboshaft) tier-up that OOMs the compiler Zone on
+        // their multi-MB parse tables. The real fix is the --liftoff-only re-exec in
+        // bootstrap.ts: V8 latches wasm tier-up config at engine init, so this
+        // runtime call is too late on its own and is kept only as a harmless guard.
         v8.setFlagsFromString("--liftoff-only");
         const wasmPath = require.resolve("web-tree-sitter/tree-sitter.wasm");
         await Parser.init({

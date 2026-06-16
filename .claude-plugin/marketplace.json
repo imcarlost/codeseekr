@@ -1,0 +1,36 @@
+{
+  "name": "bcilabs",
+  "owner": {
+    "name": "bcilabs"
+  },
+  "description": "Internal bcilabs Claude Code plugins.",
+  "plugins": [
+    {
+      "name": "codeseekr",
+      "source": {
+        "source": "github",
+        "repo": "bcilabs/codeseekr",
+        "ref": "dist"
+      },
+      "description": "Local-first semantic code search for AI agents. Ships a skill that drives the prebuilt codeseekr CLI (AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, native MLX embeddings on Apple Silicon) so Claude can index and search one or many repos in natural language, fully on-device. Apple Silicon (macOS) only.",
+      "version": "0.1.0",
+      "author": {
+        "name": "bcilabs"
+      },
+      "homepage": "https://github.com/bcilabs/codeseekr",
+      "repository": "https://github.com/bcilabs/codeseekr",
+      "license": "MIT",
+      "category": "code-search",
+      "keywords": [
+        "code-search",
+        "semantic-search",
+        "skill",
+        "cli",
+        "embeddings",
+        "mlx",
+        "local-first",
+        "rag"
+      ]
+    }
+  ]
+}

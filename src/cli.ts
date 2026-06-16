@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "./bootstrap.js"; // re-exec with --liftoff-only; must precede any tree-sitter import
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
