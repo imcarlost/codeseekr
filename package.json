@@ -1,6 +1,6 @@
 {
   "name": "codeseekr",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Local-first semantic code search for AI agents — AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, single or multi-repo, native MLX embeddings on Apple Silicon.",
   "type": "module",
   "license": "MIT",
@@ -16,10 +16,9 @@
     "dev": "tsc -w -p tsconfig.json",
     "cli": "node dist/cli.js",
     "test": "tsx --test tests/*.test.ts",
-    "bundle": "npm run build && node scripts/bundle.mjs",
     "sync-bin": "node scripts/sync-bin.mjs",
     "version:sync": "node scripts/sync-version.mjs",
-    "clean": "rm -rf dist bundle",
+    "clean": "rm -rf dist",
     "prepare": "node scripts/prepare.mjs && husky",
     "prepublishOnly": "npm run build"
   },

@@ -7,7 +7,7 @@
  * committed here is what the user runs. The plugin's skill invokes
  * `node ${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js`, so bin/ must be present and
  * current. The husky pre-commit hook runs this script and `git add bin` so the
- * bundle can never drift from src/.
+ * committed bin/ can never drift from src/.
  *
  * Layout produced (relative to repo root):
  *   bin/codeseekr.js     esbuild output (CLI entry, shebang)
@@ -51,9 +51,9 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
 
 // The vendored better-sqlite3 is a prebuilt native addon locked to the Node ABI
 // it was installed under. Whoever rebuilds bin/ stamps it with their Node major;
-// a user on a different major can't load it. Warn so a mismatch is visible. CI
-// (pinned to this major in .github/workflows/bundle.yml) is the source of truth
-// for released bin/. Override the target with CODESEEKR_BIN_NODE_MAJOR.
+// a user on a different major can't load it. Warn so a mismatch is visible. The
+// target major is the engines.node floor in package.json (Node 24); override it
+// with CODESEEKR_BIN_NODE_MAJOR.
 const TARGET_NODE_MAJOR = process.env.CODESEEKR_BIN_NODE_MAJOR || "24";
 const thisMajor = process.version.slice(1).split(".")[0];
 if (thisMajor !== TARGET_NODE_MAJOR) {

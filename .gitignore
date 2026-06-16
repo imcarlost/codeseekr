@@ -17,8 +17,6 @@ PLAN.md
 
 # Build artifacts, produced on demand and never committed:
 #  - dist/   tsc output; rebuilt by `npm run build` / scripts/prepare.mjs
-#  - bundle/ esbuild scratch for the standalone release tarball (scripts/bundle.mjs)
 # NOTE: the plugin's runnable CLI lives in committed bin/ (scripts/sync-bin.mjs),
-# NOT here — these two dirs are just intermediate build output.
+# NOT here — dist/ is just intermediate build output.
 dist/
-bundle/

@@ -52,14 +52,6 @@ git clone git@github.com:bcilabs/codeseekr.git
 alias codeseekr='node "$PWD/codeseekr/bin/codeseekr.js"'
 ```
 
-**From a release tarball.** Prefer a standalone copy? Download `codeseekr-bundle-<version>.tar.gz` from [GitHub Releases](https://github.com/bcilabs/codeseekr/releases), unpack it, and run it the same way — it's fully self-contained (vendored native deps + the MLX worker):
-
-```bash
-mkdir -p ~/.local/codeseekr
-tar -xzf codeseekr-bundle-<version>.tar.gz -C ~/.local/codeseekr
-alias codeseekr='node ~/.local/codeseekr/bin/codeseekr.js'
-```
-
 Then index and search from the terminal:
 
 ```bash
@@ -213,6 +205,4 @@ npm run sync-bin     # rebuild the committed bin/ from src/ (esbuild + vendored 
 
 **The committed `bin/` is the distribution artifact.** A husky `pre-commit` hook runs `sync-bin` and `git add bin` whenever you stage changes under `src/` (or `package.json`), so `bin/` can never drift from the source — you don't rebuild it by hand. Bypass with `git commit --no-verify` if you must.
 
-> **Node ABI.** `bin/node_modules/better-sqlite3` is a prebuilt native addon locked to the Node **major** it was vendored under. Vendor `bin/` on the major the plugin targets — **Node 24** (pinned in `.github/workflows/bundle.yml`); `sync-bin` warns if your Node major differs (override with `CODESEEKR_BIN_NODE_MAJOR`). The native binary is only re-vendored when `bin/node_modules` is missing or you pass `FORCE_DEPS=1`, so a one-time vendor under the target major is what counts. Users must run codeseekr on the same Node major.
-
-`npm run bundle` produces the alternative standalone tarball in `bundle/` (attached to each GitHub Release); it uses the same esbuild + vendoring as `sync-bin`. CI runs it on an Apple-Silicon runner pinned to the target Node major.
+> **Node ABI.** `bin/node_modules/better-sqlite3` is a prebuilt native addon locked to the Node **major** it was vendored under. Vendor `bin/` on the major the plugin targets — **Node 24** (the `engines.node` floor in `package.json`); `sync-bin` warns if your Node major differs (override with `CODESEEKR_BIN_NODE_MAJOR`). The native binary is only re-vendored when `bin/node_modules` is missing or you pass `FORCE_DEPS=1`, so a one-time vendor under the target major is what counts. Users must run codeseekr on the same Node major.
