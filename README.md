@@ -59,7 +59,9 @@ The model maps each input to a fixed-length vector, and it learns to place relat
 
 ![A vector space where similar items cluster together](assets/vector-db.webp)
 
-**4. Your question is searched two ways at once.** Codeseekr runs your query through both kinds of search and merges the results:
+**4. At the same time, a keyword index is built.** Vectors are great at meaning but blurry on exact spellings, so during indexing Codeseekr also feeds every chunk into a *BM25* keyword index (an `FTS5` full-text index over the chunk's code and its symbol name). BM25 is the classic ranking used by search engines: it splits text into tokens, then scores a chunk for a query by how often the query's terms appear in it (term frequency), damped so that rare, distinctive terms like `RETRY_MAX_ATTEMPTS` count for more than common ones, and normalized so long chunks don't win just by being big. This index is built once at `index` time and updated incrementally as files change, right alongside the vectors, so both ways of searching are ready before you ever type a query.
+
+**5. Your question is searched two ways at once.** Codeseekr runs your query through both kinds of search and merges the results:
 
 | | **Dense (vector) search** | **Sparse (BM25 keyword) search** |
 |---|---|---|
@@ -68,7 +70,7 @@ The model maps each input to a fixed-length vector, and it learns to place relat
 | **Strength** | Catches the right code when your words don't match the source | Nails exact identifiers, error strings, rare names |
 | **Weakness** | Can miss an exact literal you typed verbatim | Misses anything phrased differently from the code |
 
-**5. The two result lists are fused into one.** A step called *RRF fusion* (Reciprocal Rank Fusion) takes both ranked lists and combines them, so a chunk that scored well on either search rises to the top. That's what *hybrid* means: you get the meaning-matching of dense search and the exact-match precision of sparse search in a single ranked, de-duplicated result list. A question like *"how is rate limiting configured?"* benefits from both, dense search finds the throttling logic by concept, while sparse search locks onto the literal `rateLimit` config key.
+**6. The two result lists are fused into one.** A step called *RRF fusion* (Reciprocal Rank Fusion) takes both ranked lists and combines them, so a chunk that scored well on either search rises to the top. That's what *hybrid* means: you get the meaning-matching of dense search and the exact-match precision of sparse search in a single ranked, de-duplicated result list. A question like *"how is rate limiting configured?"* benefits from both, dense search finds the throttling logic by concept, while sparse search locks onto the literal `rateLimit` config key.
 
 ## Learn more
 
