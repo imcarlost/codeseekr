@@ -1,0 +1,239 @@
+Codeseekr vs grep test-bench protocol
+
+A reusable strategy for benchmarking **codeseekr** (hybrid BM25 + dense search) against a
+
+**grep/Glob/Read baseline**, measuring **token consumption**, **answer quality**, and **time /**
+
+**tool calls**. 
+
+The protocol is parameterized: you choose **how many questions**, **what type**, and **what**
+
+**language**, then follow the same fixed procedure so runs stay comparable.
+
+---
+
+## 1. Parameters (define these before each run)
+
+
+| Param          | Symbol  | Description                               | Example                         |
+| -------------- | ------- | ----------------------------------------- | ------------------------------- |
+| Question count | `N`     | Number of questions in the set            | `4`                             |
+| Question types | `TYPES` | Category mix (see §2)                     | `3 semantic + 1 grep-favorable` |
+| Language       | `LANG`  | Language the questions are written in     | `Spanish` (code is English)     |
+| Repetitions    | `R`     | Runs per (question × arm) cell            | `1` (pilot) … `3–5` (rigorous)  |
+| Arms           | —       | Fixed: `baseline` (grep) vs `codeseekr`   | —                               |
+| Judge model    | —       | Model used for blind scoring              | same family, separate agent     |
+| Index state    | —       | codeseekr index must be built &amp; fresh | `codeseekr status` to confirm   |
+
+
+> **Total task agents = `N × 2 × R`**, plus **1 judge agent**. Budget accordingly — agents are
+>
+> the expensive path. Run in **pairs** (one question, both arms in parallel) to avoid hammering
+>
+> the machine.
+
+---
+
+## 2. Question taxonomy (`TYPES`)
+
+Pick a mix that matches what you want to learn. A *fair* set is not all-semantic — include at
+
+least one grep-favorable question so the benchmark shows where each tool wins.
+
+
+| Type                              | What it stresses                                                               | Who it favors                          |
+| --------------------------------- | ------------------------------------------------------------------------------ | -------------------------------------- |
+| **Cross-lingual concept**         | Question in `LANG`, code in another language; naming never matches literally   | codeseekr (semantic bridge)            |
+| **Naming-divergent concept**      | The concept is real but rarely a literal keyword (limits, thresholds, retries) | codeseekr                              |
+| **Architectural flow**            | Answer spans many modules / multiple implementations                           | codeseekr (recall/coverage)            |
+| **Grep-favorable (exact symbol)** | A distinct identifier/constant/string that exists verbatim                     | grep (lexical exactness) — **control** |
+| **Needle (single file)**          | Answer lives in one obscure file                                               | either; tests precision                |
+| **Lexical decoy**                 | A term that appears literally in many *irrelevant* places                      | codeseekr (semantics filters noise)    |
+| **Find all call sites**           | Enumerate every usage of a symbol                                              | grep (completeness of exact match)     |
+
+
+**Picking a good grep-favorable target:** find a distinctive constant/enum that appears in a few
+
+files, e.g.:
+
+```bash
+grep -rhoE 'const val [A-Z][A-Z0-9_]{14,}' --include='*.kt' . | sort | uniq -c | sort -n | head
+```
+
+Then craft the question around that exact symbol (we used `ACCESS_TOKEN_CONTINGENCY`).
+
+**Writing the questions:** phrase each in `LANG` as a developer would actually ask ("¿Dónde…?",
+
+"¿Cómo se implementa…?"). Keep each answerable from the code, with a verifiable file/line answer.
+
+---
+
+## 3. Procedure
+
+### Step 0 — Preconditions
+
+1. Confirm the index exists and is current: `codeseekr status` (note files/chunks/embedding model).
+2. Create a working dir for artifacts: `/tmp/codeseekr-bench/` (answers, `metrics.csv`, `judge/`).
+3. Write the `N` questions and their type labels.
+
+### Step 1 — Run the arms (in pairs, per question, ×`R`)
+
+For each question, spawn **two fresh subagents** with **identical prompts except the toolset**
+
+**clause** (templates in §4). Capture each agent's returned `subagent_tokens`, `tool_uses`,
+
+`duration_ms` (the runtime reports these — they are *measured*, not self-estimated). Append to
+
+`metrics.csv`:
+
+```
+question,arm,run,subagent_tokens,tool_uses,duration_ms
+```
+
+Persist each answer to `/tmp/codeseekr-bench/q<N>_<arm>[_r<run>].md`.
+
+### Step 2 — Build the blind-test packet
+
+For each question, write a packet file with both answers under shuffled, anonymous labels
+
+(**Answer A / Answer B**), stripping any text that reveals which arm produced it. Keep a **secret**
+
+**mapping** (label → arm) for yourself — do **not** give it to the judge.
+
+### Step 3 — Blind judge
+
+Spawn **one** judge agent (template in §4) with read access to the repo. It scores each answer
+
+on a 0–5 rubric (Correctness / Completeness / Citation quality), verifying citations against the
+
+actual source. It must not know which arm is which.
+
+### Step 4 — Decode &amp; aggregate
+
+Decode the secret mapping. Aggregate per arm: total tokens, tool calls, wall time, quality.
+
+Report per-question deltas and an overall summary. With `R > 1`, report **mean ± spread** per cell.
+
+---
+
+## 4. Agent prompt templates  
+
+
+- Use SONNET model for agents
+- Use OPUS for the judge
+
+Substitute `{{QUESTION}}`, `{{LANG}}`, and the repo path. The **only** difference between arms is
+
+the TOOL CONSTRAINT block.
+
+### Task agent — shared frame
+
+```
+You are answering a developer's question about the codebase at {{REPO_PATH}}.
+Code/identifiers are in {{CODE_LANG}}; the question is in {{LANG}}.
+
+QUESTION: "{{QUESTION}}"
+
+Produce a precise, well-cited technical answer in {{LANG}}. Cite concrete file paths and line
+numbers for every claim. Explain the actual mechanism (key classes/flow).
+
+{{TOOL_CONSTRAINT}}
+
+When done, output EXACTLY:
+ANSWER:
+<cited answer in {{LANG}}>
+TELEMETRY:
+- search_rounds: <n>
+- tool_calls_total: <n>
+- files_read: <n>
+- approx_lines_ingested: <n>
+- search_wall_seconds: <sum of `time`-wrapped searches>
+- key_files: <bullet list of most important files cited>
+```
+
+**Baseline TOOL_CONSTRAINT:**
+
+```
+To locate code you may use ONLY `Grep`, `Glob`, and `Read`. `Bash` only for non-search ops.
+You are FORBIDDEN from using `codeseekr` in any form. Wrap search Bash commands in `time`.
+```
+
+**codeseekr TOOL_CONSTRAINT:**
+
+```
+To locate code you may use ONLY the codeseekr CLI via Bash plus `Read`:
+`codeseekr search "<query>"` (flags: -k <n>, --full, -r <repo>, --json). The repo is ALREADY
+indexed — do not run index/setup/status. You are FORBIDDEN from `grep`, `rg`, `find -name`,
+the `Grep` tool, or `Glob` for searching. Wrap each search in `time codeseekr search "..."`.
+```
+
+### Judge agent (blind test)
+
+```
+You are an impartial judge. For each of N questions, two answers (A and B) are provided in
+/tmp/codeseekr-bench/judge/Q<i>.md. You do NOT know who produced each — judge on merit only.
+You have full repo read access: VERIFY the most important citations (open cited files, confirm
+the claim). Penalize wrong/hallucinated citations heavily, penalize not getting the whole context (important for refactoring jobs); reward complete coverage.
+
+Score EACH answer 0–5 (integers) on:
+1. CORRECTNESS  2. COMPLETENESS  3. CITATION_QUALITY
+Use the full range; do not give everything 5s. Tie is allowed.
+
+Output: per question, a table (rows A/B; cols Correctness/Completeness/Citation/Total /15) + a
+1–2 sentence justification citing at least one verification you performed + a verdict
+(A better / B better / Tie). End with an aggregate table per label and the winner per question.
+```
+
+---
+
+## 5. Metrics &amp; how to read them
+
+- **Tokens** (`subagent_tokens`) — primary cost metric. Lower is better.
+- **Tool calls** (`tool_uses`) — round-trips / search efficiency. Lower is better.
+- **Wall time** (`duration_ms`) — end-to-end latency. Noisy; report but don't over-weight.
+- **Quality** — blind judge total (/15 per answer, summed per arm). The only quality signal that
+
+  matters; everything else is cost.
+
+Read the **shape**, not just the totals: codeseekr's edge grows with conceptual / cross-lingual /
+
+cross-module questions and shrinks toward zero on exact-symbol lookups. A run that doesn't include
+
+a grep-favorable control can't show this.
+
+---
+
+## 6. Fairness &amp; validity rules
+
+- **Identical prompts** across arms except the tool clause. No hints about where code lives.
+- **Fresh agents** per cell (no shared context between arms or questions).
+- **Blind judge** — never reveal arm identity; shuffle A/B per question independently.
+- **Disclose `R`.** `n=1` is a pilot only; LLM nondeterminism can swing tokens 20%+. Use `R=3–5`
+
+  for any claim you want to defend.
+- **Log non-search reads** (README/CLAUDE.md) to confirm neither arm "cheated" with free context.
+- **Exclude index build time** from per-query metrics, but **report it separately** for a true TCO
+
+  picture (codeseekr has an upfront/staleness cost grep does not).
+- Optional rigor: a **second judge model** + report inter-judge agreement; a fixed **ground-truth**
+
+  **key** per question to reduce judge variance.
+
+---
+
+## 7. Quick-start checklist
+
+```
+[ ] codeseekr status        # index present & fresh
+[ ] choose N, TYPES, LANG, R
+[ ] write N questions (+ at least 1 grep-favorable control)
+[ ] mkdir -p /tmp/codeseekr-bench/judge
+[ ] per question: spawn baseline + codeseekr agents (×R), record metrics.csv, save answers
+[ ] build anonymized A/B judge packets (keep secret mapping)
+[ ] spawn 1 blind judge, collect rubric scores
+[ ] decode mapping, aggregate, write report (mean ± spread if R>1)
+```
+
+8. Clean up
+  - after the run delete all the helper files so the next benchmark can run on a clean slate.
+
