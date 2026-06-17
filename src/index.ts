@@ -111,6 +111,14 @@ export class Codeseekr {
     return true;
   }
 
+  /** Clear all indexed data for a repo (chunks, files, embeddings) without unregistering it. */
+  purgeRepo(nameOrPath: string): { found: boolean; files: number; chunks: number } {
+    const repo = this.store.getRepoByName(nameOrPath) ?? this.store.getRepoByPath(nameOrPath);
+    if (!repo) return { found: false, files: 0, chunks: 0 };
+    const { files, chunks } = this.store.purgeRepo(repo.id);
+    return { found: true, files, chunks };
+  }
+
   stats() {
     return this.store.stats();
   }

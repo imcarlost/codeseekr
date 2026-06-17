@@ -172,6 +172,21 @@ export class Store {
     tx();
   }
 
+  /** Remove all indexed data for a repo (chunks, files, vec, fts) but keep the repo registration. */
+  purgeRepo(id: number): { files: number; chunks: number } {
+    const chunkRows = this.db.prepare("SELECT id FROM chunks WHERE repo_id = ?").all(id) as { id: number }[];
+    const fileCount = (this.db.prepare("SELECT COUNT(*) AS n FROM files WHERE repo_id = ?").get(id) as { n: number }).n;
+    const ftsDelete = this.db.prepare("DELETE FROM fts_chunks WHERE rowid = ?");
+    const tx = this.db.transaction(() => {
+      if (this.vectorReady) this.db.prepare("DELETE FROM vec_chunks WHERE repo_id = ?").run(BigInt(id));
+      for (const { id: cid } of chunkRows) ftsDelete.run(cid);
+      this.db.prepare("DELETE FROM chunks WHERE repo_id = ?").run(id);
+      this.db.prepare("DELETE FROM files WHERE repo_id = ?").run(id);
+    });
+    tx();
+    return { files: fileCount, chunks: chunkRows.length };
+  }
+
   private mapRepo(row: any): Repo | undefined {
     if (!row) return undefined;
     return { id: row.id, name: row.name, path: row.path, addedAt: row.added_at };
