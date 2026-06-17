@@ -4511,9 +4511,33 @@ var HybridSearch = class {
     const limit = options.limit ?? 5;
     const repoIds = this.resolveRepoIds(options.repos);
     if (repoIds && repoIds.length === 0) return [];
+    const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
+    return this.runRRF(query, queryVec, limit, repoIds);
+  }
+  /**
+   * Run a separate RRF pass per repo and return one ranked list per repo.
+   * Fixes the cross-repo starvation that occurs when all repo IDs are fused
+   * into a single pool — a dominant repo can exhaust the k-slot budget and
+   * leave other repos with no candidates.
+   */
+  async searchPerRepo(query, options = {}) {
+    const limit = options.limit ?? 5;
+    const repos2 = this.resolveNamedRepos(options.repos);
+    if (repos2.length === 0) return [];
+    const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
+    return repos2.map((repo) => ({
+      repo,
+      results: this.runRRF(query, queryVec, limit, [repo.id])
+    }));
+  }
+  /**
+   * Core RRF pipeline scoped to a fixed repoIds filter (undefined = all repos).
+   * Dense and sparse candidates are each capped at k, fused by rank, path-weighted,
+   * and deduplicated to at most maxPerFile chunks per file.
+   */
+  runRRF(query, queryVec, limit, repoIds) {
     const k = Math.max(this.cfg.search.candidates, limit);
     const rrfK = this.cfg.search.rrfK;
-    const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
     const dense = this.store.denseSearch(queryVec, k, repoIds);
     const sparse = this.store.bm25Search(query, k, repoIds);
     const fused = /* @__PURE__ */ new Map();
@@ -4551,24 +4575,25 @@ var HybridSearch = class {
     }
     return results;
   }
-  /**
-   * Wrap a query in Qwen3-Embedding's instruction format. Documents are embedded
-   * as-is; queries carry a task instruction, which the model authors recommend
-   * for a meaningful retrieval gain. An empty instruction disables this.
-   */
   formatQuery(query) {
     const instruction = this.cfg.embedding.queryInstruction?.trim();
     return instruction ? `Instruct: ${instruction}
 Query: ${query}` : query;
   }
+  /** undefined → no SQL filter (all repos). Named repos not found are silently skipped. */
   resolveRepoIds(names) {
     if (!names || names.length === 0) return void 0;
-    const ids = [];
+    return this.resolveNamedRepos(names).map((r) => r.id);
+  }
+  /** No names → all registered repos. Named repos not found are silently skipped. */
+  resolveNamedRepos(names) {
+    if (!names || names.length === 0) return this.store.listRepos();
+    const repos2 = [];
     for (const name of names) {
       const repo = this.store.getRepoByName(name) ?? this.store.getRepoByPath(name);
-      if (repo) ids.push(repo.id);
+      if (repo) repos2.push(repo);
     }
-    return ids;
+    return repos2;
   }
 };
 var DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
@@ -4607,6 +4632,9 @@ var Codeseekr = class {
   }
   search(query, options) {
     return this.searcher.search(query, options);
+  }
+  searchPerRepo(query, options) {
+    return this.searcher.searchPerRepo(query, options);
   }
   /** Fetch full chunks by id (for expanding previewed search hits). */
   getChunks(ids) {
@@ -4986,6 +5014,19 @@ function formatResults(query, results, opts = {}) {
 ${fence(body, r.language)}`;
   }).join("\n\n");
 }
+function formatPerRepoResults(query, grouped, full) {
+  const nonEmpty = grouped.filter((g) => g.results.length > 0);
+  if (nonEmpty.length === 0) return `No results for "${query}".`;
+  return grouped.map(({ repo, results }) => {
+    const header = `## ${repo.name}`;
+    if (results.length === 0) return `${header}
+No results.`;
+    const opts = full ? { fullCount: results.length } : {};
+    return `${header}
+
+${formatResults(query, results, opts)}`;
+  }).join("\n\n---\n\n");
+}
 function preview(content, n) {
   const lines = content.split("\n");
   if (lines.length <= n) return content;
@@ -5089,11 +5130,20 @@ program2.command("search").description("Hybrid semantic search across the index.
       return;
     }
     const query = queryParts.join(" ");
-    const results = await seekr.search(query, { limit: opts.limit, repos: opts.repo });
-    if (opts.json) {
-      console.log(JSON.stringify(results, null, 2));
+    if (opts.repo && opts.repo.length > 1) {
+      const grouped = await seekr.searchPerRepo(query, { limit: opts.limit, repos: opts.repo });
+      if (opts.json) {
+        console.log(JSON.stringify(grouped.map((g) => ({ repo: g.repo.name, results: g.results })), null, 2));
+      } else {
+        printPerRepoResults(query, grouped, opts.full ?? false);
+      }
     } else {
-      printResults(query, results, opts.full ?? false);
+      const results = await seekr.search(query, { limit: opts.limit, repos: opts.repo });
+      if (opts.json) {
+        console.log(JSON.stringify(results, null, 2));
+      } else {
+        printResults(query, results, opts.full ?? false);
+      }
     }
   } catch (err) {
     fail(err.message);
@@ -5214,6 +5264,18 @@ function printResults(query, results, full) {
 Top ${results.length} result(s) for "${query}":
 `);
   console.log(formatResults(query, results, full ? { fullCount: results.length } : {}));
+  console.log("");
+}
+function printPerRepoResults(query, grouped, full) {
+  const total = grouped.reduce((s, g) => s + g.results.length, 0);
+  if (total === 0) {
+    console.log(`No results for "${query}".`);
+    return;
+  }
+  console.log(`
+Results for "${query}" across ${grouped.length} repo(s):
+`);
+  console.log(formatPerRepoResults(query, grouped, full));
   console.log("");
 }
 function summaryLine(r) {

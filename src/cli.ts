@@ -4,10 +4,10 @@ import path from "node:path";
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { Codeseekr } from "./index.js";
-import type { IndexResult, SearchResult } from "./index.js";
+import type { IndexResult, SearchResult, RepoResults } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
-import { formatResults } from "./format.js";
+import { formatResults, formatPerRepoResults } from "./format.js";
 
 const program = new Command();
 
@@ -148,11 +148,20 @@ program
         return;
       }
       const query = queryParts.join(" ");
-      const results = await seekr.search(query, { limit: opts.limit, repos: opts.repo });
-      if (opts.json) {
-        console.log(JSON.stringify(results, null, 2));
+      if (opts.repo && opts.repo.length > 1) {
+        const grouped = await seekr.searchPerRepo(query, { limit: opts.limit, repos: opts.repo });
+        if (opts.json) {
+          console.log(JSON.stringify(grouped.map((g) => ({ repo: g.repo.name, results: g.results })), null, 2));
+        } else {
+          printPerRepoResults(query, grouped, opts.full ?? false);
+        }
       } else {
-        printResults(query, results, opts.full ?? false);
+        const results = await seekr.search(query, { limit: opts.limit, repos: opts.repo });
+        if (opts.json) {
+          console.log(JSON.stringify(results, null, 2));
+        } else {
+          printResults(query, results, opts.full ?? false);
+        }
       }
     } catch (err) {
       fail((err as Error).message);
@@ -302,6 +311,17 @@ function printResults(query: string, results: SearchResult[], full: boolean): vo
   }
   console.log(`\nTop ${results.length} result(s) for "${query}":\n`);
   console.log(formatResults(query, results, full ? { fullCount: results.length } : {}));
+  console.log("");
+}
+
+function printPerRepoResults(query: string, grouped: RepoResults[], full: boolean): void {
+  const total = grouped.reduce((s, g) => s + g.results.length, 0);
+  if (total === 0) {
+    console.log(`No results for "${query}".`);
+    return;
+  }
+  console.log(`\nResults for "${query}" across ${grouped.length} repo(s):\n`);
+  console.log(formatPerRepoResults(query, grouped, full));
   console.log("");
 }
 

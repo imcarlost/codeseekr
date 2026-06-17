@@ -44,6 +44,12 @@ export interface SearchResult extends StoredChunk {
   bm25Rank?: number;
 }
 
+/** Per-repo ranked results returned by searchPerRepo. */
+export interface RepoResults {
+  repo: Repo;
+  results: SearchResult[];
+}
+
 /** Contract every embedding backend implements. */
 export interface EmbeddingProvider {
   readonly name: string;

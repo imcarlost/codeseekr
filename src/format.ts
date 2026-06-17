@@ -1,4 +1,4 @@
-import type { SearchResult } from "./index.js";
+import type { SearchResult, RepoResults } from "./index.js";
 
 export interface FormatOptions {
   /** How many top hits to render with their full source body. Rest get a preview. */
@@ -32,6 +32,24 @@ export function formatResults(
       return `${head}\n${fence(body, r.language)}`;
     })
     .join("\n\n");
+}
+
+/** Render per-repo grouped results with a section header per repo. */
+export function formatPerRepoResults(
+  query: string,
+  grouped: RepoResults[],
+  full: boolean,
+): string {
+  const nonEmpty = grouped.filter((g) => g.results.length > 0);
+  if (nonEmpty.length === 0) return `No results for "${query}".`;
+  return grouped
+    .map(({ repo, results }) => {
+      const header = `## ${repo.name}`;
+      if (results.length === 0) return `${header}\nNo results.`;
+      const opts = full ? { fullCount: results.length } : {};
+      return `${header}\n\n${formatResults(query, results, opts)}`;
+    })
+    .join("\n\n---\n\n");
 }
 
 /** First `n` lines of content, with an elision marker when truncated. */

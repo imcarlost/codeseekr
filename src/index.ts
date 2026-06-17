@@ -1,4 +1,4 @@
-import type { EmbeddingProvider, CodeseekrConfig, Repo, SearchResult } from "./types.js";
+import type { EmbeddingProvider, CodeseekrConfig, Repo, SearchResult, RepoResults } from "./types.js";
 import { loadConfig, dbPath } from "./config.js";
 import { Store } from "./storage/store.js";
 import { createEmbedder } from "./embedding/index.js";
@@ -88,6 +88,10 @@ export class Codeseekr {
 
   search(query: string, options?: SearchOptions): Promise<SearchResult[]> {
     return this.searcher.search(query, options);
+  }
+
+  searchPerRepo(query: string, options?: SearchOptions): Promise<RepoResults[]> {
+    return this.searcher.searchPerRepo(query, options);
   }
 
   /** Fetch full chunks by id (for expanding previewed search hits). */

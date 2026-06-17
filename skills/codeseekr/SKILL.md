@@ -32,8 +32,11 @@ can't run here — fall back to grep/glob and tell the user.
   `./codeseekr.config.json` `dataDir`, only if a project explicitly needs an
   isolated index.)
 - **One repo per project, named by its folder.** `codeseekr index .` registers
-  the project under its directory basename. Scope searches to the current
-  project with `--repo <basename>` so results don't bleed across projects.
+  the project under its directory basename. **Always pass `--repo <basename>`**
+  on every `search`, `reindex`, and `doctor` call — since there is one shared
+  index for all projects, omitting it bleeds results across unrelated repos.
+  Only drop `--repo` when you explicitly want to search across all indexed
+  projects.
 - **Always pass `--json`** on `status`, `doctor`, `reindex --dry-run`, and
   `search` so output is parseable.
 
@@ -167,8 +170,8 @@ $CS search "Store.denseSearch" --repo "$REPO" --full --json   # full chunk bodie
 
 Parse the JSON hits — each has `repoName`, `relPath`, `startLine`/`endLine`,
 `symbol`, `score`, and `content`. Top hits usually carry the full chunk (often
-the whole answer); use `--full` when you need complete bodies, and drop `--repo`
-to search across every indexed project.
+the whole answer); use `--full` when you need complete bodies. Only omit
+`--repo` when you intentionally want results from every indexed project.
 
 **Freshness (optional).** `search` deliberately does **not** block on a stale
 index — a few changed files still return useful hits. When you want results to

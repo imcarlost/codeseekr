@@ -1,4 +1,4 @@
-import type { EmbeddingProvider, CodeseekrConfig, SearchResult } from "../types.js";
+import type { EmbeddingProvider, CodeseekrConfig, SearchResult, Repo, RepoResults } from "../types.js";
 import type { Store } from "../storage/store.js";
 
 export interface SearchOptions {
@@ -22,16 +22,47 @@ export class HybridSearch {
   async search(query: string, options: SearchOptions = {}): Promise<SearchResult[]> {
     const limit = options.limit ?? 5;
     const repoIds = this.resolveRepoIds(options.repos);
-    if (repoIds && repoIds.length === 0) return []; // named repos didn't match any
+    if (repoIds && repoIds.length === 0) return [];
 
+    const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
+    return this.runRRF(query, queryVec, limit, repoIds);
+  }
+
+  /**
+   * Run a separate RRF pass per repo and return one ranked list per repo.
+   * Fixes the cross-repo starvation that occurs when all repo IDs are fused
+   * into a single pool — a dominant repo can exhaust the k-slot budget and
+   * leave other repos with no candidates.
+   */
+  async searchPerRepo(query: string, options: SearchOptions = {}): Promise<RepoResults[]> {
+    const limit = options.limit ?? 5;
+    const repos = this.resolveNamedRepos(options.repos);
+    if (repos.length === 0) return [];
+
+    const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
+    return repos.map((repo) => ({
+      repo,
+      results: this.runRRF(query, queryVec, limit, [repo.id]),
+    }));
+  }
+
+  /**
+   * Core RRF pipeline scoped to a fixed repoIds filter (undefined = all repos).
+   * Dense and sparse candidates are each capped at k, fused by rank, path-weighted,
+   * and deduplicated to at most maxPerFile chunks per file.
+   */
+  private runRRF(
+    query: string,
+    queryVec: number[],
+    limit: number,
+    repoIds: number[] | undefined,
+  ): SearchResult[] {
     const k = Math.max(this.cfg.search.candidates, limit);
     const rrfK = this.cfg.search.rrfK;
 
-    const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
     const dense = this.store.denseSearch(queryVec, k, repoIds);
     const sparse = this.store.bm25Search(query, k, repoIds);
 
-    // Accumulate RRF contributions keyed by chunk id.
     const fused = new Map<
       number,
       { score: number; denseRank?: number; bm25Rank?: number }
@@ -51,8 +82,6 @@ export class HybridSearch {
       fused.set(hit.chunkId, e);
     });
 
-    // Hydrate every fused candidate (not just the top `limit`) so the path-aware
-    // re-rank and per-file dedup below can reshuffle the whole pool.
     const candidates = [...fused.entries()];
     const chunkMap = this.store.getChunks(candidates.map(([id]) => id));
 
@@ -61,14 +90,12 @@ export class HybridSearch {
       .map(([id, meta]) => {
         const chunk = chunkMap.get(id);
         if (!chunk) return null;
-        // Down-weight docs/tests so implementation wins "how is X done" queries.
         const adjusted = meta.score * pathWeight(chunk.relPath, docPenalty, testPenalty);
         return { chunk, meta, adjusted };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
       .sort((a, b) => b.adjusted - a.adjusted);
 
-    // Collapse near-duplicates: cap how many chunks any one file contributes.
     const perFile = new Map<string, number>();
     const results: SearchResult[] = [];
     for (const { chunk, meta, adjusted } of scored) {
@@ -81,31 +108,32 @@ export class HybridSearch {
     return results;
   }
 
-  /**
-   * Wrap a query in Qwen3-Embedding's instruction format. Documents are embedded
-   * as-is; queries carry a task instruction, which the model authors recommend
-   * for a meaningful retrieval gain. An empty instruction disables this.
-   */
   private formatQuery(query: string): string {
     const instruction = this.cfg.embedding.queryInstruction?.trim();
     return instruction ? `Instruct: ${instruction}\nQuery: ${query}` : query;
   }
 
+  /** undefined → no SQL filter (all repos). Named repos not found are silently skipped. */
   private resolveRepoIds(names?: string[]): number[] | undefined {
     if (!names || names.length === 0) return undefined;
-    const ids: number[] = [];
+    return this.resolveNamedRepos(names).map((r) => r.id);
+  }
+
+  /** No names → all registered repos. Named repos not found are silently skipped. */
+  private resolveNamedRepos(names?: string[]): Repo[] {
+    if (!names || names.length === 0) return this.store.listRepos();
+    const repos: Repo[] = [];
     for (const name of names) {
       const repo = this.store.getRepoByName(name) ?? this.store.getRepoByPath(name);
-      if (repo) ids.push(repo.id);
+      if (repo) repos.push(repo);
     }
-    return ids;
+    return repos;
   }
 }
 
 const DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
 const TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|\.(test|spec)\.[a-z]+$/i;
 
-/** Ranking multiplier for a path: < 1 demotes docs/tests below real code. */
 function pathWeight(relPath: string, docPenalty: number, testPenalty: number): number {
   if (DOC_RE.test(relPath)) return docPenalty;
   if (TEST_RE.test(relPath)) return testPenalty;
