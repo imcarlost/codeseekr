@@ -3272,20 +3272,6 @@ var Store = class {
     });
     tx();
   }
-  /** Remove all indexed data for a repo (chunks, files, vec, fts) but keep the repo registration. */
-  purgeRepo(id) {
-    const chunkRows = this.db.prepare("SELECT id FROM chunks WHERE repo_id = ?").all(id);
-    const fileCount = this.db.prepare("SELECT COUNT(*) AS n FROM files WHERE repo_id = ?").get(id).n;
-    const ftsDelete = this.db.prepare("DELETE FROM fts_chunks WHERE rowid = ?");
-    const tx = this.db.transaction(() => {
-      if (this.vectorReady) this.db.prepare("DELETE FROM vec_chunks WHERE repo_id = ?").run(BigInt(id));
-      for (const { id: cid } of chunkRows) ftsDelete.run(cid);
-      this.db.prepare("DELETE FROM chunks WHERE repo_id = ?").run(id);
-      this.db.prepare("DELETE FROM files WHERE repo_id = ?").run(id);
-    });
-    tx();
-    return { files: fileCount, chunks: chunkRows.length };
-  }
   mapRepo(row) {
     if (!row) return void 0;
     return { id: row.id, name: row.name, path: row.path, addedAt: row.added_at };
@@ -3454,6 +3440,9 @@ var Store = class {
       chunks: chunkAgg.get(repo.id) ?? 0,
       lastIndexedAt: fileAgg.get(repo.id)?.last ?? null
     }));
+  }
+  vacuum() {
+    this.db.exec("VACUUM");
   }
   close() {
     this.db.close();
@@ -4664,13 +4653,6 @@ var Codeseekr = class {
     this.store.removeRepo(repo.id);
     return true;
   }
-  /** Clear all indexed data for a repo (chunks, files, embeddings) without unregistering it. */
-  purgeRepo(nameOrPath) {
-    const repo = this.store.getRepoByName(nameOrPath) ?? this.store.getRepoByPath(nameOrPath);
-    if (!repo) return { found: false, files: 0, chunks: 0 };
-    const { files, chunks } = this.store.purgeRepo(repo.id);
-    return { found: true, files, chunks };
-  }
   stats() {
     return this.store.stats();
   }
@@ -5234,7 +5216,7 @@ repos.command("remove").description("Remove a repository and its chunks from the
     seekr.close();
   }
 });
-program2.command("purge").description("Remove all indexed data for a repo (chunks, files, embeddings) without unregistering it.").argument("<nameOrPath>", "repo name or path").option("-y, --yes", "skip confirmation prompt").action(async (nameOrPath, opts) => {
+program2.command("purge").description("Completely remove a repository and all its data from the index, then reclaim disk space.").argument("<nameOrPath>", "repo name or path").option("-y, --yes", "skip confirmation prompt").action(async (nameOrPath, opts) => {
   const seekr = makeCodeseekr();
   try {
     const repo = seekr.listRepos().find((r) => r.name === nameOrPath || r.path === nameOrPath);
@@ -5247,7 +5229,7 @@ program2.command("purge").description("Remove all indexed data for a repo (chunk
       const { createInterface: createInterface3 } = await import("node:readline");
       const rl = createInterface3({ input: process.stdin, output: process.stdout });
       const answer = await new Promise(
-        (resolve) => rl.question(`Purge all indexed data for "${repo.name}" (${repo.path})? [y/N] `, resolve)
+        (resolve) => rl.question(`Permanently remove "${repo.name}" (${repo.path}) from the index? [y/N] `, resolve)
       );
       rl.close();
       if (answer.trim().toLowerCase() !== "y") {
@@ -5255,8 +5237,9 @@ program2.command("purge").description("Remove all indexed data for a repo (chunk
         return;
       }
     }
-    const { files, chunks } = seekr.purgeRepo(nameOrPath);
-    console.log(`\u2713 purged ${repo.name}: ${chunks} chunks, ${files} files removed (repo stays registered)`);
+    seekr.removeRepo(nameOrPath);
+    seekr.store.vacuum();
+    console.log(`\u2713 purged ${repo.name}`);
   } finally {
     seekr.close();
   }

@@ -252,7 +252,7 @@ repos
 
 program
   .command("purge")
-  .description("Remove all indexed data for a repo (chunks, files, embeddings) without unregistering it.")
+  .description("Completely remove a repository and all its data from the index, then reclaim disk space.")
   .argument("<nameOrPath>", "repo name or path")
   .option("-y, --yes", "skip confirmation prompt")
   .action(async (nameOrPath: string, opts: { yes?: boolean }) => {
@@ -268,7 +268,7 @@ program
         const { createInterface } = await import("node:readline");
         const rl = createInterface({ input: process.stdin, output: process.stdout });
         const answer = await new Promise<string>((resolve) =>
-          rl.question(`Purge all indexed data for "${repo.name}" (${repo.path})? [y/N] `, resolve),
+          rl.question(`Permanently remove "${repo.name}" (${repo.path}) from the index? [y/N] `, resolve),
         );
         rl.close();
         if (answer.trim().toLowerCase() !== "y") {
@@ -276,8 +276,9 @@ program
           return;
         }
       }
-      const { files, chunks } = seekr.purgeRepo(nameOrPath);
-      console.log(`✓ purged ${repo.name}: ${chunks} chunks, ${files} files removed (repo stays registered)`);
+      seekr.removeRepo(nameOrPath);
+      seekr.store.vacuum();
+      console.log(`✓ purged ${repo.name}`);
     } finally {
       seekr.close();
     }
