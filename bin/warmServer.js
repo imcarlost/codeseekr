@@ -251,7 +251,8 @@ function socketPathFor(dataDir, model) {
 }
 
 // src/embedding/warmServer.ts
-async function runWarmServer(args) {
+async function runWarmServer(args, deps = {}) {
+  const exit = deps.exit ?? ((code) => process.exit(code));
   fs2.mkdirSync(args.dataDir, { recursive: true });
   if (await isLive(args.socket)) {
     log(args, "another daemon already live \u2014 exiting");
@@ -261,7 +262,7 @@ async function runWarmServer(args) {
     fs2.unlinkSync(args.socket);
   } catch {
   }
-  const embedder = new MlxEmbedder({
+  const embedder = deps.makeEmbedder ? deps.makeEmbedder(args) : new MlxEmbedder({
     model: args.model,
     python: args.python,
     batchSize: args.batchSize,
@@ -272,26 +273,41 @@ async function runWarmServer(args) {
   const modelReady = embedder.dimensions();
   modelReady.catch((err) => {
     log(args, `model load failed: ${err.message}`);
-    setTimeout(() => process.exit(1), 1e3);
+    setTimeout(() => exit(1), 1e3);
   });
   let inFlight = 0;
+  let connections = 0;
   let idleTimer;
   const shutdown = () => {
-    if (inFlight > 0) return resetIdle();
-    log(args, "idle timeout \u2014 unloading model and exiting");
+    if (connections > 0 || inFlight > 0) return armIdle();
+    log(args, `idle timeout \u2014 no clients connected for ${args.idleMs}ms; unloading model and exiting`);
     try {
       embedder.close();
     } catch {
     }
     cleanup();
-    process.exit(0);
+    exit(0);
   };
-  const resetIdle = () => {
+  const clearIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = void 0;
+  };
+  const armIdle = () => {
+    clearIdle();
+    if (connections > 0 || inFlight > 0) return;
     idleTimer = setTimeout(shutdown, args.idleMs);
   };
   const server = net.createServer((sock) => {
     sock.setEncoding("utf8");
+    connections++;
+    clearIdle();
+    let counted = true;
+    const dropped = () => {
+      if (!counted) return;
+      counted = false;
+      connections--;
+      armIdle();
+    };
     modelReady.then(
       (dim) => sock.write(JSON.stringify({ type: "ready", dim, model: args.model }) + "\n"),
       (err) => {
@@ -309,7 +325,7 @@ async function runWarmServer(args) {
       } catch {
         return;
       }
-      resetIdle();
+      clearIdle();
       inFlight++;
       try {
         const embeddings = await embedder.embed(req.texts ?? []);
@@ -318,19 +334,21 @@ async function runWarmServer(args) {
         sock.write(JSON.stringify({ id: req.id, error: err.message }) + "\n");
       } finally {
         inFlight--;
-        resetIdle();
+        armIdle();
       }
     });
     sock.on("error", () => {
     });
+    sock.on("close", dropped);
   });
   server.on("error", (err) => {
     if (err.code === "EADDRINUSE") {
       log(args, "lost bind race \u2014 exiting");
-      process.exit(0);
+      exit(0);
+      return;
     }
     log(args, `server error: ${err.message}`);
-    process.exit(1);
+    exit(1);
   });
   const cleanup = () => {
     try {
@@ -344,12 +362,12 @@ async function runWarmServer(args) {
   };
   process.on("SIGTERM", () => {
     cleanup();
-    process.exit(0);
+    exit(0);
   });
   process.on("exit", cleanup);
   server.listen(args.socket, () => {
-    log(args, `listening on ${args.socket} (idle ${args.idleMs}ms)`);
-    resetIdle();
+    log(args, `listening on ${args.socket} (idle ${args.idleMs}ms, armed only when no client is connected)`);
+    armIdle();
   });
 }
 function isLive(socket) {

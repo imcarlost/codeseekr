@@ -19,13 +19,28 @@ export interface WarmServerArgs {
   idleMs: number;
 }
 
+/** Minimal embedder surface the daemon needs. */
+export interface WarmServerEmbedder {
+  dimensions(): Promise<number>;
+  embed(texts: string[]): Promise<number[][]>;
+  close(): void;
+}
+
+export interface WarmServerDeps {
+  /** Override the embedder (tests inject an MLX-free stub). */
+  makeEmbedder?: (args: WarmServerArgs) => WarmServerEmbedder;
+  /** Stop the process instead of `process.exit` (tests assert on shutdown). */
+  exit?: (code: number) => void;
+}
+
 /**
  * Run the warm embedding daemon: load the model once, serve newline-delimited
  * JSON embed requests over a unix socket, and exit `idleMs` after the last
  * request so the model doesn't sit resident forever. Multiple short-lived
  * clients (CLI invocations) share one daemon.
  */
-export async function runWarmServer(args: WarmServerArgs): Promise<void> {
+export async function runWarmServer(args: WarmServerArgs, deps: WarmServerDeps = {}): Promise<void> {
+  const exit = deps.exit ?? ((code: number) => process.exit(code));
   // This daemon is a separate process that never opens a Store, so it can't rely
   // on the Store's mkdir. Ensure the data dir exists before we bind the socket or
   // write the daemon log there — otherwise a fresh dataDir ENOENTs the listen().
@@ -42,41 +57,65 @@ export async function runWarmServer(args: WarmServerArgs): Promise<void> {
     /* nothing to clear */
   }
 
-  const embedder = new MlxEmbedder({
-    model: args.model,
-    python: args.python,
-    batchSize: args.batchSize,
-    maxLength: args.maxLength,
-    dataDir: args.dataDir,
-    autoSetup: args.autoSetup,
-  });
+  const embedder: WarmServerEmbedder = deps.makeEmbedder
+    ? deps.makeEmbedder(args)
+    : new MlxEmbedder({
+        model: args.model,
+        python: args.python,
+        batchSize: args.batchSize,
+        maxLength: args.maxLength,
+        dataDir: args.dataDir,
+        autoSetup: args.autoSetup,
+      });
   // Start loading immediately, in parallel with binding the socket.
   const modelReady = embedder.dimensions();
   modelReady.catch((err: Error) => {
     log(args, `model load failed: ${err.message}`);
-    setTimeout(() => process.exit(1), 1000); // let connected clients read the fatal
+    setTimeout(() => exit(1), 1000); // let connected clients read the fatal
   });
 
   let inFlight = 0;
+  let connections = 0;
   let idleTimer: NodeJS.Timeout | undefined;
   const shutdown = () => {
-    if (inFlight > 0) return resetIdle();
-    log(args, "idle timeout — unloading model and exiting");
+    // Never unload while anyone is connected or a request is running: a client
+    // can connect and then spend minutes scanning/chunking before its first
+    // embed request, and that gap must not look like idleness.
+    if (connections > 0 || inFlight > 0) return armIdle();
+    log(args, `idle timeout — no clients connected for ${args.idleMs}ms; unloading model and exiting`);
     try {
       embedder.close();
     } catch {
       /* already gone */
     }
     cleanup();
-    process.exit(0);
+    exit(0);
   };
-  const resetIdle = () => {
+  const clearIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = undefined;
+  };
+  // Arm the idle countdown only when fully quiescent. While a client is
+  // connected (or a request is in flight) the timer stays disarmed, so a slow
+  // chunk phase can never trip it. The countdown begins when the last client
+  // disconnects, keeping the daemon warm for the next CLI invocation.
+  const armIdle = () => {
+    clearIdle();
+    if (connections > 0 || inFlight > 0) return;
     idleTimer = setTimeout(shutdown, args.idleMs);
   };
 
   const server = net.createServer((sock) => {
     sock.setEncoding("utf8");
+    connections++;
+    clearIdle(); // a client is here — hold the model resident
+    let counted = true;
+    const dropped = () => {
+      if (!counted) return;
+      counted = false;
+      connections--;
+      armIdle(); // begin the idle countdown only once the last client leaves
+    };
     modelReady.then(
       (dim) => sock.write(JSON.stringify({ type: "ready", dim, model: args.model }) + "\n"),
       (err: Error) => {
@@ -94,7 +133,7 @@ export async function runWarmServer(args: WarmServerArgs): Promise<void> {
       } catch {
         return;
       }
-      resetIdle();
+      clearIdle();
       inFlight++;
       try {
         const embeddings = await embedder.embed(req.texts ?? []);
@@ -103,22 +142,24 @@ export async function runWarmServer(args: WarmServerArgs): Promise<void> {
         sock.write(JSON.stringify({ id: req.id, error: (err as Error).message }) + "\n");
       } finally {
         inFlight--;
-        resetIdle();
+        armIdle();
       }
     });
     sock.on("error", () => {
-      /* client vanished mid-stream — ignore */
+      /* client vanished mid-stream — ignore; 'close' handles bookkeeping */
     });
+    sock.on("close", dropped);
   });
 
   server.on("error", (err: NodeJS.ErrnoException) => {
     // Lost a spawn race with another daemon, or the socket is taken.
     if (err.code === "EADDRINUSE") {
       log(args, "lost bind race — exiting");
-      process.exit(0);
+      exit(0);
+      return;
     }
     log(args, `server error: ${err.message}`);
-    process.exit(1);
+    exit(1);
   });
 
   const cleanup = () => {
@@ -135,13 +176,13 @@ export async function runWarmServer(args: WarmServerArgs): Promise<void> {
   };
   process.on("SIGTERM", () => {
     cleanup();
-    process.exit(0);
+    exit(0);
   });
   process.on("exit", cleanup);
 
   server.listen(args.socket, () => {
-    log(args, `listening on ${args.socket} (idle ${args.idleMs}ms)`);
-    resetIdle();
+    log(args, `listening on ${args.socket} (idle ${args.idleMs}ms, armed only when no client is connected)`);
+    armIdle();
   });
 }
 

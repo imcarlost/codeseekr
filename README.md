@@ -49,6 +49,12 @@ Re-running `index` is always safe; only changed files are re-embedded.
 
 **2. Each chunk gets turned into a list of numbers.** A small AI model reads a chunk and outputs a vector: a long list of numbers that captures what the code *means*. Two chunks that do similar things end up with similar numbers, even if they don't share any words. This is what lets you search by meaning.
 
+![Text is fed through an embedding model that outputs a vector of numbers, which becomes a point in embedding space](assets/embeddings-similarity.png)
+
+The model maps each input to a fixed-length vector, and it learns to place related things along consistent directions in that space. The classic illustration uses words: the step from *King* to *Queen* points the same way as *Man* to *Woman*, and every country sits a parallel hop from its capital. Codeseekr applies the exact same idea to code, so a function that retries failed requests lands near one that "backs off and tries again," even with no shared words.
+
+![Word analogies as parallel vectors: King→Queen mirrors Man→Woman, and each country→capital pair points the same direction](assets/embeddings-high-dim-space.png)
+
 **3. Those vectors get placed in a "vector database."** Think of every chunk as a dot in space, positioned by its numbers. Chunks that mean similar things land near each other, forming clusters. When you ask a question, your question becomes a dot too, and the search finds the nearest dots. The picture below shows what that space looks like once thousands of chunks are placed in it, similar things naturally group together:
 
 ![A vector space where similar items cluster together](assets/vector-db.webp)

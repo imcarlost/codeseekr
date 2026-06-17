@@ -3727,9 +3727,27 @@ var WarmEmbedder = class {
     const out = [];
     const { batchSize } = this.opts;
     for (let i = 0; i < texts.length; i += batchSize) {
-      out.push(...await this.request(texts.slice(i, i + batchSize)));
+      out.push(...await this.requestWithRetry(texts.slice(i, i + batchSize)));
     }
     return out;
+  }
+  /**
+   * Send one batch, transparently reconnecting if the daemon dropped the socket
+   * mid-index (e.g. it idle-timed-out or crashed between batches). `onClose`
+   * clears `this.ready`, so `start()` re-spawns/reconnects the daemon and the
+   * batch is retried instead of aborting the whole run.
+   */
+  async requestWithRetry(batch, attempt = 0) {
+    try {
+      if (!this.conn && !this.fallback) await this.start();
+      if (this.fallback) return await this.fallback.embed(batch);
+      return await this.request(batch);
+    } catch (err) {
+      if (attempt >= 2) throw err;
+      this.ready = void 0;
+      await delay(250 * (attempt + 1));
+      return this.requestWithRetry(batch, attempt + 1);
+    }
   }
   start() {
     if (this.ready) return this.ready;
