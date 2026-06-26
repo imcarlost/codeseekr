@@ -1,5 +1,11 @@
 /** Shared types for codeseekr. */
 
+/** Recursively-optional view of a config object, for partial overrides that
+ *  deepMerge fills in against the defaults (e.g. just `{ embedding: { model } }`). */
+export type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K];
+};
+
 /** A registered repository within the Codeseekr index. */
 export interface Repo {
   id: number;
@@ -68,7 +74,7 @@ export interface CodeseekrConfig {
   embedding: {
     /**
      * Hugging Face id of an MLX embedding model, run natively on Apple Silicon.
-     * Default: mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ.
+     * Default: mlx-community/multilingual-e5-base-mlx.
      */
     model: string;
     /** Python interpreter used to drive the MLX runtime (must have mlx-embeddings). */
@@ -84,10 +90,18 @@ export interface CodeseekrConfig {
     /** Token truncation length for each text. */
     maxLength: number;
     /**
-     * Instruction prepended to *queries* (not documents), per Qwen3-Embedding's
-     * recommended usage, to sharpen retrieval. Documents are embedded as-is.
+     * Instruction prepended to *queries* (not documents) under the qwen-instruct
+     * prompt style, per Qwen3-Embedding's recommended usage, to sharpen
+     * retrieval. Ignored by other styles.
      */
     queryInstruction: string;
+    /**
+     * How queries and documents are affixed before embedding, matched to the
+     * model family. "auto" infers from the model id (e5 → query:/passage:,
+     * qwen → Instruct/Query, otherwise plain). Set a concrete style to force it.
+     * Changing this requires a re-index, since stored vectors carry the old affix.
+     */
+    promptStyle: "auto" | "qwen-instruct" | "e5" | "plain";
     /**
      * Serve embeddings from a shared warm daemon that loads the model once and
      * is reused across CLI invocations, instead of reloading the model per

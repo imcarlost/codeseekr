@@ -3073,12 +3073,13 @@ var DEFAULTS = {
   // ./codeseekr.config.json `dataDir` or the CODESEEKR_DATA_DIR env var.
   dataDir: path.join(os.homedir(), ".codeseekr"),
   embedding: {
-    model: "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ",
+    model: "mlx-community/multilingual-e5-base-mlx",
     python: "python3",
     autoSetup: true,
     batchSize: 16,
     maxLength: 1024,
     queryInstruction: "Given a code search query, retrieve relevant code chunks that satisfy it",
+    promptStyle: "auto",
     warmServer: true,
     idleTimeoutMs: 18e4
   },
@@ -3111,6 +3112,9 @@ function loadConfig(overrides = {}) {
   const env = process.env;
   if (env.CODESEEKR_DATA_DIR) cfg.dataDir = env.CODESEEKR_DATA_DIR;
   if (env.CODESEEKR_MODEL) cfg.embedding.model = env.CODESEEKR_MODEL;
+  if (env.CODESEEKR_PROMPT_STYLE && /^(auto|qwen-instruct|e5|plain)$/.test(env.CODESEEKR_PROMPT_STYLE)) {
+    cfg.embedding.promptStyle = env.CODESEEKR_PROMPT_STYLE;
+  }
   if (env.CODESEEKR_PYTHON) cfg.embedding.python = env.CODESEEKR_PYTHON;
   if (env.CODESEEKR_AUTO_SETUP) cfg.embedding.autoSetup = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_SETUP);
   if (env.CODESEEKR_WARM_SERVER) cfg.embedding.warmServer = !/^(0|false|no)$/i.test(env.CODESEEKR_WARM_SERVER);
@@ -4386,6 +4390,31 @@ function toPosix(p) {
   return p.split(path6.sep).join("/");
 }
 
+// src/embedding/promptStyle.ts
+function resolvePromptStyle(model, configured) {
+  if (configured && configured !== "auto") return configured;
+  const m = model.toLowerCase();
+  if (/\be5\b/.test(m)) return "e5";
+  if (m.includes("qwen")) return "qwen-instruct";
+  return "plain";
+}
+function formatQueryText(query, style, instruction) {
+  switch (style) {
+    case "qwen-instruct": {
+      const ins = instruction?.trim();
+      return ins ? `Instruct: ${ins}
+Query: ${query}` : query;
+    }
+    case "e5":
+      return `query: ${query}`;
+    case "plain":
+      return query;
+  }
+}
+function formatDocText(text, style) {
+  return style === "e5" ? `passage: ${text}` : text;
+}
+
 // src/indexer/indexer.ts
 var Indexer = class {
   constructor(store, embedder, cfg) {
@@ -4406,6 +4435,7 @@ var Indexer = class {
     const repo = this.store.upsertRepo(repoName, root);
     const dims = await this.embedder.dimensions();
     this.store.ensureVectorTable(dims, this.embedder.model);
+    const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
     const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore });
     const known = this.store.getFileHashes(repo.id);
     const seen = /* @__PURE__ */ new Set();
@@ -4445,7 +4475,7 @@ var Indexer = class {
       if (chunks.length === 0) {
         this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, [], []);
       } else {
-        const embeddings = await this.embedder.embed(chunks.map((c2) => embedText(c2)));
+        const embeddings = await this.embedder.embed(chunks.map((c2) => embedText(c2, style)));
         this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, embeddings);
         totalChunks += chunks.length;
       }
@@ -4500,10 +4530,10 @@ var Indexer = class {
     return { repo, scanned: files.length, changed, deleted };
   }
 };
-function embedText(c2) {
+function embedText(c2, style) {
   const header = c2.symbol ? `${c2.relPath} :: ${c2.symbol}` : c2.relPath;
-  return `${header}
-${c2.content}`;
+  return formatDocText(`${header}
+${c2.content}`, style);
 }
 function hashFile(absPath) {
   try {
@@ -4603,9 +4633,8 @@ var HybridSearch = class {
     return results;
   }
   formatQuery(query) {
-    const instruction = this.cfg.embedding.queryInstruction?.trim();
-    return instruction ? `Instruct: ${instruction}
-Query: ${query}` : query;
+    const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
+    return formatQueryText(query, style, this.cfg.embedding.queryInstruction);
   }
   /** undefined → no SQL filter (all repos). Named repos not found are silently skipped. */
   resolveRepoIds(names) {
@@ -5072,10 +5101,13 @@ var program2 = new Command();
 var { version } = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8")
 );
-program2.name("codeseekr").description("Local-first semantic code search \u2014 AST chunks, hybrid BM25 + dense, sqlite-vec.").version(version).option("--data-dir <dir>", "directory for the index database");
+program2.name("codeseekr").description("Local-first semantic code search \u2014 AST chunks, hybrid BM25 + dense, sqlite-vec.").version(version).option("--data-dir <dir>", "directory for the index database").option("--model <id>", "MLX embedding model id (overrides config; must match the model the index was built with)");
 function makeCodeseekr() {
   const opts = program2.opts();
-  return new Codeseekr(opts.dataDir ? { dataDir: opts.dataDir } : {});
+  return new Codeseekr({
+    ...opts.dataDir ? { dataDir: opts.dataDir } : {},
+    ...opts.model ? { embedding: { model: opts.model } } : {}
+  });
 }
 function makeDashboard(seekr) {
   const e = seekr.config.embedding;

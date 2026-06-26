@@ -1,7 +1,7 @@
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
-import type { CodeseekrConfig } from "./types.js";
+import type { CodeseekrConfig, DeepPartial } from "./types.js";
 
 const DEFAULTS: CodeseekrConfig = {
   // One global index under the user's home dir by default, so every project is
@@ -10,13 +10,14 @@ const DEFAULTS: CodeseekrConfig = {
   // ./codeseekr.config.json `dataDir` or the CODESEEKR_DATA_DIR env var.
   dataDir: path.join(os.homedir(), ".codeseekr"),
   embedding: {
-    model: "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ",
+    model: "mlx-community/multilingual-e5-base-mlx",
     python: "python3",
     autoSetup: true,
     batchSize: 16,
     maxLength: 1024,
     queryInstruction:
       "Given a code search query, retrieve relevant code chunks that satisfy it",
+    promptStyle: "auto",
     warmServer: true,
     idleTimeoutMs: 180_000,
   },
@@ -37,7 +38,7 @@ const DEFAULTS: CodeseekrConfig = {
  * Resolve config from (lowest→highest precedence):
  * defaults → ~/.codeseekr/config.json → ./codeseekr.config.json → env vars → overrides.
  */
-export function loadConfig(overrides: Partial<CodeseekrConfig> = {}): CodeseekrConfig {
+export function loadConfig(overrides: DeepPartial<CodeseekrConfig> = {}): CodeseekrConfig {
   const cfg: CodeseekrConfig = structuredClone(DEFAULTS);
 
   for (const file of [
@@ -57,6 +58,9 @@ export function loadConfig(overrides: Partial<CodeseekrConfig> = {}): CodeseekrC
   const env = process.env;
   if (env.CODESEEKR_DATA_DIR) cfg.dataDir = env.CODESEEKR_DATA_DIR;
   if (env.CODESEEKR_MODEL) cfg.embedding.model = env.CODESEEKR_MODEL;
+  if (env.CODESEEKR_PROMPT_STYLE && /^(auto|qwen-instruct|e5|plain)$/.test(env.CODESEEKR_PROMPT_STYLE)) {
+    cfg.embedding.promptStyle = env.CODESEEKR_PROMPT_STYLE as CodeseekrConfig["embedding"]["promptStyle"];
+  }
   if (env.CODESEEKR_PYTHON) cfg.embedding.python = env.CODESEEKR_PYTHON;
   if (env.CODESEEKR_AUTO_SETUP) cfg.embedding.autoSetup = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_SETUP);
   if (env.CODESEEKR_WARM_SERVER) cfg.embedding.warmServer = !/^(0|false|no)$/i.test(env.CODESEEKR_WARM_SERVER);

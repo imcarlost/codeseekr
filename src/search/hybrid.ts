@@ -1,5 +1,6 @@
 import type { EmbeddingProvider, CodeseekrConfig, SearchResult, Repo, RepoResults } from "../types.js";
 import type { Store } from "../storage/store.js";
+import { resolvePromptStyle, formatQueryText } from "../embedding/promptStyle.js";
 
 export interface SearchOptions {
   limit?: number;
@@ -109,8 +110,8 @@ export class HybridSearch {
   }
 
   private formatQuery(query: string): string {
-    const instruction = this.cfg.embedding.queryInstruction?.trim();
-    return instruction ? `Instruct: ${instruction}\nQuery: ${query}` : query;
+    const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
+    return formatQueryText(query, style, this.cfg.embedding.queryInstruction);
   }
 
   /** undefined → no SQL filter (all repos). Named repos not found are silently skipped. */

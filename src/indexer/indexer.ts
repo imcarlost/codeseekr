@@ -5,6 +5,7 @@ import type { EmbeddingProvider, CodeseekrConfig, Repo } from "../types.js";
 import type { Store } from "../storage/store.js";
 import { chunkFile } from "../chunking/chunker.js";
 import { walkRepo } from "./walk.js";
+import { resolvePromptStyle, formatDocText, type PromptStyle } from "../embedding/promptStyle.js";
 
 export interface IndexProgress {
   phase: "scan" | "embed" | "done";
@@ -68,6 +69,10 @@ export class Indexer {
     const dims = await this.embedder.dimensions();
     this.store.ensureVectorTable(dims, this.embedder.model);
 
+    // Documents must be affixed the same way queries are at search time; resolve
+    // the style once for this model so every chunk is embedded consistently.
+    const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
+
     const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore });
     const known = this.store.getFileHashes(repo.id);
     const seen = new Set<string>();
@@ -113,7 +118,7 @@ export class Indexer {
         // Nothing chunkable: record the hash so we don't re-process every run.
         this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, [], []);
       } else {
-        const embeddings = await this.embedder.embed(chunks.map((c) => embedText(c)));
+        const embeddings = await this.embedder.embed(chunks.map((c) => embedText(c, style)));
         this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, embeddings);
         totalChunks += chunks.length;
       }
@@ -172,10 +177,11 @@ export class Indexer {
   }
 }
 
-/** Prefix chunks with a lightweight header to give embeddings more signal. */
-function embedText(c: { relPath: string; symbol?: string; content: string }): string {
+/** Prefix chunks with a lightweight header to give embeddings more signal,
+ *  then affix per the model's prompt style (e.g. e5's `passage: `). */
+function embedText(c: { relPath: string; symbol?: string; content: string }, style: PromptStyle): string {
   const header = c.symbol ? `${c.relPath} :: ${c.symbol}` : c.relPath;
-  return `${header}\n${c.content}`;
+  return formatDocText(`${header}\n${c.content}`, style);
 }
 
 function hashFile(absPath: string): string | null {

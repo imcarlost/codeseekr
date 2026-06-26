@@ -22,12 +22,16 @@ program
   .name("codeseekr")
   .description("Local-first semantic code search — AST chunks, hybrid BM25 + dense, sqlite-vec.")
   .version(version)
-  .option("--data-dir <dir>", "directory for the index database");
+  .option("--data-dir <dir>", "directory for the index database")
+  .option("--model <id>", "MLX embedding model id (overrides config; must match the model the index was built with)");
 
-/** Build a Codeseekr instance honoring the global --data-dir flag. */
+/** Build a Codeseekr instance honoring the global --data-dir and --model flags. */
 function makeCodeseekr(): Codeseekr {
-  const opts = program.opts<{ dataDir?: string }>();
-  return new Codeseekr(opts.dataDir ? { dataDir: opts.dataDir } : {});
+  const opts = program.opts<{ dataDir?: string; model?: string }>();
+  return new Codeseekr({
+    ...(opts.dataDir ? { dataDir: opts.dataDir } : {}),
+    ...(opts.model ? { embedding: { model: opts.model } } : {}),
+  });
 }
 
 /** Build a live dashboard wired to a Codeseekr instance's embedding config. */

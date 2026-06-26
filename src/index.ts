@@ -1,4 +1,4 @@
-import type { EmbeddingProvider, CodeseekrConfig, Repo, SearchResult, RepoResults } from "./types.js";
+import type { EmbeddingProvider, CodeseekrConfig, DeepPartial, Repo, SearchResult, RepoResults } from "./types.js";
 import { loadConfig, dbPath } from "./config.js";
 import { Store } from "./storage/store.js";
 import { createEmbedder } from "./embedding/index.js";
@@ -61,7 +61,7 @@ export class Codeseekr {
   private readonly indexer: Indexer;
   private readonly searcher: HybridSearch;
 
-  constructor(config?: Partial<CodeseekrConfig>) {
+  constructor(config?: DeepPartial<CodeseekrConfig>) {
     this.config = loadConfig(config);
     this.store = new Store(dbPath(this.config));
     this.embedder = createEmbedder(this.config);
