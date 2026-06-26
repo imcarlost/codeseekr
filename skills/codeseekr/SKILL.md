@@ -145,11 +145,14 @@ On exit `0` stdout is the array of hits. On `10`/`20`/`30` stdout is
 `{"error","code","next"}` instead — branch on the code, don't try to parse hits.
 
 - **`20` (setup):** `$CS setup` installs the MLX deps and downloads the model —
-  **first run only**, and it can take **several minutes**. Run it with a **3
-  minute** foreground timeout (`180000` ms); if it hasn't finished by then, move
-  it to the **background** and poll instead of blocking longer. Tell the user
-  it's happening and let it finish — slowness here is the download, not a hang.
-  Do not re-run `setup` while it works. Then re-run the search.
+  **first run only**, and it can take **several minutes**. It also **evicts any
+  stale daemons** (socket files for a different model) before warming the
+  configured model, so running it is also the fix whenever `doctor` flags
+  `daemon.ok: false`. Run it with a **3 minute** foreground timeout (`180000`
+  ms); if it hasn't finished by then, move it to the **background** and poll
+  instead of blocking longer. Tell the user it's happening and let it finish —
+  slowness here is the download, not a hang. Do not re-run `setup` while it
+  works. Then re-run the search.
 - **`30` (index):** `$CS index .` registers this project under its folder name
   and embeds it (incremental and safe to re-run; only changed files re-embed).
   It requires the runtime, so it only succeeds after `setup`; if it exits `20`,
@@ -183,12 +186,17 @@ $CS reindex --repo "$REPO"                     # re-embed only what changed
 ```
 
 **Detailed health (optional).** For a full breakdown — platform, node, python,
-runtime, index, staleness — run `doctor`; it never loads the model. Its exit
-codes match search's plus `40` (stale):
+runtime, index, staleness, and daemon — run `doctor`; it never loads the model.
+Its exit codes match search's plus `40` (stale):
 
 ```bash
 $CS doctor --repo "$REPO" --json
 ```
+
+`doctor` also reports a `daemon` check. It does **not** affect the exit code,
+but when `daemon.ok` is `false` it means one or more socket files from a
+**different** (usually outdated) model are still alive in `~/.codeseekr/`.
+Running `$CS setup` clears them automatically (see below).
 
 ## Notes
 
@@ -199,3 +207,8 @@ $CS doctor --repo "$REPO" --json
 - Changing the embedding model invalidates the index dimensionality — if a
   command reports a dimension mismatch, the user must `rm -rf ~/.codeseekr` and
   re-index.
+- **Stale daemon (wrong model in use):** if searches seem to use the wrong
+  embedding model (e.g. after the default model changed between versions), run
+  `$CS setup`. It SIGTERMs any daemon serving a different model and removes its
+  socket before loading the correct one. `$CS doctor --json` confirms the fix:
+  `checks.daemon.ok` should be `true` afterwards.
