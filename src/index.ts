@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
 import type { EmbeddingProvider, CodeseekrConfig, DeepPartial, Repo, SearchResult, RepoResults } from "./types.js";
 import { loadConfig, dbPath } from "./config.js";
 import { Store } from "./storage/store.js";
@@ -5,6 +8,7 @@ import { createEmbedder } from "./embedding/index.js";
 import { findReadyPython, pythonVersion } from "./embedding/pyenv.js";
 import { Indexer, type IndexResult, type DriftResult, type ProgressFn } from "./indexer/indexer.js";
 import { HybridSearch, type SearchOptions } from "./search/hybrid.js";
+import { socketPathFor } from "./embedding/warmSocket.js";
 
 export * from "./types.js";
 export { loadConfig, dbPath } from "./config.js";
@@ -46,6 +50,7 @@ export interface Diagnostic {
     runtime: DoctorCheck;
     index: DoctorCheck;
     stale: DoctorCheck;
+    daemon: DoctorCheck;
   };
 }
 
@@ -189,6 +194,42 @@ export class Codeseekr {
   }
 
   /**
+   * Paths of embed-*.sock files in dataDir that don't belong to the configured
+   * model. Each is a daemon process serving a different (likely outdated) model.
+   */
+  staleDaemonSockets(): string[] {
+    const expected = socketPathFor(this.config.dataDir, this.config.embedding.model);
+    try {
+      return fs.readdirSync(this.config.dataDir)
+        .filter((f) => /^embed-[0-9a-f]{8}\.sock$/.test(f))
+        .map((f) => path.join(this.config.dataDir, f))
+        .filter((p) => p !== expected);
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * SIGTERM each daemon serving a stale socket, then delete the socket file.
+   * Returns the number of sockets cleaned up.
+   */
+  killStaleDaemons(): number {
+    let cleaned = 0;
+    for (const sock of this.staleDaemonSockets()) {
+      const r = spawnSync("lsof", ["-t", "--", sock], { encoding: "utf8" });
+      if (r.status === 0) {
+        for (const line of (r.stdout ?? "").split("\n").filter(Boolean)) {
+          const pid = parseInt(line, 10);
+          if (pid > 0) try { process.kill(pid, "SIGTERM"); } catch { /* already gone */ }
+        }
+      }
+      try { fs.unlinkSync(sock); } catch { /* already gone */ }
+      cleaned++;
+    }
+    return cleaned;
+  }
+
+  /**
    * Read-only drift check across registered repos (no embedding). Pass repo
    * names/paths to scope; empty checks all. Backs `reindex --dry-run`.
    */
@@ -257,7 +298,15 @@ export class Codeseekr {
       }
     }
 
-    const checks = { platform, node, python, runtime, index, stale };
+    const staleSocks = this.staleDaemonSockets();
+    const daemon: DoctorCheck = staleSocks.length === 0
+      ? { ok: true, detail: "no stale daemons" }
+      : {
+          ok: false,
+          detail: `${staleSocks.length} stale daemon socket(s) for a different model — run \`codeseekr setup\` to clean up`,
+        };
+
+    const checks = { platform, node, python, runtime, index, stale, daemon };
 
     // Exit-code precedence mirrors the documented contract.
     let code: Diagnostic["code"] = 0;

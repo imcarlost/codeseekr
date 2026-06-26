@@ -53,6 +53,13 @@ program
     try {
       console.log("Setting up codeseekr embedding runtime…");
 
+      // Step 0: evict any daemons running a different model so they don't
+      // consume memory and don't confuse the warm-server socket logic.
+      const staleCleaned = seekr.killStaleDaemons();
+      if (staleCleaned > 0) {
+        console.log(`  ✓ Stopped ${staleCleaned} stale daemon(s) for a different model.`);
+      }
+
       // Step 1: Python environment (mlx-embeddings importable).
       if (seekr.runtimeReady()) {
         console.log("  ✓ Python env already provisioned (mlx-embeddings importable).");
@@ -336,6 +343,7 @@ program
         console.log(`  ${mark(d.checks.runtime.ok)} runtime  : ${d.checks.runtime.detail}`);
         console.log(`  ${mark(d.checks.index.ok)} index    : ${d.checks.index.detail}`);
         console.log(`  ${mark(d.checks.stale.ok)} fresh    : ${d.checks.stale.detail}`);
+        console.log(`  ${mark(d.checks.daemon.ok)} daemon   : ${d.checks.daemon.detail}`);
         if (d.next) console.log(`\n  next: ${d.next}`);
       }
       process.exitCode = d.code;

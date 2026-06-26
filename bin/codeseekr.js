@@ -970,8 +970,8 @@ var require_command = __commonJS({
   "node_modules/commander/lib/command.js"(exports) {
     var EventEmitter = __require("node:events").EventEmitter;
     var childProcess = __require("node:child_process");
-    var path9 = __require("node:path");
-    var fs6 = __require("node:fs");
+    var path10 = __require("node:path");
+    var fs7 = __require("node:fs");
     var process2 = __require("node:process");
     var { Argument: Argument2, humanReadableArgName } = require_argument();
     var { CommanderError: CommanderError2 } = require_error();
@@ -1903,11 +1903,11 @@ Expecting one of '${allowedValues.join("', '")}'`);
         let launchWithNode = false;
         const sourceExt = [".js", ".ts", ".tsx", ".mjs", ".cjs"];
         function findFile(baseDir, baseName) {
-          const localBin = path9.resolve(baseDir, baseName);
-          if (fs6.existsSync(localBin)) return localBin;
-          if (sourceExt.includes(path9.extname(baseName))) return void 0;
+          const localBin = path10.resolve(baseDir, baseName);
+          if (fs7.existsSync(localBin)) return localBin;
+          if (sourceExt.includes(path10.extname(baseName))) return void 0;
           const foundExt = sourceExt.find(
-            (ext) => fs6.existsSync(`${localBin}${ext}`)
+            (ext) => fs7.existsSync(`${localBin}${ext}`)
           );
           if (foundExt) return `${localBin}${foundExt}`;
           return void 0;
@@ -1919,21 +1919,21 @@ Expecting one of '${allowedValues.join("', '")}'`);
         if (this._scriptPath) {
           let resolvedScriptPath;
           try {
-            resolvedScriptPath = fs6.realpathSync(this._scriptPath);
+            resolvedScriptPath = fs7.realpathSync(this._scriptPath);
           } catch (err) {
             resolvedScriptPath = this._scriptPath;
           }
-          executableDir = path9.resolve(
-            path9.dirname(resolvedScriptPath),
+          executableDir = path10.resolve(
+            path10.dirname(resolvedScriptPath),
             executableDir
           );
         }
         if (executableDir) {
           let localFile = findFile(executableDir, executableFile);
           if (!localFile && !subcommand._executableFile && this._scriptPath) {
-            const legacyName = path9.basename(
+            const legacyName = path10.basename(
               this._scriptPath,
-              path9.extname(this._scriptPath)
+              path10.extname(this._scriptPath)
             );
             if (legacyName !== this._name) {
               localFile = findFile(
@@ -1944,7 +1944,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
           }
           executableFile = localFile || executableFile;
         }
-        launchWithNode = sourceExt.includes(path9.extname(executableFile));
+        launchWithNode = sourceExt.includes(path10.extname(executableFile));
         let proc;
         if (process2.platform !== "win32") {
           if (launchWithNode) {
@@ -2784,7 +2784,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
        * @return {Command}
        */
       nameFromFilename(filename) {
-        this._name = path9.basename(filename, path9.extname(filename));
+        this._name = path10.basename(filename, path10.extname(filename));
         return this;
       }
       /**
@@ -2798,9 +2798,9 @@ Expecting one of '${allowedValues.join("', '")}'`);
        * @param {string} [path]
        * @return {(string|null|Command)}
        */
-      executableDir(path10) {
-        if (path10 === void 0) return this._executableDir;
-        this._executableDir = path10;
+      executableDir(path11) {
+        if (path11 === void 0) return this._executableDir;
+        this._executableDir = path11;
         return this;
       }
       /**
@@ -3042,7 +3042,7 @@ if (!process.execArgv.includes("--liftoff-only")) {
 }
 
 // src/cli.ts
-import path8 from "node:path";
+import path9 from "node:path";
 import { readFileSync } from "node:fs";
 
 // node_modules/commander/esm.mjs
@@ -3061,6 +3061,11 @@ var {
   Option,
   Help
 } = import_index.default;
+
+// src/index.ts
+import fs6 from "node:fs";
+import path8 from "node:path";
+import { spawnSync as spawnSync3 } from "node:child_process";
 
 // src/config.ts
 import path from "node:path";
@@ -4763,9 +4768,9 @@ var Codeseekr = class {
     return {
       runtimeReady: this.runtimeReady(),
       isIndexed: s.chunks > 0,
-      repos: this.store.repoStats().map(({ name, path: path9, files, chunks, lastIndexedAt }) => ({
+      repos: this.store.repoStats().map(({ name, path: path10, files, chunks, lastIndexedAt }) => ({
         name,
-        path: path9,
+        path: path10,
         files,
         chunks,
         lastIndexedAt
@@ -4774,6 +4779,43 @@ var Codeseekr = class {
       dims: s.dims,
       dataDir: this.config.dataDir
     };
+  }
+  /**
+   * Paths of embed-*.sock files in dataDir that don't belong to the configured
+   * model. Each is a daemon process serving a different (likely outdated) model.
+   */
+  staleDaemonSockets() {
+    const expected = socketPathFor(this.config.dataDir, this.config.embedding.model);
+    try {
+      return fs6.readdirSync(this.config.dataDir).filter((f) => /^embed-[0-9a-f]{8}\.sock$/.test(f)).map((f) => path8.join(this.config.dataDir, f)).filter((p) => p !== expected);
+    } catch {
+      return [];
+    }
+  }
+  /**
+   * SIGTERM each daemon serving a stale socket, then delete the socket file.
+   * Returns the number of sockets cleaned up.
+   */
+  killStaleDaemons() {
+    let cleaned = 0;
+    for (const sock of this.staleDaemonSockets()) {
+      const r = spawnSync3("lsof", ["-t", "--", sock], { encoding: "utf8" });
+      if (r.status === 0) {
+        for (const line of (r.stdout ?? "").split("\n").filter(Boolean)) {
+          const pid = parseInt(line, 10);
+          if (pid > 0) try {
+            process.kill(pid, "SIGTERM");
+          } catch {
+          }
+        }
+      }
+      try {
+        fs6.unlinkSync(sock);
+      } catch {
+      }
+      cleaned++;
+    }
+    return cleaned;
   }
   /**
    * Read-only drift check across registered repos (no embedding). Pass repo
@@ -4828,7 +4870,12 @@ var Codeseekr = class {
         stale = { ok: false, detail: `could not check staleness: ${err.message}` };
       }
     }
-    const checks = { platform, node, python, runtime, index, stale };
+    const staleSocks = this.staleDaemonSockets();
+    const daemon = staleSocks.length === 0 ? { ok: true, detail: "no stale daemons" } : {
+      ok: false,
+      detail: `${staleSocks.length} stale daemon socket(s) for a different model \u2014 run \`codeseekr setup\` to clean up`
+    };
+    const checks = { platform, node, python, runtime, index, stale, daemon };
     let code = 0;
     let status = "ready";
     let next;
@@ -5122,6 +5169,10 @@ program2.command("setup").description("Provision the Python embedding runtime an
   const cfg = seekr.config;
   try {
     console.log("Setting up codeseekr embedding runtime\u2026");
+    const staleCleaned = seekr.killStaleDaemons();
+    if (staleCleaned > 0) {
+      console.log(`  \u2713 Stopped ${staleCleaned} stale daemon(s) for a different model.`);
+    }
     if (seekr.runtimeReady()) {
       console.log("  \u2713 Python env already provisioned (mlx-embeddings importable).");
     } else {
@@ -5166,7 +5217,7 @@ program2.command("index").description("Index one or more repositories (increment
     }
     dash.start();
     for (const target of targets) {
-      dash.log(`Indexing ${path8.resolve(target)} \u2026`);
+      dash.log(`Indexing ${path9.resolve(target)} \u2026`);
       const r2 = await seekr.indexRepo(target, {
         name: opts.name,
         force: opts.force,
@@ -5341,6 +5392,7 @@ program2.command("doctor").description("Health check for agents: platform, runti
       console.log(`  ${mark(d.checks.runtime.ok)} runtime  : ${d.checks.runtime.detail}`);
       console.log(`  ${mark(d.checks.index.ok)} index    : ${d.checks.index.detail}`);
       console.log(`  ${mark(d.checks.stale.ok)} fresh    : ${d.checks.stale.detail}`);
+      console.log(`  ${mark(d.checks.daemon.ok)} daemon   : ${d.checks.daemon.detail}`);
       if (d.next) console.log(`
   next: ${d.next}`);
     }
