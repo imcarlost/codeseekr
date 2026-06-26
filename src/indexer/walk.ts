@@ -54,14 +54,24 @@ export interface WalkedFile {
   mtimeMs: number;
 }
 
+export interface WalkOptions {
+  /** When true, skip loading any .gitignore files. Default: false (gitignore rules are applied). */
+  ignoreGitignore?: boolean;
+}
+
 /**
- * Recursively list indexable files under `root`, honoring the root .gitignore
- * and a set of always-skipped directories. Paths are returned repo-relative
- * with forward slashes.
+ * Recursively list indexable files under `root`, honoring .gitignore files at
+ * every level and a set of always-skipped directories. Paths are returned
+ * repo-relative with forward slashes.
  */
-export function walkRepo(root: string): WalkedFile[] {
-  const ig = loadGitignore(root);
+export function walkRepo(root: string, opts: WalkOptions = {}): WalkedFile[] {
+  const useGitignore = !opts.ignoreGitignore;
+  const ig = ignore();
   const results: WalkedFile[] = [];
+
+  if (useGitignore) {
+    loadGitignoreInto(ig, root, "");
+  }
 
   const recurse = (dir: string) => {
     let entries: fs.Dirent[];
@@ -76,6 +86,7 @@ export function walkRepo(root: string): WalkedFile[] {
       if (entry.isDirectory()) {
         if (ALWAYS_SKIP.has(entry.name)) continue;
         if (ig.ignores(`${rel}/`)) continue;
+        if (useGitignore) loadGitignoreInto(ig, abs, rel);
         recurse(abs);
       } else if (entry.isFile()) {
         if (SKIP_FILES.has(entry.name)) continue;
@@ -97,17 +108,50 @@ export function walkRepo(root: string): WalkedFile[] {
   return results;
 }
 
-function loadGitignore(root: string): Ignore {
-  const ig = ignore();
-  const file = path.join(root, ".gitignore");
-  if (fs.existsSync(file)) {
-    try {
-      ig.add(fs.readFileSync(file, "utf8"));
-    } catch {
-      /* ignore unreadable .gitignore */
+/**
+ * Load a .gitignore file from `dir` into `ig`. For the root (relDir === ""),
+ * patterns are added as-is. For nested gitignores, patterns are prefixed so
+ * they remain scoped to their directory when tested against root-relative paths.
+ */
+function loadGitignoreInto(ig: Ignore, dir: string, relDir: string): void {
+  const file = path.join(dir, ".gitignore");
+  if (!fs.existsSync(file)) return;
+  try {
+    const content = fs.readFileSync(file, "utf8");
+    if (!relDir) {
+      ig.add(content);
+      return;
     }
+    for (const rawLine of content.split("\n")) {
+      const line = rawLine.trimEnd();
+      if (!line || line.startsWith("#")) continue;
+      const negated = line.startsWith("!");
+      const pattern = negated ? line.slice(1) : line;
+      const prefixed = prefixPattern(relDir, pattern);
+      ig.add(negated ? `!${prefixed}` : prefixed);
+    }
+  } catch {
+    /* ignore unreadable .gitignore */
   }
-  return ig;
+}
+
+/**
+ * Prefix a gitignore pattern with a directory path so it applies only to
+ * files under that directory when tested against root-relative paths.
+ */
+function prefixPattern(relDir: string, pattern: string): string {
+  if (pattern.startsWith("/")) {
+    // Anchored to the gitignore's directory: /foo → relDir/foo
+    return `${relDir}${pattern}`;
+  }
+  // Strip trailing slash to check for interior slashes
+  const withoutTrailing = pattern.endsWith("/") ? pattern.slice(0, -1) : pattern;
+  if (withoutTrailing.includes("/")) {
+    // Has an interior slash: pattern is relative to the gitignore's directory
+    return `${relDir}/${pattern}`;
+  }
+  // No slash: should match at any depth under relDir (mirrors git behavior)
+  return `${relDir}/**/${pattern}`;
 }
 
 function toPosix(p: string): string {

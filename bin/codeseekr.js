@@ -4312,9 +4312,13 @@ var SKIP_FILES = /* @__PURE__ */ new Set([
   "go.sum"
 ]);
 var MAX_FILE_BYTES = 1e6;
-function walkRepo(root) {
-  const ig = loadGitignore(root);
+function walkRepo(root, opts = {}) {
+  const useGitignore = !opts.ignoreGitignore;
+  const ig = ignore();
   const results = [];
+  if (useGitignore) {
+    loadGitignoreInto(ig, root, "");
+  }
   const recurse = (dir) => {
     let entries;
     try {
@@ -4328,6 +4332,7 @@ function walkRepo(root) {
       if (entry.isDirectory()) {
         if (ALWAYS_SKIP.has(entry.name)) continue;
         if (ig.ignores(`${rel}/`)) continue;
+        if (useGitignore) loadGitignoreInto(ig, abs, rel);
         recurse(abs);
       } else if (entry.isFile()) {
         if (SKIP_FILES.has(entry.name)) continue;
@@ -4347,16 +4352,35 @@ function walkRepo(root) {
   recurse(root);
   return results;
 }
-function loadGitignore(root) {
-  const ig = ignore();
-  const file = path6.join(root, ".gitignore");
-  if (fs4.existsSync(file)) {
-    try {
-      ig.add(fs4.readFileSync(file, "utf8"));
-    } catch {
+function loadGitignoreInto(ig, dir, relDir) {
+  const file = path6.join(dir, ".gitignore");
+  if (!fs4.existsSync(file)) return;
+  try {
+    const content = fs4.readFileSync(file, "utf8");
+    if (!relDir) {
+      ig.add(content);
+      return;
     }
+    for (const rawLine of content.split("\n")) {
+      const line = rawLine.trimEnd();
+      if (!line || line.startsWith("#")) continue;
+      const negated = line.startsWith("!");
+      const pattern = negated ? line.slice(1) : line;
+      const prefixed = prefixPattern(relDir, pattern);
+      ig.add(negated ? `!${prefixed}` : prefixed);
+    }
+  } catch {
   }
-  return ig;
+}
+function prefixPattern(relDir, pattern) {
+  if (pattern.startsWith("/")) {
+    return `${relDir}${pattern}`;
+  }
+  const withoutTrailing = pattern.endsWith("/") ? pattern.slice(0, -1) : pattern;
+  if (withoutTrailing.includes("/")) {
+    return `${relDir}/${pattern}`;
+  }
+  return `${relDir}/**/${pattern}`;
 }
 function toPosix(p) {
   return p.split(path6.sep).join("/");
@@ -4382,7 +4406,7 @@ var Indexer = class {
     const repo = this.store.upsertRepo(repoName, root);
     const dims = await this.embedder.dimensions();
     this.store.ensureVectorTable(dims, this.embedder.model);
-    const files = walkRepo(root);
+    const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore });
     const known = this.store.getFileHashes(repo.id);
     const seen = /* @__PURE__ */ new Set();
     const changed = [];
@@ -4623,7 +4647,10 @@ var Codeseekr = class {
   }
   /** Index or re-index a single repository path. */
   indexRepo(repoPath, opts = {}) {
-    return this.indexer.indexRepo(repoPath, opts.name, opts.onProgress, { force: opts.force });
+    return this.indexer.indexRepo(repoPath, opts.name, opts.onProgress, {
+      force: opts.force,
+      ignoreGitignore: opts.ignoreGitignore
+    });
   }
   /** Re-index registered repos (incremental unless force); scope with `repos`. */
   async reindexAll(opts = {}) {
@@ -5088,7 +5115,7 @@ program2.command("setup").description("Provision the Python embedding runtime an
     seekr.close();
   }
 });
-program2.command("index").description("Index one or more repositories (incremental by default).").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "name for the repo (single path only)").option("-f, --force", "re-embed every file, ignoring the incremental cache").action(async (paths, opts) => {
+program2.command("index").description("Index one or more repositories (incremental by default).").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "name for the repo (single path only)").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("--ignore-gitignore", "index all files without applying .gitignore rules").action(async (paths, opts) => {
   const seekr = makeCodeseekr();
   const r = seekr.searchReadiness();
   if (r.code === 10 || r.code === 20) {
@@ -5108,7 +5135,12 @@ program2.command("index").description("Index one or more repositories (increment
     dash.start();
     for (const target of targets) {
       dash.log(`Indexing ${path8.resolve(target)} \u2026`);
-      const r2 = await seekr.indexRepo(target, { name: opts.name, force: opts.force, onProgress: dash.update });
+      const r2 = await seekr.indexRepo(target, {
+        name: opts.name,
+        force: opts.force,
+        ignoreGitignore: opts.ignoreGitignore,
+        onProgress: dash.update
+      });
       dash.log(summaryLine(r2));
     }
   } catch (err) {

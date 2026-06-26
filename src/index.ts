@@ -72,9 +72,12 @@ export class Codeseekr {
   /** Index or re-index a single repository path. */
   indexRepo(
     repoPath: string,
-    opts: { name?: string; force?: boolean; onProgress?: ProgressFn } = {},
+    opts: { name?: string; force?: boolean; ignoreGitignore?: boolean; onProgress?: ProgressFn } = {},
   ): Promise<IndexResult> {
-    return this.indexer.indexRepo(repoPath, opts.name, opts.onProgress, { force: opts.force });
+    return this.indexer.indexRepo(repoPath, opts.name, opts.onProgress, {
+      force: opts.force,
+      ignoreGitignore: opts.ignoreGitignore,
+    });
   }
 
   /** Re-index registered repos (incremental unless force); scope with `repos`. */

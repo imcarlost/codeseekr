@@ -85,7 +85,8 @@ program
   .argument("[paths...]", "repo paths to index (default: current directory)")
   .option("-n, --name <name>", "name for the repo (single path only)")
   .option("-f, --force", "re-embed every file, ignoring the incremental cache")
-  .action(async (paths: string[], opts: { name?: string; force?: boolean }) => {
+  .option("--ignore-gitignore", "index all files without applying .gitignore rules")
+  .action(async (paths: string[], opts: { name?: string; force?: boolean; ignoreGitignore?: boolean }) => {
     const seekr = makeCodeseekr();
     // Fail fast (same exit-code contract as search/doctor) instead of silently
     // provisioning the runtime mid-index — that download can take several
@@ -111,7 +112,12 @@ program
       dash.start();
       for (const target of targets) {
         dash.log(`Indexing ${path.resolve(target)} …`);
-        const r = await seekr.indexRepo(target, { name: opts.name, force: opts.force, onProgress: dash.update });
+        const r = await seekr.indexRepo(target, {
+          name: opts.name,
+          force: opts.force,
+          ignoreGitignore: opts.ignoreGitignore,
+          onProgress: dash.update,
+        });
         dash.log(summaryLine(r));
       }
     } catch (err) {

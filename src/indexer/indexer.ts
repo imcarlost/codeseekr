@@ -55,7 +55,7 @@ export class Indexer {
     repoPath: string,
     name?: string,
     onProgress?: ProgressFn,
-    opts: { force?: boolean } = {},
+    opts: { force?: boolean; ignoreGitignore?: boolean } = {},
   ): Promise<IndexResult> {
     const root = path.resolve(repoPath);
     if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
@@ -68,7 +68,7 @@ export class Indexer {
     const dims = await this.embedder.dimensions();
     this.store.ensureVectorTable(dims, this.embedder.model);
 
-    const files = walkRepo(root);
+    const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore });
     const known = this.store.getFileHashes(repo.id);
     const seen = new Set<string>();
 
