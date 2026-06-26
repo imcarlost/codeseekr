@@ -3283,23 +3283,6 @@ var Store = class {
     return new Map(rows.map((r) => [r.rel_path, r.hash]));
   }
   /**
-   * Map of relPath -> {hash, mtime} for every indexed file in a repo. Lets the
-   * indexer skip re-hashing files whose mtime is unchanged (the common case on
-   * re-index), falling back to the content hash only when mtime has moved.
-   */
-  getFileMeta(repoId) {
-    const rows = this.db.prepare("SELECT rel_path, hash, mtime FROM files WHERE repo_id = ?").all(repoId);
-    return new Map(rows.map((r) => [r.rel_path, { hash: r.hash, mtime: r.mtime }]));
-  }
-  /**
-   * Refresh just the stored mtime for an unchanged file (content hash matched
-   * but the file was touched). Keeps the mtime fast-path hot on the next run
-   * without re-chunking or re-embedding.
-   */
-  touchFileMtime(repoId, relPath, mtime) {
-    this.db.prepare("UPDATE files SET mtime = ? WHERE repo_id = ? AND rel_path = ?").run(mtime, repoId, relPath);
-  }
-  /**
    * Replace all chunks for one file: delete old chunk/vec/fts rows, then insert
    * the freshly chunked + embedded set. Runs in a single transaction.
    */
@@ -4424,24 +4407,15 @@ var Indexer = class {
     const dims = await this.embedder.dimensions();
     this.store.ensureVectorTable(dims, this.embedder.model);
     const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore });
-    const known = this.store.getFileMeta(repo.id);
+    const known = this.store.getFileHashes(repo.id);
     const seen = /* @__PURE__ */ new Set();
     const changed = [];
     for (const f of files) {
       seen.add(f.relPath);
-      const mtime = Math.floor(f.mtimeMs);
-      const prev = known.get(f.relPath);
-      if (prev && !opts.force) {
-        if (prev.mtime === mtime) continue;
-        const hash = hashFile(f.absPath);
-        if (!hash) continue;
-        if (hash === prev.hash) {
-          this.store.touchFileMtime(repo.id, f.relPath, mtime);
-          continue;
-        }
-        changed.push({ absPath: f.absPath, relPath: f.relPath, hash, mtime });
-      } else {
-        changed.push({ absPath: f.absPath, relPath: f.relPath, mtime });
+      const hash = hashFile(f.absPath);
+      if (!hash) continue;
+      if (opts.force || known.get(f.relPath) !== hash) {
+        changed.push({ absPath: f.absPath, relPath: f.relPath, hash, mtime: Math.floor(f.mtimeMs) });
       }
     }
     let deleted = 0;
@@ -4458,73 +4432,36 @@ var Indexer = class {
       filesTotal: changed.length,
       chunks: 0
     });
-    const flushChunks = Math.max(this.cfg.embedding.batchSize * 4, 64);
     let totalChunks = 0;
     let skipped = 0;
-    let filesDone = 0;
-    let buffer = [];
-    let bufferChunks = 0;
-    let inflight = null;
-    const storeGroup = async (group) => {
-      const texts = [];
-      for (const g of group) for (const c2 of g.chunks) texts.push(embedText(c2));
-      const embeddings = await this.embedder.embed(texts);
-      let offset = 0;
-      for (const g of group) {
-        const emb = embeddings.slice(offset, offset + g.chunks.length);
-        offset += g.chunks.length;
-        this.store.replaceFileChunks(repo.id, g.file.relPath, g.hash, g.file.mtime, g.chunks, emb);
-        totalChunks += g.chunks.length;
-        filesDone++;
-        onProgress?.({
-          phase: "embed",
-          repo: repoName,
-          filesDone,
-          filesTotal: changed.length,
-          chunks: totalChunks,
-          currentFile: g.file.relPath
-        });
-      }
-    };
-    const flush = async () => {
-      if (buffer.length === 0) return;
-      if (inflight) await inflight;
-      const group = buffer;
-      buffer = [];
-      bufferChunks = 0;
-      inflight = storeGroup(group);
-    };
-    for (const file of changed) {
-      const src = readSource(file.absPath);
-      if (src === null) {
+    for (let i = 0; i < changed.length; i++) {
+      const file = changed[i];
+      const source = readText(file.absPath);
+      if (source === null) {
         skipped++;
         continue;
       }
-      const hash = file.hash ?? src.hash;
-      const chunks = await chunkFile(file.absPath, file.relPath, src.text, this.cfg.chunking);
+      const chunks = await chunkFile(file.absPath, file.relPath, source, this.cfg.chunking);
       if (chunks.length === 0) {
-        this.store.replaceFileChunks(repo.id, file.relPath, hash, file.mtime, [], []);
-        filesDone++;
-        onProgress?.({
-          phase: "embed",
-          repo: repoName,
-          filesDone,
-          filesTotal: changed.length,
-          chunks: totalChunks,
-          currentFile: file.relPath
-        });
-        continue;
+        this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, [], []);
+      } else {
+        const embeddings = await this.embedder.embed(chunks.map((c2) => embedText(c2)));
+        this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, embeddings);
+        totalChunks += chunks.length;
       }
-      buffer.push({ file, hash, chunks });
-      bufferChunks += chunks.length;
-      if (bufferChunks >= flushChunks) await flush();
+      onProgress?.({
+        phase: "embed",
+        repo: repoName,
+        filesDone: i + 1,
+        filesTotal: changed.length,
+        chunks: totalChunks,
+        currentFile: file.relPath
+      });
     }
-    await flush();
-    if (inflight) await inflight;
     onProgress?.({
       phase: "done",
       repo: repoName,
-      filesDone,
+      filesDone: changed.length,
       filesTotal: changed.length,
       chunks: totalChunks
     });
@@ -4576,13 +4513,12 @@ function hashFile(absPath) {
     return null;
   }
 }
-function readSource(absPath) {
+function readText(absPath) {
   try {
     const buf = fs5.readFileSync(absPath);
     const probe = buf.subarray(0, 8192);
     if (probe.includes(0)) return null;
-    const hash = crypto2.createHash("sha256").update(buf).digest("hex");
-    return { text: buf.toString("utf8"), hash };
+    return buf.toString("utf8");
   } catch {
     return null;
   }

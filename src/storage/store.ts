@@ -188,29 +188,6 @@ export class Store {
   }
 
   /**
-   * Map of relPath -> {hash, mtime} for every indexed file in a repo. Lets the
-   * indexer skip re-hashing files whose mtime is unchanged (the common case on
-   * re-index), falling back to the content hash only when mtime has moved.
-   */
-  getFileMeta(repoId: number): Map<string, { hash: string; mtime: number }> {
-    const rows = this.db
-      .prepare("SELECT rel_path, hash, mtime FROM files WHERE repo_id = ?")
-      .all(repoId) as { rel_path: string; hash: string; mtime: number }[];
-    return new Map(rows.map((r) => [r.rel_path, { hash: r.hash, mtime: r.mtime }]));
-  }
-
-  /**
-   * Refresh just the stored mtime for an unchanged file (content hash matched
-   * but the file was touched). Keeps the mtime fast-path hot on the next run
-   * without re-chunking or re-embedding.
-   */
-  touchFileMtime(repoId: number, relPath: string, mtime: number): void {
-    this.db
-      .prepare("UPDATE files SET mtime = ? WHERE repo_id = ? AND rel_path = ?")
-      .run(mtime, repoId, relPath);
-  }
-
-  /**
    * Replace all chunks for one file: delete old chunk/vec/fts rows, then insert
    * the freshly chunked + embedded set. Runs in a single transaction.
    */
