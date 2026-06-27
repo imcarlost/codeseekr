@@ -3180,7 +3180,9 @@ var Store = class {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE,
         path TEXT NOT NULL UNIQUE,
-        added_at INTEGER NOT NULL
+        added_at INTEGER NOT NULL,
+        skip_exts TEXT,
+        excludes TEXT
       );
       CREATE TABLE IF NOT EXISTS files (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3212,6 +3214,11 @@ var Store = class {
         tokenize = 'unicode61'
       );
     `);
+    const repoCols = new Set(
+      this.db.prepare("PRAGMA table_info(repos)").all().map((c2) => c2.name)
+    );
+    if (!repoCols.has("skip_exts")) this.db.exec("ALTER TABLE repos ADD COLUMN skip_exts TEXT");
+    if (!repoCols.has("excludes")) this.db.exec("ALTER TABLE repos ADD COLUMN excludes TEXT");
     const storedDims = this.getMeta("embedding_dims");
     if (storedDims) {
       this.dims = Number(storedDims);
@@ -3273,6 +3280,15 @@ var Store = class {
       (r) => this.mapRepo(r)
     );
   }
+  /**
+   * Persist a repo's index-filter settings so future `index`/`reindex`/drift
+   * runs reuse them without the flags being repeated. Empty/undefined clears the
+   * stored value (stored as NULL).
+   */
+  setRepoSettings(id, settings) {
+    const enc = (v) => v && v.length ? JSON.stringify(v) : null;
+    this.db.prepare("UPDATE repos SET skip_exts = ?, excludes = ? WHERE id = ?").run(enc(settings.skipExts), enc(settings.excludes), id);
+  }
   removeRepo(id) {
     if (this.vectorReady) this.db.prepare("DELETE FROM vec_chunks WHERE repo_id = ?").run(BigInt(id));
     const ftsDelete = this.db.prepare("DELETE FROM fts_chunks WHERE rowid = ?");
@@ -3285,7 +3301,14 @@ var Store = class {
   }
   mapRepo(row) {
     if (!row) return void 0;
-    return { id: row.id, name: row.name, path: row.path, addedAt: row.added_at };
+    return {
+      id: row.id,
+      name: row.name,
+      path: row.path,
+      addedAt: row.added_at,
+      skipExts: parseJsonArray(row.skip_exts),
+      excludes: parseJsonArray(row.excludes)
+    };
   }
   // ---- incremental file tracking -----------------------------------------
   /** Map of relPath -> hash for every file currently indexed in a repo. */
@@ -3472,6 +3495,15 @@ var Store = class {
     this.db.close();
   }
 };
+function parseJsonArray(raw) {
+  if (typeof raw !== "string" || raw.length === 0) return void 0;
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) && v.length ? v : void 0;
+  } catch {
+    return void 0;
+  }
+}
 function toFtsQuery(query) {
   const terms = query.toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter((t) => t.length > 1);
   if (terms.length === 0) return null;
@@ -4421,6 +4453,8 @@ function walkRepo(root, opts = {}) {
   if (useGitignore) {
     loadGitignoreInto(ig, root, "");
   }
+  const ex = opts.excludes && opts.excludes.length ? ignore().add(opts.excludes) : null;
+  const excluded = (rel, isDir) => ex !== null && (ex.ignores(rel) || isDir && ex.ignores(`${rel}/`));
   const recurse = (dir) => {
     let entries;
     try {
@@ -4433,6 +4467,7 @@ function walkRepo(root, opts = {}) {
       const rel = toPosix(path6.relative(root, abs));
       if (entry.isDirectory()) {
         if (ALWAYS_SKIP.has(entry.name)) continue;
+        if (excluded(rel, true)) continue;
         if (ig.ignores(`${rel}/`)) continue;
         if (useGitignore) loadGitignoreInto(ig, abs, rel);
         recurse(abs);
@@ -4441,6 +4476,7 @@ function walkRepo(root, opts = {}) {
         const ext = path6.extname(entry.name).toLowerCase();
         if (!isIndexableExt(ext)) continue;
         if (opts.skipExts?.has(ext)) continue;
+        if (excluded(rel, false)) continue;
         if (ig.ignores(rel)) continue;
         let st;
         try {
@@ -4543,10 +4579,18 @@ var Indexer = class {
     }
     const repoName = name ?? path7.basename(root);
     const repo = this.store.upsertRepo(repoName, root);
+    const skipExts = opts.skipExts ?? (repo.skipExts ? new Set(repo.skipExts) : void 0);
+    const excludes = opts.excludes ?? repo.excludes;
+    this.store.setRepoSettings(repo.id, {
+      skipExts: skipExts ? [...skipExts] : void 0,
+      excludes
+    });
+    repo.skipExts = skipExts ? [...skipExts] : void 0;
+    repo.excludes = excludes;
     const dims = await this.embedder.dimensions();
     this.store.ensureVectorTable(dims, this.embedder.model);
     const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
-    const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore, skipExts: opts.skipExts });
+    const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore, skipExts, excludes });
     const known = this.store.getFileHashes(repo.id);
     const seen = /* @__PURE__ */ new Set();
     const changed = [];
@@ -4629,7 +4673,10 @@ var Indexer = class {
     if (!fs5.existsSync(root) || !fs5.statSync(root).isDirectory()) {
       throw new Error(`Not a directory: ${root}`);
     }
-    const files = walkRepo(root);
+    const files = walkRepo(root, {
+      skipExts: repo.skipExts ? new Set(repo.skipExts) : void 0,
+      excludes: repo.excludes
+    });
     const known = this.store.getFileHashes(repo.id);
     const seen = /* @__PURE__ */ new Set();
     let changed = 0;
@@ -4810,7 +4857,8 @@ var Codeseekr = class {
     return this.indexer.indexRepo(repoPath, opts.name, opts.onProgress, {
       force: opts.force,
       ignoreGitignore: opts.ignoreGitignore,
-      skipExts: opts.skipExts
+      skipExts: opts.skipExts,
+      excludes: opts.excludes
     });
   }
   /** Re-index registered repos (incremental unless force); scope with `repos`. */
@@ -4819,7 +4867,8 @@ var Codeseekr = class {
     for (const repo of this.resolveRepos(opts.repos)) {
       results.push(await this.indexer.indexRepo(repo.path, repo.name, opts.onProgress, {
         force: opts.force,
-        skipExts: opts.skipExts
+        skipExts: opts.skipExts,
+        excludes: opts.excludes
       }));
     }
     return results;
@@ -5351,7 +5400,7 @@ program2.command("setup").description("Provision the Python embedding runtime an
     seekr.close();
   }
 });
-program2.command("index").description("Index one or more repositories. Incremental: only changed files are re-embedded, deleted files are pruned.").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "repo name (single path only; default: directory basename)").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("--ignore-gitignore", "index files that would normally be excluded by .gitignore").option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); files of these types are pruned by reindex").action(async (paths, opts) => {
+program2.command("index").description("Index one or more repositories. Incremental: only changed files are re-embedded, deleted files are pruned.").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "repo name (single path only; default: directory basename)").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("--ignore-gitignore", "index files that would normally be excluded by .gitignore").option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); remembered for future index/reindex").option("--exclude <patterns...>", "exclude paths matching these gitignore-style patterns (e.g. docs 'spec/' '**/*.md'); remembered for future index/reindex").action(async (paths, opts) => {
   const seekr = makeCodeseekr();
   const r = seekr.searchReadiness();
   if (r.code === 10 || r.code === 20) {
@@ -5376,6 +5425,7 @@ program2.command("index").description("Index one or more repositories. Increment
         force: opts.force,
         ignoreGitignore: opts.ignoreGitignore,
         skipExts: normalizeExts(opts.skipExt),
+        excludes: opts.exclude,
         onProgress: dash.update
       });
       dash.log(summaryLine(r2));
@@ -5439,7 +5489,7 @@ program2.command("search").description("Hybrid semantic search across the index.
     seekr.close();
   }
 });
-program2.command("reindex").description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)").option("--json", "output JSON (for --dry-run)").option("--skip-ext <exts...>", "exclude these extensions and prune any already-indexed files of those types (dot optional, e.g. .swift m)").action(async (opts) => {
+program2.command("reindex").description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)").option("--json", "output JSON (for --dry-run)").option("--skip-ext <exts...>", "replace remembered extension filters; prunes any already-indexed files of those types (dot optional, e.g. .swift m)").option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded").action(async (opts) => {
   const seekr = makeCodeseekr();
   const dash = makeDashboard(seekr);
   try {
@@ -5469,7 +5519,7 @@ program2.command("reindex").description("Refresh all registered repositories. In
       return;
     }
     dash.start();
-    const results = await seekr.reindexAll({ force: opts.force, repos: opts.repo, skipExts: normalizeExts(opts.skipExt), onProgress: dash.update });
+    const results = await seekr.reindexAll({ force: opts.force, repos: opts.repo, skipExts: normalizeExts(opts.skipExt), excludes: opts.exclude, onProgress: dash.update });
     for (const r of results) dash.log(summaryLine(r));
   } catch (err) {
     dash.stop();

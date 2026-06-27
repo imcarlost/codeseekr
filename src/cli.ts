@@ -99,8 +99,9 @@ program
   .option("-n, --name <name>", "repo name (single path only; default: directory basename)")
   .option("-f, --force", "re-embed every file, ignoring the incremental cache")
   .option("--ignore-gitignore", "index files that would normally be excluded by .gitignore")
-  .option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); files of these types are pruned by reindex")
-  .action(async (paths: string[], opts: { name?: string; force?: boolean; ignoreGitignore?: boolean; skipExt?: string[] }) => {
+  .option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); remembered for future index/reindex")
+  .option("--exclude <patterns...>", "exclude paths matching these gitignore-style patterns (e.g. docs 'spec/' '**/*.md'); remembered for future index/reindex")
+  .action(async (paths: string[], opts: { name?: string; force?: boolean; ignoreGitignore?: boolean; skipExt?: string[]; exclude?: string[] }) => {
     const seekr = makeCodeseekr();
     // Fail fast (same exit-code contract as search/doctor) instead of silently
     // provisioning the runtime mid-index — that download can take several
@@ -131,6 +132,7 @@ program
           force: opts.force,
           ignoreGitignore: opts.ignoreGitignore,
           skipExts: normalizeExts(opts.skipExt),
+          excludes: opts.exclude,
           onProgress: dash.update,
         });
         dash.log(summaryLine(r));
@@ -218,8 +220,9 @@ program
   .option("-r, --repo <names...>", "restrict to these repo names")
   .option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)")
   .option("--json", "output JSON (for --dry-run)")
-  .option("--skip-ext <exts...>", "exclude these extensions and prune any already-indexed files of those types (dot optional, e.g. .swift m)")
-  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[] }) => {
+  .option("--skip-ext <exts...>", "replace remembered extension filters; prunes any already-indexed files of those types (dot optional, e.g. .swift m)")
+  .option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded")
+  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[]; exclude?: string[] }) => {
     const seekr = makeCodeseekr();
     const dash = makeDashboard(seekr);
     try {
@@ -251,7 +254,7 @@ program
         return;
       }
       dash.start();
-      const results = await seekr.reindexAll({ force: opts.force, repos: opts.repo, skipExts: normalizeExts(opts.skipExt), onProgress: dash.update });
+      const results = await seekr.reindexAll({ force: opts.force, repos: opts.repo, skipExts: normalizeExts(opts.skipExt), excludes: opts.exclude, onProgress: dash.update });
       for (const r of results) dash.log(summaryLine(r));
     } catch (err) {
       dash.stop();

@@ -14,6 +14,14 @@ export interface Repo {
   /** Absolute path to the repository root on disk. */
   path: string;
   addedAt: number;
+  /**
+   * Persisted index filters, remembered across runs so `reindex` (and repeat
+   * `index` calls) reuse them without the flags being passed again.
+   */
+  /** File extensions to exclude (each with a leading dot, e.g. ".swift"). */
+  skipExts?: string[];
+  /** Gitignore-style path patterns to exclude (e.g. "docs", "**\/*.spec.ts"). */
+  excludes?: string[];
 }
 
 /** A single embeddable unit of source code carved out by the chunker. */

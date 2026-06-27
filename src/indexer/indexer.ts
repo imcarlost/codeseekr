@@ -56,7 +56,7 @@ export class Indexer {
     repoPath: string,
     name?: string,
     onProgress?: ProgressFn,
-    opts: { force?: boolean; ignoreGitignore?: boolean; skipExts?: Set<string> } = {},
+    opts: { force?: boolean; ignoreGitignore?: boolean; skipExts?: Set<string>; excludes?: string[] } = {},
   ): Promise<IndexResult> {
     const root = path.resolve(repoPath);
     if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
@@ -64,6 +64,19 @@ export class Indexer {
     }
     const repoName = name ?? path.basename(root);
     const repo = this.store.upsertRepo(repoName, root);
+
+    // Effective filters: an explicitly passed flag replaces what's stored;
+    // otherwise inherit the repo's persisted settings so re-runs don't forget.
+    const skipExts = opts.skipExts ?? (repo.skipExts ? new Set(repo.skipExts) : undefined);
+    const excludes = opts.excludes ?? repo.excludes;
+    this.store.setRepoSettings(repo.id, {
+      skipExts: skipExts ? [...skipExts] : undefined,
+      excludes,
+    });
+    // Reflect the effective settings on the returned repo (e.g. for a later
+    // checkRepo on the same object after a first-time index).
+    repo.skipExts = skipExts ? [...skipExts] : undefined;
+    repo.excludes = excludes;
 
     // Ensure the vector table exists at the right dimensionality before writes.
     const dims = await this.embedder.dimensions();
@@ -73,7 +86,7 @@ export class Indexer {
     // the style once for this model so every chunk is embedded consistently.
     const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
 
-    const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore, skipExts: opts.skipExts });
+    const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore, skipExts, excludes });
     const known = this.store.getFileHashes(repo.id);
     const seen = new Set<string>();
 
@@ -168,7 +181,11 @@ export class Indexer {
     if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
       throw new Error(`Not a directory: ${root}`);
     }
-    const files = walkRepo(root);
+    // Mirror indexRepo's filters so drift counts match what indexing would do.
+    const files = walkRepo(root, {
+      skipExts: repo.skipExts ? new Set(repo.skipExts) : undefined,
+      excludes: repo.excludes,
+    });
     const known = this.store.getFileHashes(repo.id);
     const seen = new Set<string>();
     let changed = 0;

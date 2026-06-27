@@ -38,7 +38,7 @@ codeseekr search "your query" --repo "$REPO" --json    # $REPO = project folder 
 | `30` | repo not indexed | `codeseekr index .`, then re-run search |
 
 - **`20` → setup:** Downloads the MLX model (~several minutes, first time only). Run with 3-min timeout; background it if exceeded. Then re-search.
-- **`30` → index:** Embeds the repo (incremental; only changed files re-embed). For large repos with unwanted types, use `--skip-ext .swift .m .h`. Then re-search.
+- **`30` → index:** Embeds the repo (incremental; only changed files re-embed). For large repos with unwanted types, use `--skip-ext .swift .m .h`; to drop whole paths, use `--exclude docs 'spec/' '**/*.md'`. Both filters are **remembered per repo**, so later `index`/`reindex` runs reuse them without repeating the flags. Then re-search.
 
 First-ever run: **search → 20 → setup → search → 30 → index → search**.
 

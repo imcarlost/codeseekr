@@ -59,6 +59,11 @@ export interface WalkOptions {
   ignoreGitignore?: boolean;
   /** Extensions to exclude, each with a leading dot and lowercased (e.g. ".swift", ".m"). */
   skipExts?: Set<string>;
+  /**
+   * Gitignore-style path patterns to exclude (e.g. "docs", "spec/", "**\/*.md").
+   * Applied to both files and directories, on top of .gitignore rules.
+   */
+  excludes?: string[];
 }
 
 /**
@@ -75,6 +80,12 @@ export function walkRepo(root: string, opts: WalkOptions = {}): WalkedFile[] {
     loadGitignoreInto(ig, root, "");
   }
 
+  // User-supplied excludes are matched with the same gitignore semantics, but
+  // kept in their own matcher so they apply even when .gitignore is disabled.
+  const ex = opts.excludes && opts.excludes.length ? ignore().add(opts.excludes) : null;
+  const excluded = (rel: string, isDir: boolean): boolean =>
+    ex !== null && (ex.ignores(rel) || (isDir && ex.ignores(`${rel}/`)));
+
   const recurse = (dir: string) => {
     let entries: fs.Dirent[];
     try {
@@ -87,6 +98,7 @@ export function walkRepo(root: string, opts: WalkOptions = {}): WalkedFile[] {
       const rel = toPosix(path.relative(root, abs));
       if (entry.isDirectory()) {
         if (ALWAYS_SKIP.has(entry.name)) continue;
+        if (excluded(rel, true)) continue;
         if (ig.ignores(`${rel}/`)) continue;
         if (useGitignore) loadGitignoreInto(ig, abs, rel);
         recurse(abs);
@@ -95,6 +107,7 @@ export function walkRepo(root: string, opts: WalkOptions = {}): WalkedFile[] {
         const ext = path.extname(entry.name).toLowerCase();
         if (!isIndexableExt(ext)) continue;
         if (opts.skipExts?.has(ext)) continue;
+        if (excluded(rel, false)) continue;
         if (ig.ignores(rel)) continue;
         let st: fs.Stats;
         try {

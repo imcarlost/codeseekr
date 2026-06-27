@@ -48,7 +48,9 @@ export class Store {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE,
         path TEXT NOT NULL UNIQUE,
-        added_at INTEGER NOT NULL
+        added_at INTEGER NOT NULL,
+        skip_exts TEXT,
+        excludes TEXT
       );
       CREATE TABLE IF NOT EXISTS files (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -80,6 +82,15 @@ export class Store {
         tokenize = 'unicode61'
       );
     `);
+
+    // Migrate repos created before per-repo index settings existed: `CREATE
+    // TABLE IF NOT EXISTS` never alters an existing table, so add the columns
+    // here if they're missing.
+    const repoCols = new Set(
+      (this.db.prepare("PRAGMA table_info(repos)").all() as { name: string }[]).map((c) => c.name),
+    );
+    if (!repoCols.has("skip_exts")) this.db.exec("ALTER TABLE repos ADD COLUMN skip_exts TEXT");
+    if (!repoCols.has("excludes")) this.db.exec("ALTER TABLE repos ADD COLUMN excludes TEXT");
 
     const storedDims = this.getMeta("embedding_dims");
     if (storedDims) {
@@ -158,6 +169,18 @@ export class Store {
     );
   }
 
+  /**
+   * Persist a repo's index-filter settings so future `index`/`reindex`/drift
+   * runs reuse them without the flags being repeated. Empty/undefined clears the
+   * stored value (stored as NULL).
+   */
+  setRepoSettings(id: number, settings: { skipExts?: string[]; excludes?: string[] }): void {
+    const enc = (v?: string[]) => (v && v.length ? JSON.stringify(v) : null);
+    this.db
+      .prepare("UPDATE repos SET skip_exts = ?, excludes = ? WHERE id = ?")
+      .run(enc(settings.skipExts), enc(settings.excludes), id);
+  }
+
   removeRepo(id: number): void {
     // vec0 has no FK cascade; clear its rows explicitly first.
     if (this.vectorReady) this.db.prepare("DELETE FROM vec_chunks WHERE repo_id = ?").run(BigInt(id));
@@ -174,7 +197,14 @@ export class Store {
 
   private mapRepo(row: any): Repo | undefined {
     if (!row) return undefined;
-    return { id: row.id, name: row.name, path: row.path, addedAt: row.added_at };
+    return {
+      id: row.id,
+      name: row.name,
+      path: row.path,
+      addedAt: row.added_at,
+      skipExts: parseJsonArray(row.skip_exts),
+      excludes: parseJsonArray(row.excludes),
+    };
   }
 
   // ---- incremental file tracking -----------------------------------------
@@ -418,6 +448,17 @@ export class Store {
  * non-word characters and OR the terms as prefix matches. Avoids injection
  * of FTS operators from user/agent input.
  */
+/** Decode a JSON string-array column into string[], or undefined when empty/invalid. */
+function parseJsonArray(raw: unknown): string[] | undefined {
+  if (typeof raw !== "string" || raw.length === 0) return undefined;
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) && v.length ? (v as string[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function toFtsQuery(query: string): string | null {
   const terms = query
     .toLowerCase()

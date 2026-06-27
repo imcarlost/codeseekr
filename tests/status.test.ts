@@ -69,6 +69,51 @@ test("repoStats reports per-repo file and chunk counts", async () => {
   }
 });
 
+test("--exclude drops matching paths and is remembered across reindex/drift", async () => {
+  const repo = tmpRepo({ "a.ts": FN_A, "docs/b.ts": FN_B });
+  const { store, indexer } = tmpStore();
+  try {
+    // First index with an explicit exclude; the docs/ tree must not be indexed.
+    const first = await indexer.indexRepo(repo, "demo", undefined, { excludes: ["docs"] });
+    assert.equal(first.filesScanned, 1, "docs/b.ts should be excluded from the walk");
+    assert.deepEqual(store.getRepoByName("demo")!.excludes, ["docs"], "exclude persisted on the repo");
+
+    // A reindex with no flags must INHERIT the persisted exclude (not re-add docs/).
+    const second = await indexer.indexRepo(repo, "demo");
+    assert.equal(second.filesScanned, 1, "reindex must remember the exclude");
+
+    // Drift check must use the same filter, so an edit under docs/ is invisible.
+    fs.writeFileSync(path.join(repo, "docs/b.ts"), FN_B.replace("hello", "hola"));
+    const drift = indexer.checkRepo(store.getRepoByName("demo")!);
+    assert.equal(drift.changed, 0, "excluded files must not register as drift");
+    assert.equal(drift.scanned, 1);
+  } finally {
+    store.close();
+  }
+});
+
+test("--skip-ext is remembered and prunes already-indexed files of that type", async () => {
+  const repo = tmpRepo({ "a.ts": FN_A, "keep.js": FN_B.replace("beta", "betaJs") });
+  const { store, indexer } = tmpStore();
+  try {
+    // Index everything first (both .ts and .js).
+    const first = await indexer.indexRepo(repo, "demo");
+    assert.equal(first.filesScanned, 2);
+
+    // Now skip .js: the previously-indexed keep.js should be pruned, and the
+    // setting remembered so a later flag-less reindex stays consistent.
+    const second = await indexer.indexRepo(repo, "demo", undefined, { skipExts: new Set([".js"]) });
+    assert.equal(second.filesScanned, 1, "keep.js excluded from the walk");
+    assert.equal(second.filesDeleted, 1, "keep.js pruned from the index");
+    assert.deepEqual(store.getRepoByName("demo")!.skipExts, [".js"], "skipExts persisted");
+
+    const third = await indexer.indexRepo(repo, "demo");
+    assert.equal(third.filesScanned, 1, "reindex remembers the skipped extension");
+  } finally {
+    store.close();
+  }
+});
+
 test("checkRepo detects changed and deleted files without embedding", async () => {
   const repo = tmpRepo({ "a.ts": FN_A, "b.ts": FN_B });
   const { store, indexer } = tmpStore();
