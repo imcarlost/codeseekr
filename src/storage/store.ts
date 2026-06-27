@@ -328,27 +328,44 @@ export class Store {
     const placeholders = ids.map(() => "?").join(",");
     const rows = this.db
       .prepare(
-        `SELECT c.*, r.name AS repo_name FROM chunks c
+        `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM chunks c
          JOIN repos r ON r.id = c.repo_id
          WHERE c.id IN (${placeholders})`,
       )
       .all(...ids) as any[];
     for (const row of rows) {
-      out.set(row.id, {
-        id: row.id,
-        repoId: row.repo_id,
-        repoName: row.repo_name,
-        relPath: row.rel_path,
-        absPath: "",
-        language: row.language,
-        startLine: row.start_line,
-        endLine: row.end_line,
-        symbol: row.symbol ?? undefined,
-        kind: row.kind,
-        content: row.content,
-      });
+      out.set(row.id, this.rowToStoredChunk(row));
     }
     return out;
+  }
+
+  /** List all chunks for a single file, ordered by start line. */
+  getFileChunks(repoId: number, relPath: string): StoredChunk[] {
+    const rows = this.db
+      .prepare(
+        `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM chunks c
+         JOIN repos r ON r.id = c.repo_id
+         WHERE c.repo_id = ? AND c.rel_path = ?
+         ORDER BY c.start_line`,
+      )
+      .all(repoId, relPath) as any[];
+    return rows.map((row) => this.rowToStoredChunk(row));
+  }
+
+  private rowToStoredChunk(row: any): StoredChunk {
+    return {
+      id: row.id,
+      repoId: row.repo_id,
+      repoName: row.repo_name,
+      relPath: row.rel_path,
+      absPath: path.join(row.repo_path, row.rel_path),
+      language: row.language,
+      startLine: row.start_line,
+      endLine: row.end_line,
+      symbol: row.symbol ?? undefined,
+      kind: row.kind,
+      content: row.content,
+    };
   }
 
   stats(): { repos: number; files: number; chunks: number; model?: string; dims?: number } {

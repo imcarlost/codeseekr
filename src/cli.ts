@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import "./bootstrap.js"; // re-exec with --liftoff-only; must precede any tree-sitter import
 import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { Codeseekr } from "./index.js";
 import type { IndexResult, SearchResult, RepoResults } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
-import { formatResults, formatPerRepoResults } from "./format.js";
+import { formatResults, formatPerRepoResults, toJsonResult } from "./format.js";
 
 const program = new Command();
 
@@ -148,9 +150,11 @@ program
   .argument("<query...>", "natural-language or keyword query")
   .option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5)
   .option("-r, --repo <names...>", "restrict to these repo names")
-  .option("--json", "output JSON")
-  .option("--full", "print full chunk content (default: a snippet)")
-  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; json?: boolean; full?: boolean }) => {
+  .option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev: string[]) => [...prev, v], [] as string[])
+  .option("--json", "output JSON (slim by default; add --full for full chunk bodies, --debug for raw objects)")
+  .option("--full", "include full chunk bodies in output (default: a snippet)")
+  .option("--debug", "emit raw result objects including internal ranking fields (implies --json)")
+  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; query: string[]; json?: boolean; full?: boolean; debug?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
       // Self-report readiness so an agent can run `search` alone and branch on a
@@ -159,27 +163,45 @@ program
       const r = seekr.searchReadiness();
       if (r.code !== 0) {
         process.exitCode = r.code;
-        if (opts.json) {
+        if (opts.json || opts.debug) {
           console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
         } else {
           console.log(r.next ? `${r.status} — run \`${r.next}\`` : r.status);
         }
         return;
       }
-      const query = queryParts.join(" ");
-      if (opts.repo && opts.repo.length > 1) {
-        const grouped = await seekr.searchPerRepo(query, { limit: opts.limit, repos: opts.repo });
-        if (opts.json) {
-          console.log(JSON.stringify(grouped.map((g) => ({ repo: g.repo.name, results: g.results })), null, 2));
+      const primaryQuery = queryParts.join(" ");
+      const extraQueries: string[] = opts.query ?? [];
+      const useJson = opts.json || opts.debug;
+
+      if (extraQueries.length > 0) {
+        // Multi-query: fuse all queries into one ranked, deduped result set.
+        const allQueries = [primaryQuery, ...extraQueries];
+        const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo });
+        if (useJson) {
+          const out = opts.debug ? results : results.map((r) => toJsonResult(r, { full: opts.full }));
+          console.log(JSON.stringify(out, null, 2));
         } else {
-          printPerRepoResults(query, grouped, opts.full ?? false);
+          printResults(primaryQuery, results, opts.full ?? false);
+        }
+      } else if (opts.repo && opts.repo.length > 1) {
+        const grouped = await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo });
+        if (useJson) {
+          const out = grouped.map((g) => ({
+            repo: { name: g.repo.name, path: g.repo.path },
+            results: opts.debug ? g.results : g.results.map((r) => toJsonResult(r, { full: opts.full })),
+          }));
+          console.log(JSON.stringify(out, null, 2));
+        } else {
+          printPerRepoResults(primaryQuery, grouped, opts.full ?? false);
         }
       } else {
-        const results = await seekr.search(query, { limit: opts.limit, repos: opts.repo });
-        if (opts.json) {
-          console.log(JSON.stringify(results, null, 2));
+        const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo });
+        if (useJson) {
+          const out = opts.debug ? results : results.map((r) => toJsonResult(r, { full: opts.full }));
+          console.log(JSON.stringify(out, null, 2));
         } else {
-          printResults(query, results, opts.full ?? false);
+          printResults(primaryQuery, results, opts.full ?? false);
         }
       }
     } catch (err) {
@@ -353,6 +375,72 @@ program
     } finally {
       seekr.close();
     }
+  });
+
+program
+  .command("outline")
+  .description("List all indexed chunks in a file — kind, symbol, and line range. Use to target a Read instead of fetching the full file.")
+  .argument("<relPath>", "file path relative to the repo root")
+  .option("-r, --repo <name>", "repo name or path (required when multiple repos are indexed)")
+  .option("--json", "output JSON")
+  .action((relPath: string, opts: { repo?: string; json?: boolean }) => {
+    const seekr = makeCodeseekr();
+    try {
+      const chunks = seekr.getFileChunks(opts.repo ?? "", relPath);
+      if (chunks.length === 0) {
+        console.log(opts.json ? "[]" : `No indexed chunks found for ${relPath}`);
+        return;
+      }
+      if (opts.json) {
+        console.log(JSON.stringify(chunks.map((c) => ({
+          startLine: c.startLine,
+          endLine: c.endLine,
+          kind: c.kind,
+          ...(c.symbol ? { symbol: c.symbol } : {}),
+          language: c.language,
+        })), null, 2));
+      } else {
+        for (const c of chunks) {
+          const sym = c.symbol ? `  ${c.symbol}` : "";
+          console.log(`${String(c.startLine).padStart(5)}-${String(c.endLine).padEnd(5)}  ${c.kind}${sym}`);
+        }
+      }
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
+  .command("link")
+  .description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.")
+  .action(() => {
+    const launcher = path.join(os.homedir(), ".codeseekr/bin/codeseekr");
+    if (!fs.existsSync(launcher)) {
+      console.error("Launcher not found at ~/.codeseekr/bin/codeseekr — reinstall the plugin or run the SessionStart hook first.");
+      process.exitCode = 1;
+      return;
+    }
+    const pathDirs = (process.env.PATH ?? "").split(":");
+    const candidates = [
+      path.join(os.homedir(), ".local/bin"),
+      path.join(os.homedir(), "bin"),
+      "/opt/homebrew/bin",
+      "/usr/local/bin",
+    ];
+    for (const dir of candidates) {
+      if (!pathDirs.includes(dir)) continue;
+      try {
+        fs.accessSync(dir, fs.constants.W_OK);
+      } catch {
+        continue;
+      }
+      const dest = path.join(dir, "codeseekr");
+      try { fs.unlinkSync(dest); } catch { /* not there yet */ }
+      fs.symlinkSync(launcher, dest);
+      console.log(`✓ linked ${dest} → ${launcher}`);
+      return;
+    }
+    console.log(`✓ launcher at ${launcher} (add ~/.codeseekr/bin to PATH if \`codeseekr\` is still not found)`);
   });
 
 program.parseAsync(process.argv);

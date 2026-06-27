@@ -39,14 +39,31 @@ test("SKILL.md: every fenced bash snippet is valid shell", () => {
   }
 });
 
-test("SKILL.md: every `$CS <subcommand>` it drives is a real CLI command", () => {
-  const referenced = new Set([...SKILL.matchAll(/\$CS\s+([a-z][a-z-]*)/g)].map((m) => m[1]));
-  assert.ok(referenced.size > 0, "skill references no $CS subcommands");
+test("SKILL.md: every `codeseekr <subcommand>` it drives is a real CLI command", () => {
+  const codeContent = bashBlocks(SKILL).join("\n");
+  const referenced = new Set([...codeContent.matchAll(/codeseekr\s+([a-z][a-z-]*)/g)].map((m) => m[1]));
+  assert.ok(referenced.size > 0, "skill references no codeseekr subcommands in bash blocks");
   const cliSrc = fs.readFileSync(path.join(root, "src/cli.ts"), "utf8");
   const defined = new Set([...cliSrc.matchAll(/\.command\("([a-z]+)"/g)].map((m) => m[1]));
   for (const cmd of referenced) {
-    assert.ok(defined.has(cmd), `SKILL.md uses "$CS ${cmd}" but cli.ts defines no such command`);
+    assert.ok(defined.has(cmd), `SKILL.md uses "codeseekr ${cmd}" but cli.ts defines no such command`);
   }
+});
+
+test("SKILL.md: new commands (outline, link) and flags (-q, --debug) are in cli.ts", () => {
+  const cliSrc = fs.readFileSync(path.join(root, "src/cli.ts"), "utf8");
+  assert.ok(cliSrc.includes('.command("outline"'), 'cli.ts missing "outline" command');
+  assert.ok(cliSrc.includes('.command("link"'), 'cli.ts missing "link" command');
+  assert.ok(cliSrc.includes("--debug"), 'cli.ts missing --debug flag');
+  assert.ok(cliSrc.includes('"-q, --query'), 'cli.ts missing -q/--query flag');
+});
+
+test("SKILL.md: JSON shape documents slim fields (no score/denseRank/bm25Rank/repoId)", () => {
+  assert.ok(SKILL.includes("relPath"), "SKILL should document relPath");
+  assert.ok(SKILL.includes("absPath"), "SKILL should document absPath");
+  assert.ok(!SKILL.includes("denseRank"), "SKILL should not advertise denseRank (debug only)");
+  assert.ok(!SKILL.includes("bm25Rank"), "SKILL should not advertise bm25Rank (debug only)");
+  assert.ok(!SKILL.includes('"score"'), 'SKILL should not advertise raw score field');
 });
 
 test("SKILL.md: doctor exit-code table matches the CLI (fresh dir → 20 → setup)", { skip: !nativeOK }, () => {

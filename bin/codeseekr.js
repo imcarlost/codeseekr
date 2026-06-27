@@ -971,7 +971,7 @@ var require_command = __commonJS({
     var EventEmitter = __require("node:events").EventEmitter;
     var childProcess = __require("node:child_process");
     var path10 = __require("node:path");
-    var fs7 = __require("node:fs");
+    var fs8 = __require("node:fs");
     var process2 = __require("node:process");
     var { Argument: Argument2, humanReadableArgName } = require_argument();
     var { CommanderError: CommanderError2 } = require_error();
@@ -1904,10 +1904,10 @@ Expecting one of '${allowedValues.join("', '")}'`);
         const sourceExt = [".js", ".ts", ".tsx", ".mjs", ".cjs"];
         function findFile(baseDir, baseName) {
           const localBin = path10.resolve(baseDir, baseName);
-          if (fs7.existsSync(localBin)) return localBin;
+          if (fs8.existsSync(localBin)) return localBin;
           if (sourceExt.includes(path10.extname(baseName))) return void 0;
           const foundExt = sourceExt.find(
-            (ext) => fs7.existsSync(`${localBin}${ext}`)
+            (ext) => fs8.existsSync(`${localBin}${ext}`)
           );
           if (foundExt) return `${localBin}${foundExt}`;
           return void 0;
@@ -1919,7 +1919,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
         if (this._scriptPath) {
           let resolvedScriptPath;
           try {
-            resolvedScriptPath = fs7.realpathSync(this._scriptPath);
+            resolvedScriptPath = fs8.realpathSync(this._scriptPath);
           } catch (err) {
             resolvedScriptPath = this._scriptPath;
           }
@@ -3043,6 +3043,8 @@ if (!process.execArgv.includes("--liftoff-only")) {
 
 // src/cli.ts
 import path9 from "node:path";
+import fs7 from "node:fs";
+import os2 from "node:os";
 import { readFileSync } from "node:fs";
 
 // node_modules/commander/esm.mjs
@@ -3400,26 +3402,39 @@ var Store = class {
     if (ids.length === 0) return out;
     const placeholders = ids.map(() => "?").join(",");
     const rows = this.db.prepare(
-      `SELECT c.*, r.name AS repo_name FROM chunks c
+      `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM chunks c
          JOIN repos r ON r.id = c.repo_id
          WHERE c.id IN (${placeholders})`
     ).all(...ids);
     for (const row of rows) {
-      out.set(row.id, {
-        id: row.id,
-        repoId: row.repo_id,
-        repoName: row.repo_name,
-        relPath: row.rel_path,
-        absPath: "",
-        language: row.language,
-        startLine: row.start_line,
-        endLine: row.end_line,
-        symbol: row.symbol ?? void 0,
-        kind: row.kind,
-        content: row.content
-      });
+      out.set(row.id, this.rowToStoredChunk(row));
     }
     return out;
+  }
+  /** List all chunks for a single file, ordered by start line. */
+  getFileChunks(repoId, relPath) {
+    const rows = this.db.prepare(
+      `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM chunks c
+         JOIN repos r ON r.id = c.repo_id
+         WHERE c.repo_id = ? AND c.rel_path = ?
+         ORDER BY c.start_line`
+    ).all(repoId, relPath);
+    return rows.map((row) => this.rowToStoredChunk(row));
+  }
+  rowToStoredChunk(row) {
+    return {
+      id: row.id,
+      repoId: row.repo_id,
+      repoName: row.repo_name,
+      relPath: row.rel_path,
+      absPath: path2.join(row.repo_path, row.rel_path),
+      language: row.language,
+      startLine: row.start_line,
+      endLine: row.end_line,
+      symbol: row.symbol ?? void 0,
+      kind: row.kind,
+      content: row.content
+    };
   }
   stats() {
     const count = (t) => this.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n;
@@ -4658,7 +4673,7 @@ var HybridSearch = class {
     const repoIds = this.resolveRepoIds(options.repos);
     if (repoIds && repoIds.length === 0) return [];
     const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
-    return this.runRRF(query, queryVec, limit, repoIds);
+    return this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds);
   }
   /**
    * Run a separate RRF pass per repo and return one ranked list per repo.
@@ -4673,34 +4688,51 @@ var HybridSearch = class {
     const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
     return repos2.map((repo) => ({
       repo,
-      results: this.runRRF(query, queryVec, limit, [repo.id])
+      results: this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id])
     }));
   }
   /**
-   * Core RRF pipeline scoped to a fixed repoIds filter (undefined = all repos).
-   * Dense and sparse candidates are each capped at k, fused by rank, path-weighted,
-   * and deduplicated to at most maxPerFile chunks per file.
+   * Fuse multiple queries into one ranked result set. All queries are embedded
+   * in a single batch call, then their dense + sparse candidates are accumulated
+   * into a shared RRF map (deduped by chunkId). Useful when a concept spans
+   * multiple phrasings — avoids serial searches and cross-query rank inflation.
    */
-  runRRF(query, queryVec, limit, repoIds) {
+  async searchMulti(queries, options = {}) {
+    if (queries.length === 0) return [];
+    const limit = options.limit ?? 5;
+    const repoIds = this.resolveRepoIds(options.repos);
+    if (repoIds && repoIds.length === 0) return [];
+    const vecs = await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+    return this.runRRFMulti(queries.map((text, i) => ({ text, vec: vecs[i] })), limit, repoIds);
+  }
+  /**
+   * Core RRF pipeline: accepts one or more (text, vec) pairs and fuses all their
+   * dense + sparse candidates into a single ranked result set. Dedup is inherent
+   * (same chunkId accumulates contributions from every query). Path-weighted and
+   * capped to maxPerFile chunks per file.
+   */
+  runRRFMulti(queries, limit, repoIds) {
     const k = Math.max(this.cfg.search.candidates, limit);
     const rrfK = this.cfg.search.rrfK;
-    const dense = this.store.denseSearch(queryVec, k, repoIds);
-    const sparse = this.store.bm25Search(query, k, repoIds);
     const fused = /* @__PURE__ */ new Map();
-    dense.forEach((hit, i) => {
-      const rank = i + 1;
-      const e = fused.get(hit.chunkId) ?? { score: 0 };
-      e.score += 1 / (rrfK + rank);
-      e.denseRank = rank;
-      fused.set(hit.chunkId, e);
-    });
-    sparse.forEach((hit, i) => {
-      const rank = i + 1;
-      const e = fused.get(hit.chunkId) ?? { score: 0 };
-      e.score += 1 / (rrfK + rank);
-      e.bm25Rank = rank;
-      fused.set(hit.chunkId, e);
-    });
+    for (const { text, vec } of queries) {
+      const dense = this.store.denseSearch(vec, k, repoIds);
+      const sparse = this.store.bm25Search(text, k, repoIds);
+      dense.forEach((hit, i) => {
+        const rank = i + 1;
+        const e = fused.get(hit.chunkId) ?? { score: 0 };
+        e.score += 1 / (rrfK + rank);
+        e.denseRank = e.denseRank === void 0 ? rank : Math.min(e.denseRank, rank);
+        fused.set(hit.chunkId, e);
+      });
+      sparse.forEach((hit, i) => {
+        const rank = i + 1;
+        const e = fused.get(hit.chunkId) ?? { score: 0 };
+        e.score += 1 / (rrfK + rank);
+        e.bm25Rank = e.bm25Rank === void 0 ? rank : Math.min(e.bm25Rank, rank);
+        fused.set(hit.chunkId, e);
+      });
+    }
     const candidates = [...fused.entries()];
     const chunkMap = this.store.getChunks(candidates.map(([id]) => id));
     const { docPenalty, testPenalty, maxPerFile } = this.cfg.search;
@@ -4788,10 +4820,20 @@ var Codeseekr = class {
   searchPerRepo(query, options) {
     return this.searcher.searchPerRepo(query, options);
   }
+  /** Fuse multiple queries into one ranked, deduped result set. */
+  searchMulti(queries, options) {
+    return this.searcher.searchMulti(queries, options);
+  }
   /** Fetch full chunks by id (for expanding previewed search hits). */
   getChunks(ids) {
     const map = this.store.getChunks(ids);
     return ids.map((id) => map.get(id)).filter((c2) => c2 !== void 0);
+  }
+  /** List all indexed chunks for a file, ordered by start line. Resolves repo by name or path. */
+  getFileChunks(repoNameOrPath, relPath) {
+    const repo = this.store.getRepoByName(repoNameOrPath) ?? this.store.getRepoByPath(repoNameOrPath);
+    if (!repo) return [];
+    return this.store.getFileChunks(repo.id, relPath);
   }
   listRepos() {
     return this.store.listRepos();
@@ -5197,6 +5239,19 @@ function clip(s, cols) {
 }
 
 // src/format.ts
+function toJsonResult(r, opts = {}) {
+  const out = {
+    relPath: r.relPath,
+    absPath: r.absPath,
+    startLine: r.startLine,
+    endLine: r.endLine,
+    kind: r.kind,
+    language: r.language,
+    content: opts.full ? r.content : preview(r.content, opts.snippetLines ?? 4)
+  };
+  if (r.symbol) out.symbol = r.symbol;
+  return out;
+}
 function formatResults(query, results, opts = {}) {
   if (results.length === 0) return `No results for "${query}".`;
   const fullCount = opts.fullCount ?? 2;
@@ -5323,33 +5378,49 @@ program2.command("index").description("Index one or more repositories. Increment
     seekr.close();
   }
 });
-program2.command("search").description("Hybrid semantic search across the index.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("--json", "output JSON").option("--full", "print full chunk content (default: a snippet)").action(async (queryParts, opts) => {
+program2.command("search").description("Hybrid semantic search across the index.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("--json", "output JSON (slim by default; add --full for full chunk bodies, --debug for raw objects)").option("--full", "include full chunk bodies in output (default: a snippet)").option("--debug", "emit raw result objects including internal ranking fields (implies --json)").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
     const r = seekr.searchReadiness();
     if (r.code !== 0) {
       process.exitCode = r.code;
-      if (opts.json) {
+      if (opts.json || opts.debug) {
         console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
       } else {
         console.log(r.next ? `${r.status} \u2014 run \`${r.next}\`` : r.status);
       }
       return;
     }
-    const query = queryParts.join(" ");
-    if (opts.repo && opts.repo.length > 1) {
-      const grouped = await seekr.searchPerRepo(query, { limit: opts.limit, repos: opts.repo });
-      if (opts.json) {
-        console.log(JSON.stringify(grouped.map((g) => ({ repo: g.repo.name, results: g.results })), null, 2));
+    const primaryQuery = queryParts.join(" ");
+    const extraQueries = opts.query ?? [];
+    const useJson = opts.json || opts.debug;
+    if (extraQueries.length > 0) {
+      const allQueries = [primaryQuery, ...extraQueries];
+      const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo });
+      if (useJson) {
+        const out = opts.debug ? results : results.map((r2) => toJsonResult(r2, { full: opts.full }));
+        console.log(JSON.stringify(out, null, 2));
       } else {
-        printPerRepoResults(query, grouped, opts.full ?? false);
+        printResults(primaryQuery, results, opts.full ?? false);
+      }
+    } else if (opts.repo && opts.repo.length > 1) {
+      const grouped = await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo });
+      if (useJson) {
+        const out = grouped.map((g) => ({
+          repo: { name: g.repo.name, path: g.repo.path },
+          results: opts.debug ? g.results : g.results.map((r2) => toJsonResult(r2, { full: opts.full }))
+        }));
+        console.log(JSON.stringify(out, null, 2));
+      } else {
+        printPerRepoResults(primaryQuery, grouped, opts.full ?? false);
       }
     } else {
-      const results = await seekr.search(query, { limit: opts.limit, repos: opts.repo });
-      if (opts.json) {
-        console.log(JSON.stringify(results, null, 2));
+      const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo });
+      if (useJson) {
+        const out = opts.debug ? results : results.map((r2) => toJsonResult(r2, { full: opts.full }));
+        console.log(JSON.stringify(out, null, 2));
       } else {
-        printResults(query, results, opts.full ?? false);
+        printResults(primaryQuery, results, opts.full ?? false);
       }
     }
   } catch (err) {
@@ -5489,6 +5560,64 @@ program2.command("doctor").description("Health check for agents: platform, runti
   } finally {
     seekr.close();
   }
+});
+program2.command("outline").description("List all indexed chunks in a file \u2014 kind, symbol, and line range. Use to target a Read instead of fetching the full file.").argument("<relPath>", "file path relative to the repo root").option("-r, --repo <name>", "repo name or path (required when multiple repos are indexed)").option("--json", "output JSON").action((relPath, opts) => {
+  const seekr = makeCodeseekr();
+  try {
+    const chunks = seekr.getFileChunks(opts.repo ?? "", relPath);
+    if (chunks.length === 0) {
+      console.log(opts.json ? "[]" : `No indexed chunks found for ${relPath}`);
+      return;
+    }
+    if (opts.json) {
+      console.log(JSON.stringify(chunks.map((c2) => ({
+        startLine: c2.startLine,
+        endLine: c2.endLine,
+        kind: c2.kind,
+        ...c2.symbol ? { symbol: c2.symbol } : {},
+        language: c2.language
+      })), null, 2));
+    } else {
+      for (const c2 of chunks) {
+        const sym = c2.symbol ? `  ${c2.symbol}` : "";
+        console.log(`${String(c2.startLine).padStart(5)}-${String(c2.endLine).padEnd(5)}  ${c2.kind}${sym}`);
+      }
+    }
+  } finally {
+    seekr.close();
+  }
+});
+program2.command("link").description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.").action(() => {
+  const launcher = path9.join(os2.homedir(), ".codeseekr/bin/codeseekr");
+  if (!fs7.existsSync(launcher)) {
+    console.error("Launcher not found at ~/.codeseekr/bin/codeseekr \u2014 reinstall the plugin or run the SessionStart hook first.");
+    process.exitCode = 1;
+    return;
+  }
+  const pathDirs = (process.env.PATH ?? "").split(":");
+  const candidates = [
+    path9.join(os2.homedir(), ".local/bin"),
+    path9.join(os2.homedir(), "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin"
+  ];
+  for (const dir of candidates) {
+    if (!pathDirs.includes(dir)) continue;
+    try {
+      fs7.accessSync(dir, fs7.constants.W_OK);
+    } catch {
+      continue;
+    }
+    const dest = path9.join(dir, "codeseekr");
+    try {
+      fs7.unlinkSync(dest);
+    } catch {
+    }
+    fs7.symlinkSync(launcher, dest);
+    console.log(`\u2713 linked ${dest} \u2192 ${launcher}`);
+    return;
+  }
+  console.log(`\u2713 launcher at ${launcher} (add ~/.codeseekr/bin to PATH if \`codeseekr\` is still not found)`);
 });
 program2.parseAsync(process.argv);
 function printResults(query, results, full) {

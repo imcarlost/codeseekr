@@ -26,7 +26,7 @@ export class HybridSearch {
     if (repoIds && repoIds.length === 0) return [];
 
     const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
-    return this.runRRF(query, queryVec, limit, repoIds);
+    return this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds);
   }
 
   /**
@@ -43,45 +43,61 @@ export class HybridSearch {
     const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
     return repos.map((repo) => ({
       repo,
-      results: this.runRRF(query, queryVec, limit, [repo.id]),
+      results: this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id]),
     }));
   }
 
   /**
-   * Core RRF pipeline scoped to a fixed repoIds filter (undefined = all repos).
-   * Dense and sparse candidates are each capped at k, fused by rank, path-weighted,
-   * and deduplicated to at most maxPerFile chunks per file.
+   * Fuse multiple queries into one ranked result set. All queries are embedded
+   * in a single batch call, then their dense + sparse candidates are accumulated
+   * into a shared RRF map (deduped by chunkId). Useful when a concept spans
+   * multiple phrasings — avoids serial searches and cross-query rank inflation.
    */
-  private runRRF(
-    query: string,
-    queryVec: number[],
+  async searchMulti(queries: string[], options: SearchOptions = {}): Promise<SearchResult[]> {
+    if (queries.length === 0) return [];
+    const limit = options.limit ?? 5;
+    const repoIds = this.resolveRepoIds(options.repos);
+    if (repoIds && repoIds.length === 0) return [];
+
+    const vecs = await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+    return this.runRRFMulti(queries.map((text, i) => ({ text, vec: vecs[i] })), limit, repoIds);
+  }
+
+  /**
+   * Core RRF pipeline: accepts one or more (text, vec) pairs and fuses all their
+   * dense + sparse candidates into a single ranked result set. Dedup is inherent
+   * (same chunkId accumulates contributions from every query). Path-weighted and
+   * capped to maxPerFile chunks per file.
+   */
+  private runRRFMulti(
+    queries: Array<{ text: string; vec: number[] }>,
     limit: number,
     repoIds: number[] | undefined,
   ): SearchResult[] {
     const k = Math.max(this.cfg.search.candidates, limit);
     const rrfK = this.cfg.search.rrfK;
 
-    const dense = this.store.denseSearch(queryVec, k, repoIds);
-    const sparse = this.store.bm25Search(query, k, repoIds);
+    const fused = new Map<number, { score: number; denseRank?: number; bm25Rank?: number }>();
 
-    const fused = new Map<
-      number,
-      { score: number; denseRank?: number; bm25Rank?: number }
-    >();
-    dense.forEach((hit, i) => {
-      const rank = i + 1;
-      const e = fused.get(hit.chunkId) ?? { score: 0 };
-      e.score += 1 / (rrfK + rank);
-      e.denseRank = rank;
-      fused.set(hit.chunkId, e);
-    });
-    sparse.forEach((hit, i) => {
-      const rank = i + 1;
-      const e = fused.get(hit.chunkId) ?? { score: 0 };
-      e.score += 1 / (rrfK + rank);
-      e.bm25Rank = rank;
-      fused.set(hit.chunkId, e);
-    });
+    for (const { text, vec } of queries) {
+      const dense = this.store.denseSearch(vec, k, repoIds);
+      const sparse = this.store.bm25Search(text, k, repoIds);
+
+      dense.forEach((hit, i) => {
+        const rank = i + 1;
+        const e = fused.get(hit.chunkId) ?? { score: 0 };
+        e.score += 1 / (rrfK + rank);
+        e.denseRank = e.denseRank === undefined ? rank : Math.min(e.denseRank, rank);
+        fused.set(hit.chunkId, e);
+      });
+      sparse.forEach((hit, i) => {
+        const rank = i + 1;
+        const e = fused.get(hit.chunkId) ?? { score: 0 };
+        e.score += 1 / (rrfK + rank);
+        e.bm25Rank = e.bm25Rank === undefined ? rank : Math.min(e.bm25Rank, rank);
+        fused.set(hit.chunkId, e);
+      });
+    }
 
     const candidates = [...fused.entries()];
     const chunkMap = this.store.getChunks(candidates.map(([id]) => id));

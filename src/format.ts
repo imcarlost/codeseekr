@@ -7,6 +7,34 @@ export interface FormatOptions {
   snippetLines?: number;
 }
 
+/** Slim agent-facing shape for `--json` output: only fields agents act on. */
+export interface JsonResult {
+  relPath: string;
+  absPath: string;
+  startLine: number;
+  endLine: number;
+  symbol?: string;
+  kind: string;
+  language: string;
+  /** Full chunk body when `--full` is passed; otherwise a snippet. */
+  content: string;
+}
+
+/** Project a SearchResult to the slim JSON shape agents consume. */
+export function toJsonResult(r: SearchResult, opts: { full?: boolean; snippetLines?: number } = {}): JsonResult {
+  const out: JsonResult = {
+    relPath: r.relPath,
+    absPath: r.absPath,
+    startLine: r.startLine,
+    endLine: r.endLine,
+    kind: r.kind,
+    language: r.language,
+    content: opts.full ? r.content : preview(r.content, opts.snippetLines ?? 4),
+  };
+  if (r.symbol) out.symbol = r.symbol;
+  return out;
+}
+
 /**
  * Render search hits compactly: the top `fullCount` hits carry their full chunk
  * (an AST chunk is usually the whole answer, so no follow-up file read is
@@ -53,7 +81,7 @@ export function formatPerRepoResults(
 }
 
 /** First `n` lines of content, with an elision marker when truncated. */
-function preview(content: string, n: number): string {
+export function preview(content: string, n: number): string {
   const lines = content.split("\n");
   if (lines.length <= n) return content;
   return lines.slice(0, n).join("\n") + `\n… +${lines.length - n} more lines (use --full to expand)`;

@@ -106,10 +106,22 @@ export class Codeseekr {
     return this.searcher.searchPerRepo(query, options);
   }
 
+  /** Fuse multiple queries into one ranked, deduped result set. */
+  searchMulti(queries: string[], options?: SearchOptions): Promise<SearchResult[]> {
+    return this.searcher.searchMulti(queries, options);
+  }
+
   /** Fetch full chunks by id (for expanding previewed search hits). */
   getChunks(ids: number[]) {
     const map = this.store.getChunks(ids);
     return ids.map((id) => map.get(id)).filter((c): c is NonNullable<typeof c> => c !== undefined);
+  }
+
+  /** List all indexed chunks for a file, ordered by start line. Resolves repo by name or path. */
+  getFileChunks(repoNameOrPath: string, relPath: string) {
+    const repo = this.store.getRepoByName(repoNameOrPath) ?? this.store.getRepoByPath(repoNameOrPath);
+    if (!repo) return [];
+    return this.store.getFileChunks(repo.id, relPath);
   }
 
   listRepos(): Repo[] {

@@ -5,9 +5,11 @@ description: Semantic code search across one or many local repositories. Use whe
 
 # codeseekr — semantic code search for agents
 
-AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `search`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
+AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `search`, `outline`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
 
 **Requires:** Apple Silicon + Node ≥ 24. If `codeseekr doctor` exits `10`, fall back to grep.
+
+**Permissions:** add `Bash(codeseekr:*)` to your allowlist so every call is pre-approved.
 
 ## Pick the right tool
 
@@ -20,56 +22,20 @@ AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval — entirely on-device.
 
 Don't default to grep for every lookup — for anything conceptual or spanning files, codeseekr returns better signal with less effort.
 
-## Resolve `$CS`
-
-```bash
-if command -v codeseekr >/dev/null 2>&1; then
-  CS=codeseekr                              # normal case — matches Bash(codeseekr:*) allowlist
-elif [ -x "$HOME/.codeseekr/bin/codeseekr" ]; then
-  for d in "$HOME/.local/bin" "$HOME/bin" /opt/homebrew/bin /usr/local/bin; do
-    case ":$PATH:" in *":$d:"*) ;; *) continue ;; esac
-    [ -d "$d" ] && [ -w "$d" ] && ln -sf "$HOME/.codeseekr/bin/codeseekr" "$d/codeseekr" && break
-  done
-  CS=codeseekr
-else
-  CS_JS=""
-  [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js" ] \
-    && CS_JS="${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js"
-  if [ -z "$CS_JS" ]; then
-    for root in "$HOME/.claude/plugins" "$HOME/.config/claude/plugins" "$HOME/.claude"; do
-      [ -d "$root" ] || continue
-      CS_JS="$(find -L "$root" -type f -path '*/codeseekr/bin/codeseekr.js' 2>/dev/null | head -n1)"
-      [ -n "$CS_JS" ] && break
-    done
-  fi
-  [ -z "$CS_JS" ] && { echo "codeseekr not installed — reinstall the plugin"; exit 1; }
-  mkdir -p "$HOME/.codeseekr/bin" \
-    && printf '#!/bin/sh\nexec node "%s" "$@"\n' "$CS_JS" > "$HOME/.codeseekr/bin/codeseekr" \
-    && chmod +x "$HOME/.codeseekr/bin/codeseekr"
-  for d in "$HOME/.local/bin" "$HOME/bin" /opt/homebrew/bin /usr/local/bin; do
-    case ":$PATH:" in *":$d:"*) ;; *) continue ;; esac
-    [ -d "$d" ] && [ -w "$d" ] && ln -sf "$HOME/.codeseekr/bin/codeseekr" "$d/codeseekr" && break
-  done
-  CS=codeseekr
-fi
-```
-
-Prefer the bare `codeseekr` — it matches the `Bash(codeseekr:*)` allowlist so calls aren't re-approved.
-
 ## Runbook
 
 **Search first.** Exit codes tell you what's needed — no need for a `doctor` preflight:
 
 ```bash
-$CS search "your query" --repo "$REPO" --json    # $REPO = project folder basename
+codeseekr search "your query" --repo "$REPO" --json    # $REPO = project folder basename
 ```
 
 | Exit | Meaning | Action |
 |---|---|---|
 | `0` | hits returned | parse JSON — done |
 | `10` | not Apple Silicon / Node < 24 | fall back to grep |
-| `20` | runtime not provisioned | `$CS setup`, then re-run search |
-| `30` | repo not indexed | `$CS index .`, then re-run search |
+| `20` | runtime not provisioned | `codeseekr setup`, then re-run search |
+| `30` | repo not indexed | `codeseekr index .`, then re-run search |
 
 - **`20` → setup:** Downloads the MLX model (~several minutes, first time only). Run with 3-min timeout; background it if exceeded. Then re-search.
 - **`30` → index:** Embeds the repo (incremental; only changed files re-embed). For large repos with unwanted types, use `--skip-ext .swift .m .h`. Then re-search.
@@ -79,29 +45,62 @@ First-ever run: **search → 20 → setup → search → 30 → index → search
 ## Search
 
 ```bash
-# Current repo
-$CS search "JWT validation" --repo "$REPO" --json
+# Current repo — snippet per hit by default
+codeseekr search "JWT validation" --repo "$REPO" --json
+
+# Full chunk bodies when the snippet isn't enough
+codeseekr search "JWT validation" --repo "$REPO" --full --json
 
 # Multiple repos — one call, not a loop
-$CS search "retry logic" --repo api web mobile --json
+codeseekr search "retry logic" --repo api web mobile --json
+
+# Fuse two related phrasings into one deduped result set
+codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO" --json
 
 # Everything in the index (omit --repo)
-$CS search "rate limiting" --json
-
-# Full chunk bodies when snippets aren't enough
-$CS search "Store.denseSearch" --repo "$REPO" --full --json
+codeseekr search "rate limiting" --json
 ```
 
-**`-k` (result count):** Default of 5 is sufficient for most queries — don't increase it by default. Raise it only when:
+**`-k` (result count):** Default of 5 is sufficient for most queries. With snippet output the cost of over-fetching is low, but more results rarely improve precision — raise `-k` only when:
 - Searching 3+ repos and the query is intentionally broad
-- Top results clearly miss the concept and you need wider coverage
+- Top results clearly miss the concept
 
 ```bash
-$CS search "all places we log errors" --repo api web mobile -k 12 --json
+codeseekr search "all places we log errors" --repo api web mobile -k 12 --json
 ```
 
-**JSON shape:** single `--repo` → flat array; two or more `--repo` → `[{repo:{name,path}, results:[...]}, ...]`.
-Each hit: `repoName`, `relPath`, `startLine`/`endLine`, `symbol`, `score`, `content`.
+**JSON shape (default — snippets):**
+```jsonc
+// Single --repo: flat array
+[
+  { "relPath": "src/auth.ts", "absPath": "/abs/path/src/auth.ts",
+    "startLine": 10, "endLine": 30, "symbol": "verifyJwt",
+    "kind": "function_declaration", "language": "typescript",
+    "content": "function verifyJwt(token) {\n  ...\n… +8 more lines (use --full to expand)" }
+]
+
+// Two or more --repo: grouped
+[{ "repo": { "name": "api", "path": "/abs/api" }, "results": [...] }]
+```
+
+Each chunk's `content` is the **full enclosing AST node** (function, class, method) captured at index time — the snippet is just the first 4 lines of it. Pass `--full` to get the whole body, or trust the content when the function is short. Use `Read` with `offset`/`limit` only for neighboring context.
+
+`absPath` is the real absolute path — pass it directly to `Read`.
+
+Add `--debug` to get raw result objects with internal ranking metadata — useful for evaluating retrieval quality.
+
+## Multi-query search
+
+When a concept spans multiple phrasings, fuse them in one call instead of running separate searches — dedup is inherent and latency is the same as a single search:
+
+```bash
+# RIGHT — one fused, deduped result set
+codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO" --json
+
+# WRONG — duplicate results, double latency, no cross-query ranking
+codeseekr search "PIN lockout" --repo "$REPO" --json
+codeseekr search "maximum attempts logout" --repo "$REPO" --json
+```
 
 ## Multi-repo searches
 
@@ -109,20 +108,31 @@ When the user mentions several projects or asks about "all repos", batch into on
 
 ```bash
 # RIGHT
-$CS search "feature flags" --repo service-a service-b dashboard --json
+codeseekr search "feature flags" --repo service-a service-b dashboard --json
 
 # WRONG — loses cross-repo ranking, triples latency
-$CS search "feature flags" --repo service-a --json
-$CS search "feature flags" --repo service-b --json
+codeseekr search "feature flags" --repo service-a --json
+codeseekr search "feature flags" --repo service-b --json
 ```
+
+## Outline
+
+When a search hit points at the right file but you need to find a neighboring function or understand the full structure, use `outline` instead of reading the whole file:
+
+```bash
+codeseekr outline "src/auth.ts" --repo "$REPO" --json
+# → [{ "startLine": 10, "endLine": 30, "kind": "function_declaration", "symbol": "verifyJwt", "language": "typescript" }, ...]
+```
+
+Then issue a targeted `Read` with `offset`/`limit` rather than fetching the whole file.
 
 ## Maintenance
 
 ```bash
-$CS reindex --repo "$REPO"                     # re-embed changed files
-$CS reindex --dry-run --repo "$REPO" --json    # check staleness (no embedding)
-$CS doctor --repo "$REPO" --json               # full health check
-$CS status --json                              # inventory of all indexed repos
+codeseekr reindex --repo "$REPO"                     # re-embed changed files
+codeseekr reindex --dry-run --repo "$REPO" --json    # check staleness (no embedding)
+codeseekr doctor --repo "$REPO" --json               # full health check
+codeseekr status --json                              # inventory of all indexed repos
 ```
 
-If `doctor` reports `daemon.ok: false`, run `$CS setup` — it evicts stale daemon sockets.
+If `doctor` reports `daemon.ok: false`, run `codeseekr setup` — it evicts stale daemon sockets.
