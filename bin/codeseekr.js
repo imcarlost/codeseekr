@@ -3604,12 +3604,13 @@ var MlxEmbedder = class {
    * process from stalling an entire index run indefinitely.
    */
   async embedBatch(batch) {
-    const timeout = new Promise(
-      (_, reject) => setTimeout(
+    const timeout = new Promise((_, reject) => {
+      const t = setTimeout(
         () => reject(new Error(`MLX embed timed out after ${EMBED_BATCH_TIMEOUT_MS}ms`)),
         EMBED_BATCH_TIMEOUT_MS
-      )
-    );
+      );
+      t.unref();
+    });
     const req = this.request(batch);
     req.catch(() => {
     });
@@ -3793,12 +3794,13 @@ var WarmEmbedder = class {
       const req = this.request(batch);
       req.catch(() => {
       });
-      const timeout = new Promise(
-        (_, reject) => setTimeout(
+      const timeout = new Promise((_, reject) => {
+        const t = setTimeout(
           () => reject(new Error(`warm embed timed out after ${WARM_BATCH_TIMEOUT_MS}ms`)),
           WARM_BATCH_TIMEOUT_MS
-        )
-      );
+        );
+        t.unref();
+      });
       return await Promise.race([req, timeout]);
     } catch (err) {
       if (attempt >= 2) throw err;

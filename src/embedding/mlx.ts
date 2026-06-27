@@ -75,12 +75,15 @@ export class MlxEmbedder implements EmbeddingProvider {
    * process from stalling an entire index run indefinitely.
    */
   private async embedBatch(batch: string[]): Promise<number[][]> {
-    const timeout = new Promise<never>((_, reject) =>
-      setTimeout(
+    const timeout = new Promise<never>((_, reject) => {
+      // unref() so this timer doesn't keep the process alive after a normal
+      // (non-hung) search or index run completes.
+      const t = setTimeout(
         () => reject(new Error(`MLX embed timed out after ${EMBED_BATCH_TIMEOUT_MS}ms`)),
         EMBED_BATCH_TIMEOUT_MS,
-      ),
-    );
+      );
+      t.unref();
+    });
     // Attach a no-op catch so that if the timeout wins and the request later
     // rejects (e.g. from failAll during restart), it doesn't surface as an
     // unhandled rejection.

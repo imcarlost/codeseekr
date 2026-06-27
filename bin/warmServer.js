@@ -149,12 +149,13 @@ var MlxEmbedder = class {
    * process from stalling an entire index run indefinitely.
    */
   async embedBatch(batch) {
-    const timeout = new Promise(
-      (_, reject) => setTimeout(
+    const timeout = new Promise((_, reject) => {
+      const t = setTimeout(
         () => reject(new Error(`MLX embed timed out after ${EMBED_BATCH_TIMEOUT_MS}ms`)),
         EMBED_BATCH_TIMEOUT_MS
-      )
-    );
+      );
+      t.unref();
+    });
     const req = this.request(batch);
     req.catch(() => {
     });

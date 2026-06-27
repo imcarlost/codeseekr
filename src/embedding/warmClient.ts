@@ -83,12 +83,15 @@ export class WarmEmbedder implements EmbeddingProvider {
       // Prevent the original request promise from surfacing as an unhandled
       // rejection if the timeout wins and we teardown the connection below.
       req.catch(() => {});
-      const timeout = new Promise<never>((_, reject) =>
-        setTimeout(
+      const timeout = new Promise<never>((_, reject) => {
+        // unref() so this timer doesn't keep the process alive after a normal
+        // (non-hung) search or index run completes.
+        const t = setTimeout(
           () => reject(new Error(`warm embed timed out after ${WARM_BATCH_TIMEOUT_MS}ms`)),
           WARM_BATCH_TIMEOUT_MS,
-        ),
-      );
+        );
+        t.unref();
+      });
       return await Promise.race([req, timeout]);
     } catch (err) {
       if (attempt >= 2) throw err;
