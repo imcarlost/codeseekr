@@ -57,6 +57,8 @@ export interface WalkedFile {
 export interface WalkOptions {
   /** When true, skip loading any .gitignore files. Default: false (gitignore rules are applied). */
   ignoreGitignore?: boolean;
+  /** Extensions to exclude, each with a leading dot and lowercased (e.g. ".swift", ".m"). */
+  skipExts?: Set<string>;
 }
 
 /**
@@ -90,7 +92,9 @@ export function walkRepo(root: string, opts: WalkOptions = {}): WalkedFile[] {
         recurse(abs);
       } else if (entry.isFile()) {
         if (SKIP_FILES.has(entry.name)) continue;
-        if (!isIndexableExt(path.extname(entry.name))) continue;
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!isIndexableExt(ext)) continue;
+        if (opts.skipExts?.has(ext)) continue;
         if (ig.ignores(rel)) continue;
         let st: fs.Stats;
         try {

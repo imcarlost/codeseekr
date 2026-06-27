@@ -77,19 +77,23 @@ export class Codeseekr {
   /** Index or re-index a single repository path. */
   indexRepo(
     repoPath: string,
-    opts: { name?: string; force?: boolean; ignoreGitignore?: boolean; onProgress?: ProgressFn } = {},
+    opts: { name?: string; force?: boolean; ignoreGitignore?: boolean; skipExts?: Set<string>; onProgress?: ProgressFn } = {},
   ): Promise<IndexResult> {
     return this.indexer.indexRepo(repoPath, opts.name, opts.onProgress, {
       force: opts.force,
       ignoreGitignore: opts.ignoreGitignore,
+      skipExts: opts.skipExts,
     });
   }
 
   /** Re-index registered repos (incremental unless force); scope with `repos`. */
-  async reindexAll(opts: { force?: boolean; repos?: string[]; onProgress?: ProgressFn } = {}): Promise<IndexResult[]> {
+  async reindexAll(opts: { force?: boolean; repos?: string[]; skipExts?: Set<string>; onProgress?: ProgressFn } = {}): Promise<IndexResult[]> {
     const results: IndexResult[] = [];
     for (const repo of this.resolveRepos(opts.repos)) {
-      results.push(await this.indexer.indexRepo(repo.path, repo.name, opts.onProgress, { force: opts.force }));
+      results.push(await this.indexer.indexRepo(repo.path, repo.name, opts.onProgress, {
+        force: opts.force,
+        skipExts: opts.skipExts,
+      }));
     }
     return results;
   }

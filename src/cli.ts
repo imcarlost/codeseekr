@@ -97,7 +97,8 @@ program
   .option("-n, --name <name>", "name for the repo (single path only)")
   .option("-f, --force", "re-embed every file, ignoring the incremental cache")
   .option("--ignore-gitignore", "index all files without applying .gitignore rules")
-  .action(async (paths: string[], opts: { name?: string; force?: boolean; ignoreGitignore?: boolean }) => {
+  .option("--skip-ext <exts...>", "file extensions to exclude, e.g. --skip-ext .swift .m")
+  .action(async (paths: string[], opts: { name?: string; force?: boolean; ignoreGitignore?: boolean; skipExt?: string[] }) => {
     const seekr = makeCodeseekr();
     // Fail fast (same exit-code contract as search/doctor) instead of silently
     // provisioning the runtime mid-index — that download can take several
@@ -127,6 +128,7 @@ program
           name: opts.name,
           force: opts.force,
           ignoreGitignore: opts.ignoreGitignore,
+          skipExts: normalizeExts(opts.skipExt),
           onProgress: dash.update,
         });
         dash.log(summaryLine(r));
@@ -194,7 +196,8 @@ program
   .option("-r, --repo <names...>", "restrict to these repo names")
   .option("--dry-run", "report how many files changed without re-embedding")
   .option("--json", "output JSON (with --dry-run)")
-  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean }) => {
+  .option("--skip-ext <exts...>", "file extensions to exclude and prune from the index, e.g. --skip-ext .swift .m")
+  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[] }) => {
     const seekr = makeCodeseekr();
     const dash = makeDashboard(seekr);
     try {
@@ -226,7 +229,7 @@ program
         return;
       }
       dash.start();
-      const results = await seekr.reindexAll({ force: opts.force, repos: opts.repo, onProgress: dash.update });
+      const results = await seekr.reindexAll({ force: opts.force, repos: opts.repo, skipExts: normalizeExts(opts.skipExt), onProgress: dash.update });
       for (const r of results) dash.log(summaryLine(r));
     } catch (err) {
       dash.stop();
@@ -387,4 +390,10 @@ function summaryLine(r: IndexResult): string {
 function fail(message: string): never {
   console.error(`Error: ${message}`);
   process.exit(1);
+}
+
+/** Normalize raw ext strings to a Set of lowercased dot-prefixed extensions. */
+function normalizeExts(raw: string[] | undefined): Set<string> | undefined {
+  if (!raw || raw.length === 0) return undefined;
+  return new Set(raw.map((e) => (e.startsWith(".") ? e.toLowerCase() : `.${e.toLowerCase()}`)));
 }

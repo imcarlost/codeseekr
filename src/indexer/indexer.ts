@@ -56,7 +56,7 @@ export class Indexer {
     repoPath: string,
     name?: string,
     onProgress?: ProgressFn,
-    opts: { force?: boolean; ignoreGitignore?: boolean } = {},
+    opts: { force?: boolean; ignoreGitignore?: boolean; skipExts?: Set<string> } = {},
   ): Promise<IndexResult> {
     const root = path.resolve(repoPath);
     if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
@@ -73,7 +73,7 @@ export class Indexer {
     // the style once for this model so every chunk is embedded consistently.
     const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
 
-    const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore });
+    const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore, skipExts: opts.skipExts });
     const known = this.store.getFileHashes(repo.id);
     const seen = new Set<string>();
 

@@ -4421,7 +4421,9 @@ function walkRepo(root, opts = {}) {
         recurse(abs);
       } else if (entry.isFile()) {
         if (SKIP_FILES.has(entry.name)) continue;
-        if (!isIndexableExt(path6.extname(entry.name))) continue;
+        const ext = path6.extname(entry.name).toLowerCase();
+        if (!isIndexableExt(ext)) continue;
+        if (opts.skipExts?.has(ext)) continue;
         if (ig.ignores(rel)) continue;
         let st;
         try {
@@ -4517,7 +4519,7 @@ var Indexer = class {
     const dims = await this.embedder.dimensions();
     this.store.ensureVectorTable(dims, this.embedder.model);
     const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
-    const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore });
+    const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore, skipExts: opts.skipExts });
     const known = this.store.getFileHashes(repo.id);
     const seen = /* @__PURE__ */ new Set();
     const changed = [];
@@ -4763,14 +4765,18 @@ var Codeseekr = class {
   indexRepo(repoPath, opts = {}) {
     return this.indexer.indexRepo(repoPath, opts.name, opts.onProgress, {
       force: opts.force,
-      ignoreGitignore: opts.ignoreGitignore
+      ignoreGitignore: opts.ignoreGitignore,
+      skipExts: opts.skipExts
     });
   }
   /** Re-index registered repos (incremental unless force); scope with `repos`. */
   async reindexAll(opts = {}) {
     const results = [];
     for (const repo of this.resolveRepos(opts.repos)) {
-      results.push(await this.indexer.indexRepo(repo.path, repo.name, opts.onProgress, { force: opts.force }));
+      results.push(await this.indexer.indexRepo(repo.path, repo.name, opts.onProgress, {
+        force: opts.force,
+        skipExts: opts.skipExts
+      }));
     }
     return results;
   }
@@ -5278,7 +5284,7 @@ program2.command("setup").description("Provision the Python embedding runtime an
     seekr.close();
   }
 });
-program2.command("index").description("Index one or more repositories (incremental by default).").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "name for the repo (single path only)").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("--ignore-gitignore", "index all files without applying .gitignore rules").action(async (paths, opts) => {
+program2.command("index").description("Index one or more repositories (incremental by default).").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "name for the repo (single path only)").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("--ignore-gitignore", "index all files without applying .gitignore rules").option("--skip-ext <exts...>", "file extensions to exclude, e.g. --skip-ext .swift .m").action(async (paths, opts) => {
   const seekr = makeCodeseekr();
   const r = seekr.searchReadiness();
   if (r.code === 10 || r.code === 20) {
@@ -5302,6 +5308,7 @@ program2.command("index").description("Index one or more repositories (increment
         name: opts.name,
         force: opts.force,
         ignoreGitignore: opts.ignoreGitignore,
+        skipExts: normalizeExts(opts.skipExt),
         onProgress: dash.update
       });
       dash.log(summaryLine(r2));
@@ -5349,7 +5356,7 @@ program2.command("search").description("Hybrid semantic search across the index.
     seekr.close();
   }
 });
-program2.command("reindex").description("Re-index all registered repositories.").option("-f, --force", "re-embed everything").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report how many files changed without re-embedding").option("--json", "output JSON (with --dry-run)").action(async (opts) => {
+program2.command("reindex").description("Re-index all registered repositories.").option("-f, --force", "re-embed everything").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report how many files changed without re-embedding").option("--json", "output JSON (with --dry-run)").option("--skip-ext <exts...>", "file extensions to exclude and prune from the index, e.g. --skip-ext .swift .m").action(async (opts) => {
   const seekr = makeCodeseekr();
   const dash = makeDashboard(seekr);
   try {
@@ -5379,7 +5386,7 @@ program2.command("reindex").description("Re-index all registered repositories.")
       return;
     }
     dash.start();
-    const results = await seekr.reindexAll({ force: opts.force, repos: opts.repo, onProgress: dash.update });
+    const results = await seekr.reindexAll({ force: opts.force, repos: opts.repo, skipExts: normalizeExts(opts.skipExt), onProgress: dash.update });
     for (const r of results) dash.log(summaryLine(r));
   } catch (err) {
     dash.stop();
@@ -5511,4 +5518,8 @@ function summaryLine(r) {
 function fail(message) {
   console.error(`Error: ${message}`);
   process.exit(1);
+}
+function normalizeExts(raw) {
+  if (!raw || raw.length === 0) return void 0;
+  return new Set(raw.map((e) => e.startsWith(".") ? e.toLowerCase() : `.${e.toLowerCase()}`));
 }
