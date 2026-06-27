@@ -19,6 +19,10 @@ export interface MlxEmbedderOptions {
 /** Path to the persistent Python worker that drives the MLX runtime. */
 const WORKER = fileURLToPath(new URL("./mlx_embed.py", import.meta.url));
 
+// If the Python worker does not respond within this window the batch is
+// considered hung. The worker is killed, restarted, and the batch retried once.
+const EMBED_BATCH_TIMEOUT_MS = 30_000;
+
 interface Pending {
   resolve: (v: number[][]) => void;
   reject: (e: Error) => void;
@@ -60,9 +64,35 @@ export class MlxEmbedder implements EmbeddingProvider {
     const out: number[][] = [];
     const { batchSize } = this.opts;
     for (let i = 0; i < texts.length; i += batchSize) {
-      out.push(...(await this.request(texts.slice(i, i + batchSize))));
+      out.push(...(await this.embedBatch(texts.slice(i, i + batchSize))));
     }
     return out;
+  }
+
+  /**
+   * Embed one batch with a hard timeout. On timeout the worker is killed and
+   * restarted, then the batch is retried once. This prevents a hung Python
+   * process from stalling an entire index run indefinitely.
+   */
+  private async embedBatch(batch: string[]): Promise<number[][]> {
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(
+        () => reject(new Error(`MLX embed timed out after ${EMBED_BATCH_TIMEOUT_MS}ms`)),
+        EMBED_BATCH_TIMEOUT_MS,
+      ),
+    );
+    // Attach a no-op catch so that if the timeout wins and the request later
+    // rejects (e.g. from failAll during restart), it doesn't surface as an
+    // unhandled rejection.
+    const req = this.request(batch);
+    req.catch(() => {});
+    try {
+      return await Promise.race([req, timeout]);
+    } catch (err) {
+      if (!(err as Error).message.includes("timed out")) throw err;
+      await this.restartWorker();
+      return this.request(batch);
+    }
   }
 
   /** Resolve a Python runtime, spawn the worker (once), and report its dim. */
@@ -154,6 +184,18 @@ export class MlxEmbedder implements EmbeddingProvider {
         }
       });
     });
+  }
+
+  /** Kill the hung worker and spawn a fresh one, ready to accept requests. */
+  private async restartWorker(): Promise<void> {
+    this.rl?.close();
+    this.proc?.kill();
+    this.failAll(new Error("MLX worker restarting after timeout"));
+    this.proc = undefined;
+    this.rl = undefined;
+    this.ready = undefined;
+    this.stderr = "";
+    await this.start();
   }
 
   private failAll(err: Error): void {

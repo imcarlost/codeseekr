@@ -3569,6 +3569,7 @@ function run(cmd, args, timeoutMs) {
 
 // src/embedding/mlx.ts
 var WORKER = fileURLToPath2(new URL("./mlx_embed.py", import.meta.url));
+var EMBED_BATCH_TIMEOUT_MS = 3e4;
 var MlxEmbedder = class {
   name = "mlx";
   model;
@@ -3593,9 +3594,32 @@ var MlxEmbedder = class {
     const out = [];
     const { batchSize } = this.opts;
     for (let i = 0; i < texts.length; i += batchSize) {
-      out.push(...await this.request(texts.slice(i, i + batchSize)));
+      out.push(...await this.embedBatch(texts.slice(i, i + batchSize)));
     }
     return out;
+  }
+  /**
+   * Embed one batch with a hard timeout. On timeout the worker is killed and
+   * restarted, then the batch is retried once. This prevents a hung Python
+   * process from stalling an entire index run indefinitely.
+   */
+  async embedBatch(batch) {
+    const timeout = new Promise(
+      (_, reject) => setTimeout(
+        () => reject(new Error(`MLX embed timed out after ${EMBED_BATCH_TIMEOUT_MS}ms`)),
+        EMBED_BATCH_TIMEOUT_MS
+      )
+    );
+    const req = this.request(batch);
+    req.catch(() => {
+    });
+    try {
+      return await Promise.race([req, timeout]);
+    } catch (err) {
+      if (!err.message.includes("timed out")) throw err;
+      await this.restartWorker();
+      return this.request(batch);
+    }
   }
   /** Resolve a Python runtime, spawn the worker (once), and report its dim. */
   start() {
@@ -3683,6 +3707,17 @@ ${this.stderr.trim()}` : ""}`
         }
       });
     });
+  }
+  /** Kill the hung worker and spawn a fresh one, ready to accept requests. */
+  async restartWorker() {
+    this.rl?.close();
+    this.proc?.kill();
+    this.failAll(new Error("MLX worker restarting after timeout"));
+    this.proc = void 0;
+    this.rl = void 0;
+    this.ready = void 0;
+    this.stderr = "";
+    await this.start();
   }
   failAll(err) {
     for (const p of this.pending.values()) p.reject(err);
@@ -4148,6 +4183,7 @@ var ParserPool = class {
   }
 };
 var pool = new ParserPool();
+var PARSE_TIMEOUT_MICROS = 5e6;
 async function chunkFile(absPath, relPath, source, opts) {
   const ext = path5.extname(absPath);
   const spec = specForExt(ext);
@@ -4166,7 +4202,12 @@ async function chunkFile(absPath, relPath, source, opts) {
 function astChunks(source, relPath, absPath, spec, lang, opts) {
   const parser = new Parser();
   parser.setLanguage(lang);
+  parser.setTimeoutMicros(PARSE_TIMEOUT_MICROS);
   const tree = parser.parse(source);
+  if (!tree) {
+    parser.delete();
+    throw new Error(`tree-sitter parse timed out on ${relPath}`);
+  }
   const chunks = [];
   const covered = [];
   const visit = (node, namePath) => {
@@ -4471,18 +4512,22 @@ var Indexer = class {
     let skipped = 0;
     for (let i = 0; i < changed.length; i++) {
       const file = changed[i];
-      const source = readText(file.absPath);
-      if (source === null) {
+      try {
+        const source = readText(file.absPath);
+        if (source === null) {
+          skipped++;
+          continue;
+        }
+        const chunks = await chunkFile(file.absPath, file.relPath, source, this.cfg.chunking);
+        if (chunks.length === 0) {
+          this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, [], []);
+        } else {
+          const embeddings = await this.embedder.embed(chunks.map((c2) => embedText(c2, style)));
+          this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, embeddings);
+          totalChunks += chunks.length;
+        }
+      } catch {
         skipped++;
-        continue;
-      }
-      const chunks = await chunkFile(file.absPath, file.relPath, source, this.cfg.chunking);
-      if (chunks.length === 0) {
-        this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, [], []);
-      } else {
-        const embeddings = await this.embedder.embed(chunks.map((c2) => embedText(c2, style)));
-        this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, embeddings);
-        totalChunks += chunks.length;
       }
       onProgress?.({
         phase: "embed",

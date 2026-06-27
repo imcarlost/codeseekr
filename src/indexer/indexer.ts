@@ -108,19 +108,26 @@ export class Indexer {
     let skipped = 0;
     for (let i = 0; i < changed.length; i++) {
       const file = changed[i];
-      const source = readText(file.absPath);
-      if (source === null) {
+      try {
+        const source = readText(file.absPath);
+        if (source === null) {
+          skipped++;
+          continue;
+        }
+        const chunks = await chunkFile(file.absPath, file.relPath, source, this.cfg.chunking);
+        if (chunks.length === 0) {
+          // Nothing chunkable: record the hash so we don't re-process every run.
+          this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, [], []);
+        } else {
+          const embeddings = await this.embedder.embed(chunks.map((c) => embedText(c, style)));
+          this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, embeddings);
+          totalChunks += chunks.length;
+        }
+      } catch {
+        // A parse timeout or embed failure on one file must not abort the whole
+        // run. Count it as skipped and move on; the hash is not recorded so the
+        // file will be retried on the next index pass.
         skipped++;
-        continue;
-      }
-      const chunks = await chunkFile(file.absPath, file.relPath, source, this.cfg.chunking);
-      if (chunks.length === 0) {
-        // Nothing chunkable: record the hash so we don't re-process every run.
-        this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, [], []);
-      } else {
-        const embeddings = await this.embedder.embed(chunks.map((c) => embedText(c, style)));
-        this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, embeddings);
-        totalChunks += chunks.length;
       }
       onProgress?.({
         phase: "embed",

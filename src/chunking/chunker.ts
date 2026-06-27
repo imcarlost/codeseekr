@@ -50,6 +50,12 @@ export interface ChunkOptions {
   minChars: number;
 }
 
+// Abort a tree-sitter parse that exceeds this budget. Complex grammars (e.g.
+// Swift on SwiftUI ViewBuilder bodies) can enter exponential backtracking on
+// certain syntax patterns; the timeout causes parse() to return null and we
+// fall through to line-window chunking instead.
+const PARSE_TIMEOUT_MICROS = 5_000_000; // 5 s
+
 /**
  * Split a source file into semantic chunks. Uses tree-sitter to chunk along
  * definition boundaries (functions/classes/...); falls back to line windows
@@ -70,7 +76,7 @@ export async function chunkFile(
       try {
         return astChunks(source, relPath, absPath, spec, lang, opts);
       } catch {
-        // Fall through to line chunking on any parser error.
+        // Fall through to line chunking on any parser error or timeout.
       }
     }
   }
@@ -89,7 +95,14 @@ function astChunks(
 ): Chunk[] {
   const parser = new Parser();
   parser.setLanguage(lang);
-  const tree = parser.parse(source);
+  parser.setTimeoutMicros(PARSE_TIMEOUT_MICROS);
+  // parse() returns null when the timeout is exceeded (tree-sitter C API
+  // behaviour, not reflected in the TypeScript declaration).
+  const tree = parser.parse(source) as unknown as Parser.Tree | null;
+  if (!tree) {
+    parser.delete();
+    throw new Error(`tree-sitter parse timed out on ${relPath}`);
+  }
   const chunks: Chunk[] = [];
   const covered: Array<[number, number]> = []; // 0-based [startRow, endRow] inclusive
 
