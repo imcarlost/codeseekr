@@ -8,6 +8,14 @@ import { socketPathFor } from "./warmSocket.js";
 
 const SERVER = fileURLToPath(new URL("./warmServer.js", import.meta.url));
 
+// Maximum time to wait for the daemon to complete the ready handshake on each
+// connect attempt. Keeps a hung/stale daemon from blocking the 45s spawn loop.
+const HANDSHAKE_TIMEOUT_MS = 5_000;
+// Maximum time to wait for one embed batch response from the daemon. If the
+// daemon's Python worker is hung (e.g. from a previous interrupted run), this
+// fires, the connection is torn down, and the batch is retried with a fresh one.
+const WARM_BATCH_TIMEOUT_MS = 30_000;
+
 export interface WarmEmbedderOptions extends MlxEmbedderOptions {
   /** Idle TTL handed to the daemon: unload the model this long after the last call. */
   idleTimeoutMs: number;
@@ -63,18 +71,30 @@ export class WarmEmbedder implements EmbeddingProvider {
 
   /**
    * Send one batch, transparently reconnecting if the daemon dropped the socket
-   * mid-index (e.g. it idle-timed-out or crashed between batches). `onClose`
-   * clears `this.ready`, so `start()` re-spawns/reconnects the daemon and the
-   * batch is retried instead of aborting the whole run.
+   * mid-index (e.g. it idle-timed-out or crashed between batches). A hard
+   * per-batch timeout ensures a hung daemon (Python worker stuck from a previous
+   * interrupted run) can't stall the whole index indefinitely.
    */
   private async requestWithRetry(batch: string[], attempt = 0): Promise<number[][]> {
     try {
       if (!this.conn && !this.fallback) await this.start();
       if (this.fallback) return await this.fallback.embed(batch);
-      return await this.request(batch);
+      const req = this.request(batch);
+      // Prevent the original request promise from surfacing as an unhandled
+      // rejection if the timeout wins and we teardown the connection below.
+      req.catch(() => {});
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error(`warm embed timed out after ${WARM_BATCH_TIMEOUT_MS}ms`)),
+          WARM_BATCH_TIMEOUT_MS,
+        ),
+      );
+      return await Promise.race([req, timeout]);
     } catch (err) {
       if (attempt >= 2) throw err;
-      this.ready = undefined; // force a fresh connect/spawn on the next start()
+      // Tear down the connection so the next attempt reconnects to a fresh daemon.
+      this.conn?.destroy();
+      this.ready = undefined;
       await delay(250 * (attempt + 1));
       return this.requestWithRetry(batch, attempt + 1);
     }
@@ -114,17 +134,37 @@ export class WarmEmbedder implements EmbeddingProvider {
   /** Open the socket and complete the ready/fatal handshake. */
   private connect(): Promise<number> {
     return new Promise<number>((resolve, reject) => {
+      let handshook = false;
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn();
+      };
+
+      // If the daemon is alive but its Python worker is hung, it will accept the
+      // connection but never send 'ready'. Bound the wait so connectOrSpawn()'s
+      // 45s deadline actually fires instead of stalling here indefinitely.
+      const timer = setTimeout(
+        () => finish(() => { c.destroy(); reject(new Error("handshake timeout")); }),
+        HANDSHAKE_TIMEOUT_MS,
+      );
+
       const c = net.connect(this.socket);
       c.setEncoding("utf8");
-      let handshook = false;
       // Connect failures (ENOENT when no daemon yet) land here before any
       // readline exists, so nothing re-emits an unhandled error.
       const onConnectError = (e: Error) => {
         if (handshook) return;
-        c.destroy();
-        reject(e);
+        finish(() => { c.destroy(); reject(e); });
       };
       c.once("error", onConnectError);
+      // If the daemon crashes after accept but before sending 'ready', the socket
+      // closes without any message — reject instead of leaking the promise.
+      c.once("close", () => {
+        if (!handshook) finish(() => reject(new Error("connection closed before handshake")));
+      });
       c.once("connect", () => {
         const rl = createInterface({ input: c });
         rl.on("error", () => {
@@ -141,14 +181,12 @@ export class WarmEmbedder implements EmbeddingProvider {
           }
           if (!handshook) {
             if (msg.type === "fatal") {
-              c.destroy();
-              reject(new Error(msg.error ?? "daemon fatal"));
+              finish(() => { c.destroy(); reject(new Error(msg.error ?? "daemon fatal")); });
               return;
             }
             if (msg.type !== "ready") return;
             if (msg.model && msg.model !== this.model) {
-              c.destroy();
-              reject(new Error(`daemon serves ${msg.model}, wanted ${this.model}`));
+              finish(() => { c.destroy(); reject(new Error(`daemon serves ${msg.model}, wanted ${this.model}`)); });
               return;
             }
             handshook = true;
@@ -158,7 +196,7 @@ export class WarmEmbedder implements EmbeddingProvider {
             c.removeListener("error", onConnectError);
             c.on("error", (e) => this.onClose(e));
             c.on("close", () => this.onClose(new Error("warm embedding connection closed")));
-            resolve(this.dim);
+            finish(() => resolve(this.dim));
             return;
           }
           this.onResponse(msg);

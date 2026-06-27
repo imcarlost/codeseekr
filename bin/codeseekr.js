@@ -3747,6 +3747,8 @@ function socketPathFor(dataDir, model) {
 
 // src/embedding/warmClient.ts
 var SERVER = fileURLToPath3(new URL("./warmServer.js", import.meta.url));
+var HANDSHAKE_TIMEOUT_MS = 5e3;
+var WARM_BATCH_TIMEOUT_MS = 3e4;
 var WarmEmbedder = class {
   name = "mlx-warm";
   model;
@@ -3780,17 +3782,27 @@ var WarmEmbedder = class {
   }
   /**
    * Send one batch, transparently reconnecting if the daemon dropped the socket
-   * mid-index (e.g. it idle-timed-out or crashed between batches). `onClose`
-   * clears `this.ready`, so `start()` re-spawns/reconnects the daemon and the
-   * batch is retried instead of aborting the whole run.
+   * mid-index (e.g. it idle-timed-out or crashed between batches). A hard
+   * per-batch timeout ensures a hung daemon (Python worker stuck from a previous
+   * interrupted run) can't stall the whole index indefinitely.
    */
   async requestWithRetry(batch, attempt = 0) {
     try {
       if (!this.conn && !this.fallback) await this.start();
       if (this.fallback) return await this.fallback.embed(batch);
-      return await this.request(batch);
+      const req = this.request(batch);
+      req.catch(() => {
+      });
+      const timeout = new Promise(
+        (_, reject) => setTimeout(
+          () => reject(new Error(`warm embed timed out after ${WARM_BATCH_TIMEOUT_MS}ms`)),
+          WARM_BATCH_TIMEOUT_MS
+        )
+      );
+      return await Promise.race([req, timeout]);
     } catch (err) {
       if (attempt >= 2) throw err;
+      this.conn?.destroy();
       this.ready = void 0;
       await delay(250 * (attempt + 1));
       return this.requestWithRetry(batch, attempt + 1);
@@ -3825,15 +3837,34 @@ var WarmEmbedder = class {
   /** Open the socket and complete the ready/fatal handshake. */
   connect() {
     return new Promise((resolve, reject) => {
+      let handshook = false;
+      let settled = false;
+      const finish = (fn) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn();
+      };
+      const timer = setTimeout(
+        () => finish(() => {
+          c2.destroy();
+          reject(new Error("handshake timeout"));
+        }),
+        HANDSHAKE_TIMEOUT_MS
+      );
       const c2 = net.connect(this.socket);
       c2.setEncoding("utf8");
-      let handshook = false;
       const onConnectError = (e) => {
         if (handshook) return;
-        c2.destroy();
-        reject(e);
+        finish(() => {
+          c2.destroy();
+          reject(e);
+        });
       };
       c2.once("error", onConnectError);
+      c2.once("close", () => {
+        if (!handshook) finish(() => reject(new Error("connection closed before handshake")));
+      });
       c2.once("connect", () => {
         const rl = createInterface2({ input: c2 });
         rl.on("error", () => {
@@ -3849,14 +3880,18 @@ var WarmEmbedder = class {
           }
           if (!handshook) {
             if (msg.type === "fatal") {
-              c2.destroy();
-              reject(new Error(msg.error ?? "daemon fatal"));
+              finish(() => {
+                c2.destroy();
+                reject(new Error(msg.error ?? "daemon fatal"));
+              });
               return;
             }
             if (msg.type !== "ready") return;
             if (msg.model && msg.model !== this.model) {
-              c2.destroy();
-              reject(new Error(`daemon serves ${msg.model}, wanted ${this.model}`));
+              finish(() => {
+                c2.destroy();
+                reject(new Error(`daemon serves ${msg.model}, wanted ${this.model}`));
+              });
               return;
             }
             handshook = true;
@@ -3866,7 +3901,7 @@ var WarmEmbedder = class {
             c2.removeListener("error", onConnectError);
             c2.on("error", (e) => this.onClose(e));
             c2.on("close", () => this.onClose(new Error("warm embedding connection closed")));
-            resolve(this.dim);
+            finish(() => resolve(this.dim));
             return;
           }
           this.onResponse(msg);
