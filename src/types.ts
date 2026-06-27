@@ -82,7 +82,7 @@ export interface CodeseekrConfig {
   embedding: {
     /**
      * Hugging Face id of an MLX embedding model, run natively on Apple Silicon.
-     * Default: mlx-community/multilingual-e5-base-mlx.
+     * Default: mlx-community/embeddinggemma-300m-6bit.
      */
     model: string;
     /** Python interpreter used to drive the MLX runtime (must have mlx-embeddings). */

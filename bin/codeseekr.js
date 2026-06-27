@@ -3080,7 +3080,7 @@ var DEFAULTS = {
   // ./codeseekr.config.json `dataDir` or the CODESEEKR_DATA_DIR env var.
   dataDir: path.join(os.homedir(), ".codeseekr"),
   embedding: {
-    model: "mlx-community/multilingual-e5-base-mlx",
+    model: "mlx-community/embeddinggemma-300m-6bit",
     python: "python3",
     autoSetup: true,
     batchSize: 16,
