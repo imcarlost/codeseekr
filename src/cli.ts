@@ -92,12 +92,12 @@ program
 
 program
   .command("index")
-  .description("Index one or more repositories (incremental by default).")
+  .description("Index one or more repositories. Incremental: only changed files are re-embedded, deleted files are pruned.")
   .argument("[paths...]", "repo paths to index (default: current directory)")
-  .option("-n, --name <name>", "name for the repo (single path only)")
+  .option("-n, --name <name>", "repo name (single path only; default: directory basename)")
   .option("-f, --force", "re-embed every file, ignoring the incremental cache")
-  .option("--ignore-gitignore", "index all files without applying .gitignore rules")
-  .option("--skip-ext <exts...>", "file extensions to exclude, e.g. --skip-ext .swift .m")
+  .option("--ignore-gitignore", "index files that would normally be excluded by .gitignore")
+  .option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); files of these types are pruned by reindex")
   .action(async (paths: string[], opts: { name?: string; force?: boolean; ignoreGitignore?: boolean; skipExt?: string[] }) => {
     const seekr = makeCodeseekr();
     // Fail fast (same exit-code contract as search/doctor) instead of silently
@@ -191,12 +191,12 @@ program
 
 program
   .command("reindex")
-  .description("Re-index all registered repositories.")
-  .option("-f, --force", "re-embed everything")
+  .description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.")
+  .option("-f, --force", "re-embed every file, ignoring the incremental cache")
   .option("-r, --repo <names...>", "restrict to these repo names")
-  .option("--dry-run", "report how many files changed without re-embedding")
-  .option("--json", "output JSON (with --dry-run)")
-  .option("--skip-ext <exts...>", "file extensions to exclude and prune from the index, e.g. --skip-ext .swift .m")
+  .option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)")
+  .option("--json", "output JSON (for --dry-run)")
+  .option("--skip-ext <exts...>", "exclude these extensions and prune any already-indexed files of those types (dot optional, e.g. .swift m)")
   .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[] }) => {
     const seekr = makeCodeseekr();
     const dash = makeDashboard(seekr);

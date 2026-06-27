@@ -5284,7 +5284,7 @@ program2.command("setup").description("Provision the Python embedding runtime an
     seekr.close();
   }
 });
-program2.command("index").description("Index one or more repositories (incremental by default).").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "name for the repo (single path only)").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("--ignore-gitignore", "index all files without applying .gitignore rules").option("--skip-ext <exts...>", "file extensions to exclude, e.g. --skip-ext .swift .m").action(async (paths, opts) => {
+program2.command("index").description("Index one or more repositories. Incremental: only changed files are re-embedded, deleted files are pruned.").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "repo name (single path only; default: directory basename)").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("--ignore-gitignore", "index files that would normally be excluded by .gitignore").option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); files of these types are pruned by reindex").action(async (paths, opts) => {
   const seekr = makeCodeseekr();
   const r = seekr.searchReadiness();
   if (r.code === 10 || r.code === 20) {
@@ -5356,7 +5356,7 @@ program2.command("search").description("Hybrid semantic search across the index.
     seekr.close();
   }
 });
-program2.command("reindex").description("Re-index all registered repositories.").option("-f, --force", "re-embed everything").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report how many files changed without re-embedding").option("--json", "output JSON (with --dry-run)").option("--skip-ext <exts...>", "file extensions to exclude and prune from the index, e.g. --skip-ext .swift .m").action(async (opts) => {
+program2.command("reindex").description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)").option("--json", "output JSON (for --dry-run)").option("--skip-ext <exts...>", "exclude these extensions and prune any already-indexed files of those types (dot optional, e.g. .swift m)").action(async (opts) => {
   const seekr = makeCodeseekr();
   const dash = makeDashboard(seekr);
   try {
