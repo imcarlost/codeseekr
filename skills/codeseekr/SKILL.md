@@ -160,6 +160,23 @@ On exit `0` stdout is the array of hits. On `10`/`20`/`30` stdout is
   A first index of a large repo can still take a while; apply the same **3
   minute then background** rule as setup. Then re-run the search.
 
+  For **large repos with file types you don't need** (e.g. iOS repos with
+  thousands of Swift/ObjC files, Android repos with large generated sources),
+  pass `--skip-ext` to exclude those extensions and keep the index lean:
+
+  ```bash
+  $CS index . --skip-ext .swift .m .h   # iOS: skip platform source, index tests/config/scripts
+  $CS index . --skip-ext .java .kt      # Android: skip all JVM source
+  ```
+
+  Extensions are accepted with or without the leading dot. `reindex
+  --skip-ext` also **prunes** files of those types that are already in the
+  index, so you can retroactively slim down a previously full index:
+
+  ```bash
+  $CS reindex --repo "$REPO" --skip-ext .swift .m
+  ```
+
 So a first-ever run is just: **search (→ 20) → `setup` → search (→ 30) →
 `index .` → search**. Each step runs once; the slowness is the model download,
 not an error.

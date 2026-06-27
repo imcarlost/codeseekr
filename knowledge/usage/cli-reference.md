@@ -16,9 +16,20 @@ One-time provisioning of the embedding runtime (managed venv + model download) a
 codeseekr index                          # index the current directory (= `index .`)
 codeseekr index ~/work/api               # index one repo
 codeseekr index ~/work/api ~/work/web    # index several at once
+
+# Skip file types you don't need (dot prefix optional, case-insensitive)
+codeseekr index ~/work/ios-app --skip-ext .swift .m .h
+codeseekr index ~/work/ios-app --skip-ext swift m h   # same thing
 ```
 
 Each path is registered as a repo under its directory basename. Indexing is **incremental** (only changed files are re-embedded, deleted files are pruned), so re-running is always safe and cheap. See [Storage & Indexing](../architecture/storage-and-indexing.md).
+
+| Flag | Meaning |
+| ---- | ------- |
+| `-n, --name <name>` | repo name to register under (single path only; default: directory basename) |
+| `-f, --force` | re-embed every file even if it hasn't changed |
+| `--ignore-gitignore` | index files that would normally be excluded by `.gitignore` |
+| `--skip-ext <exts...>` | exclude files with these extensions; already-indexed files of that type are pruned on `reindex` |
 
 ## Searching
 
@@ -52,10 +63,13 @@ codeseekr status --json           # machine-readable snapshot
 codeseekr doctor                  # health check; exit code signals what's wrong
 codeseekr doctor --json           # full diagnostic
 
-codeseekr reindex                 # incremental refresh of all repos
-codeseekr reindex --repo api web  # or just some repos
-codeseekr reindex --dry-run       # report drift without re-embedding
-codeseekr reindex --force         # re-embed everything
+codeseekr reindex                           # incremental refresh of all repos
+codeseekr reindex --repo api web            # or just some repos
+codeseekr reindex --dry-run                 # report drift without re-embedding
+codeseekr reindex --force                   # re-embed everything
+codeseekr reindex --skip-ext .swift .m      # exclude extensions and prune any already indexed
 ```
 
 `status`, `doctor`, and `reindex --dry-run` are the building blocks for automated callers; their JSON contracts and `doctor`'s exit codes are documented in [Scripting & Agents](scripting-and-agents.md). None of those three load the embedding model, so they're fast.
+
+`--skip-ext` on `reindex` does two things at once: it excludes matching files from the walk, and removes any files of that type that are already stored in the index — same mechanism as deleted-file pruning.
