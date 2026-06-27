@@ -37,6 +37,24 @@ can't run here — fall back to grep/glob and tell the user.
   index for all projects, omitting it bleeds results across unrelated repos.
   Only drop `--repo` when you explicitly want to search across all indexed
   projects.
+- **Multi-repo search: one call, not a loop.** `--repo` accepts any number of
+  names. When searching across multiple repos, **always batch them into a single
+  command** — never loop with one call per repo:
+
+  ```bash
+  # RIGHT — one call, results grouped by repo
+  $CS search "retry logic" --repo api web mobile --json
+
+  # WRONG — three separate calls, three round-trips, misses cross-repo ranking
+  $CS search "retry logic" --repo api --json
+  $CS search "retry logic" --repo web --json
+  $CS search "retry logic" --repo mobile --json
+  ```
+
+  The JSON shape differs by count: a **single** `--repo` name returns a flat
+  array of hits; **two or more** names return a per-repo grouped array
+  `[{repo: {name, path}, results: [...]}, ...]`. Parse accordingly.
+
 - **Always pass `--json`** on `status`, `doctor`, `reindex --dry-run`, and
   `search` so output is parseable.
 
@@ -184,14 +202,24 @@ not an error.
 **More search forms:**
 
 ```bash
+# Single repo — returns a flat JSON array of hits
 $CS search "retry/backoff logic" --repo "$REPO" -k 8 --json
-$CS search "Store.denseSearch" --repo "$REPO" --full --json   # full chunk bodies
+
+# Multiple repos — one call, returns [{repo:{name,path}, results:[...]}, ...]
+$CS search "retry/backoff logic" --repo api web mobile -k 8 --json
+
+# Full chunk bodies (useful when snippets aren't enough)
+$CS search "Store.denseSearch" --repo "$REPO" --full --json
 ```
 
-Parse the JSON hits — each has `repoName`, `relPath`, `startLine`/`endLine`,
+Parse the JSON hits — each hit has `repoName`, `relPath`, `startLine`/`endLine`,
 `symbol`, `score`, and `content`. Top hits usually carry the full chunk (often
-the whole answer); use `--full` when you need complete bodies. Only omit
-`--repo` when you intentionally want results from every indexed project.
+the whole answer); use `--full` when you need complete bodies.
+
+**When to use each form:**
+- Searching the current project only → `--repo "$REPO"`
+- Searching a known set of projects → `--repo repo1 repo2 repo3` (one call)
+- Searching everything in the index → omit `--repo` entirely
 
 **Freshness (optional).** `search` deliberately does **not** block on a stale
 index — a few changed files still return useful hits. When you want results to
