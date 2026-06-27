@@ -136,3 +136,15 @@ codeseekr status --json                              # inventory of all indexed 
 ```
 
 If `doctor` reports `daemon.ok: false`, run `codeseekr setup` — it evicts stale daemon sockets.
+
+## Embedding model
+
+The default model is `mlx-community/multilingual-e5-base-mlx`. Override it with the global `--model <id>` flag or the `CODESEEKR_MODEL` env var (any MLX embedding model on Hugging Face). codeseekr matches the model to its prompt convention automatically — **e5**, **qwen** (Qwen3-Embedding), and **gemma** (Google EmbeddingGemma) families are recognized; anything else is embedded plainly.
+
+```bash
+# Provision and index under a non-default model, isolated from the main store
+CODESEEKR_MODEL=mlx-community/embeddinggemma-300m-6bit CODESEEKR_DATA_DIR=~/.codeseekr-gemma codeseekr setup
+CODESEEKR_MODEL=mlx-community/embeddinggemma-300m-6bit CODESEEKR_DATA_DIR=~/.codeseekr-gemma codeseekr index .
+```
+
+The model must match the one the index was built with — searching with a different model (or a different prompt style) than you indexed under requires a full `reindex -f`, since the stored vectors carry the old model's affixes.

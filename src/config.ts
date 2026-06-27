@@ -58,7 +58,7 @@ export function loadConfig(overrides: DeepPartial<CodeseekrConfig> = {}): Codese
   const env = process.env;
   if (env.CODESEEKR_DATA_DIR) cfg.dataDir = env.CODESEEKR_DATA_DIR;
   if (env.CODESEEKR_MODEL) cfg.embedding.model = env.CODESEEKR_MODEL;
-  if (env.CODESEEKR_PROMPT_STYLE && /^(auto|qwen-instruct|e5|plain)$/.test(env.CODESEEKR_PROMPT_STYLE)) {
+  if (env.CODESEEKR_PROMPT_STYLE && /^(auto|qwen-instruct|e5|gemma|plain)$/.test(env.CODESEEKR_PROMPT_STYLE)) {
     cfg.embedding.promptStyle = env.CODESEEKR_PROMPT_STYLE as CodeseekrConfig["embedding"]["promptStyle"];
   }
   if (env.CODESEEKR_PYTHON) cfg.embedding.python = env.CODESEEKR_PYTHON;

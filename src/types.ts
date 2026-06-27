@@ -98,10 +98,11 @@ export interface CodeseekrConfig {
     /**
      * How queries and documents are affixed before embedding, matched to the
      * model family. "auto" infers from the model id (e5 → query:/passage:,
-     * qwen → Instruct/Query, otherwise plain). Set a concrete style to force it.
-     * Changing this requires a re-index, since stored vectors carry the old affix.
+     * qwen → Instruct/Query, gemma → task:…/title:…, otherwise plain). Set a
+     * concrete style to force it. Changing this requires a re-index, since
+     * stored vectors carry the old affix.
      */
-    promptStyle: "auto" | "qwen-instruct" | "e5" | "plain";
+    promptStyle: "auto" | "qwen-instruct" | "e5" | "gemma" | "plain";
     /**
      * Serve embeddings from a shared warm daemon that loads the model once and
      * is reused across CLI invocations, instead of reloading the model per
