@@ -5,255 +5,124 @@ description: Semantic code search across one or many local repositories. Use whe
 
 # codeseekr — semantic code search for agents
 
-codeseekr indexes a repo with AST-aware chunking + MLX embeddings and answers
-natural-language queries with hybrid (dense + BM25) retrieval, entirely
-on-device. This skill drives its CLI. **The flow is search-first:** just run
-`search` and let its exit code tell you whether you still need to `setup` or
-`index`. Do **not** proactively `index` or `setup` "to be safe" — that runs a
-slow model download up front for no reason. Resolve the command, then search.
+AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `search`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
 
-> **`setup`, `index`, `reindex`, `search`, `doctor`, and `status` are CLI
-> subcommands — run them through the Bash tool as `$CS <subcommand>` (e.g.
-> `$CS index .`). They are NOT skills. Never call them via the Skill tool;
-> there is no `codeseekr:index` / `codeseekr:search` skill, and doing so fails
-> with "Unknown skill". `codeseekr` is one skill (this one) that shells out to
-> the `codeseekr` binary.**
+**Requires:** Apple Silicon + Node ≥ 24. If `codeseekr doctor` exits `10`, fall back to grep.
 
-**Hard requirement:** Apple Silicon Mac (the MLX embedding runtime is
-arm64-darwin only) and Node ≥ 24. If `codeseekr doctor` exits `10`, codeseekr
-can't run here — fall back to grep/glob and tell the user.
+## Pick the right tool
 
-## Conventions this skill follows
+| Query | Use |
+|---|---|
+| Conceptual / natural-language ("where is auth validated?") | **codeseekr** |
+| Vague or multi-file topic, even across repos | **codeseekr** |
+| Exact symbol / string you already know (`verifyToken`, `MAX_RETRIES`) | `grep` |
+| Single-file lookup or already know the path | `Read` or `grep` |
 
-- **One global index for all projects.** codeseekr defaults its data dir to
-  `$HOME/.codeseekr`, so every project is registered as a repo under a single
-  index and the Python venv + model are provisioned once, not per project. You
-  no longer need to export `CODESEEKR_DATA_DIR` — leave it unset. (Set it, or a
-  `./codeseekr.config.json` `dataDir`, only if a project explicitly needs an
-  isolated index.)
-- **One repo per project, named by its folder.** `codeseekr index .` registers
-  the project under its directory basename. **Always pass `--repo <basename>`**
-  on every `search`, `reindex`, and `doctor` call — since there is one shared
-  index for all projects, omitting it bleeds results across unrelated repos.
-  Only drop `--repo` when you explicitly want to search across all indexed
-  projects.
-- **Multi-repo search: one call, not a loop.** `--repo` accepts any number of
-  names. When searching across multiple repos, **always batch them into a single
-  command** — never loop with one call per repo:
+Don't default to grep for every lookup — for anything conceptual or spanning files, codeseekr returns better signal with less effort.
 
-  ```bash
-  # RIGHT — one call, results grouped by repo
-  $CS search "retry logic" --repo api web mobile --json
-
-  # WRONG — three separate calls, three round-trips, misses cross-repo ranking
-  $CS search "retry logic" --repo api --json
-  $CS search "retry logic" --repo web --json
-  $CS search "retry logic" --repo mobile --json
-  ```
-
-  The JSON shape differs by count: a **single** `--repo` name returns a flat
-  array of hits; **two or more** names return a per-repo grouped array
-  `[{repo: {name, path}, results: [...]}, ...]`. Parse accordingly.
-
-- **Always pass `--json`** on `status`, `doctor`, `reindex --dry-run`, and
-  `search` so output is parseable.
-
-## Resolve the `codeseekr` command
-
-The plugin ships a prebuilt, self-contained CLI and a `SessionStart` hook that
-exposes it as a plain **`codeseekr`** command on `PATH` (and at the stable path
-`$HOME/.codeseekr/bin/codeseekr`) — so there is **nothing to build or
-`npm install`**. Prefer the bare command: it is what the user allowlists once
-with `Bash(codeseekr:*)` to avoid per-call approvals.
-
-Resolve it once and reuse it as `$CS`, in this order:
-
-1. `command -v codeseekr` succeeds → use **`codeseekr`** (the normal case once
-   the hook has run, or with a global install). Best: it matches the user's
-   `Bash(codeseekr:*)` permission, so calls aren't re-approved.
-2. else `$HOME/.codeseekr/bin/codeseekr` exists → the shim is present but not on
-   `PATH`. Symlink it onto `PATH` so the bare command resolves (the **Set `$CS`**
-   block below then picks it up — don't keep using the long path):
-
-   ```bash
-   for d in "$HOME/.local/bin" "$HOME/bin" /opt/homebrew/bin /usr/local/bin; do
-     case ":$PATH:" in *":$d:"*) ;; *) continue ;; esac
-     [ -d "$d" ] && [ -w "$d" ] && ln -sf "$HOME/.codeseekr/bin/codeseekr" "$d/codeseekr" && break
-   done
-   ```
-3. else the hook hasn't run yet (e.g. you installed the plugin in this very
-   session). Locate the bundled CLI yourself. Two things make this fragile —
-   handle both, or you will wrongly conclude codeseekr "isn't installed":
-   - **Plugin dirs are usually symlinks.** Hosts install the plugin behind a
-     symlinked directory (e.g. `~/.claude/plugins/codeseekr` → a versioned
-     cache), and plain `find` does **not** descend into a symlinked dir — it
-     silently finds nothing. Always pass **`-L`** so `find` follows symlinks.
-   - **The root differs by host.** Claude Code uses `~/.claude/plugins`; some
-     hosts export `${CLAUDE_PLUGIN_ROOT}` (try it first), or install elsewhere.
-     Probe the known roots in order and stop at the first hit.
-
-   The `-path` pattern stays single-quoted so the shell does not expand it
-   (avoids a glob prompt):
-
-   ```bash
-   CS_JS=""
-   if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js" ]; then
-     CS_JS="${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js"
-   else
-     for root in "$HOME/.claude/plugins" "$HOME/.config/claude/plugins" "$HOME/.claude"; do
-       [ -d "$root" ] || continue
-       CS_JS="$(find -L "$root" -type f -path '*/codeseekr/bin/codeseekr.js' 2>/dev/null | head -n1)"
-       [ -n "$CS_JS" ] && break
-     done
-   fi
-   ```
-
-   If `$CS_JS` is non-empty, install the stable shim **and** symlink it onto
-   `PATH`, then use the bare command:
-
-   ```bash
-   mkdir -p "$HOME/.codeseekr/bin" \
-     && printf '#!/bin/sh\nexec node "%s" "$@"\n' "$CS_JS" > "$HOME/.codeseekr/bin/codeseekr" \
-     && chmod +x "$HOME/.codeseekr/bin/codeseekr"
-   for d in "$HOME/.local/bin" "$HOME/bin" /opt/homebrew/bin /usr/local/bin; do
-     case ":$PATH:" in *":$d:"*) ;; *) continue ;; esac
-     [ -d "$d" ] && [ -w "$d" ] && ln -sf "$HOME/.codeseekr/bin/codeseekr" "$d/codeseekr" && break
-   done
-   ```
-
-   If nothing is found, the plugin isn't installed correctly — tell the user to
-   reinstall the **codeseekr** plugin. Do not build or `npm install` anything.
-
-**Set `$CS`.** Always prefer the bare `codeseekr` — it matches the user's
-`Bash(codeseekr:*)` allowlist, so calls aren't re-approved; the long shim path
-does **not** match and will keep prompting. After any linking above, re-check and
-only fall back to the shim if the bare command still doesn't resolve. The data
-dir defaults to `$HOME/.codeseekr` — **do not export `CODESEEKR_DATA_DIR`**; the
-CLI creates the dir on demand.
+## Resolve `$CS`
 
 ```bash
 if command -v codeseekr >/dev/null 2>&1; then
-  CS=codeseekr                                     # preferred — matches the allowlist
+  CS=codeseekr                              # normal case — matches Bash(codeseekr:*) allowlist
 elif [ -x "$HOME/.codeseekr/bin/codeseekr" ]; then
-  CS="$HOME/.codeseekr/bin/codeseekr"              # shim present but no writable PATH dir
+  for d in "$HOME/.local/bin" "$HOME/bin" /opt/homebrew/bin /usr/local/bin; do
+    case ":$PATH:" in *":$d:"*) ;; *) continue ;; esac
+    [ -d "$d" ] && [ -w "$d" ] && ln -sf "$HOME/.codeseekr/bin/codeseekr" "$d/codeseekr" && break
+  done
+  CS=codeseekr
 else
-  CS="node \"$CS_JS\""                             # last resort (hook hasn't run)
+  CS_JS=""
+  [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js" ] \
+    && CS_JS="${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js"
+  if [ -z "$CS_JS" ]; then
+    for root in "$HOME/.claude/plugins" "$HOME/.config/claude/plugins" "$HOME/.claude"; do
+      [ -d "$root" ] || continue
+      CS_JS="$(find -L "$root" -type f -path '*/codeseekr/bin/codeseekr.js' 2>/dev/null | head -n1)"
+      [ -n "$CS_JS" ] && break
+    done
+  fi
+  [ -z "$CS_JS" ] && { echo "codeseekr not installed — reinstall the plugin"; exit 1; }
+  mkdir -p "$HOME/.codeseekr/bin" \
+    && printf '#!/bin/sh\nexec node "%s" "$@"\n' "$CS_JS" > "$HOME/.codeseekr/bin/codeseekr" \
+    && chmod +x "$HOME/.codeseekr/bin/codeseekr"
+  for d in "$HOME/.local/bin" "$HOME/bin" /opt/homebrew/bin /usr/local/bin; do
+    case ":$PATH:" in *":$d:"*) ;; *) continue ;; esac
+    [ -d "$d" ] && [ -w "$d" ] && ln -sf "$HOME/.codeseekr/bin/codeseekr" "$d/codeseekr" && break
+  done
+  CS=codeseekr
 fi
 ```
 
+Prefer the bare `codeseekr` — it matches the `Bash(codeseekr:*)` allowlist so calls aren't re-approved.
+
 ## Runbook
 
-**The happy path is one command — just search.** `search` self-reports readiness
-through its exit code, so when the project is already set up you do **not** need a
-`doctor` preflight. Run it and branch on the exit code:
+**Search first.** Exit codes tell you what's needed — no need for a `doctor` preflight:
 
 ```bash
-$CS search "where do we validate JWTs?" --repo "$REPO" --json   # $REPO = project folder name
-echo "EXIT: $?"
+$CS search "your query" --repo "$REPO" --json    # $REPO = project folder basename
 ```
 
-| Exit | Meaning | Do this |
-| ---- | ------- | ------- |
-| `0`  | hits returned | parse the JSON array of hits — **done** |
-| `10` | not Apple Silicon / Node < 24 | stop — codeseekr can't run here; fall back to grep |
-| `20` | embedding runtime not provisioned | `$CS setup`, then **re-run the search** |
-| `30` | nothing indexed | `$CS index .`, then **re-run the search** |
+| Exit | Meaning | Action |
+|---|---|---|
+| `0` | hits returned | parse JSON — done |
+| `10` | not Apple Silicon / Node < 24 | fall back to grep |
+| `20` | runtime not provisioned | `$CS setup`, then re-run search |
+| `30` | repo not indexed | `$CS index .`, then re-run search |
 
-On exit `0` stdout is the array of hits. On `10`/`20`/`30` stdout is
-`{"error","code","next"}` instead — branch on the code, don't try to parse hits.
+- **`20` → setup:** Downloads the MLX model (~several minutes, first time only). Run with 3-min timeout; background it if exceeded. Then re-search.
+- **`30` → index:** Embeds the repo (incremental; only changed files re-embed). For large repos with unwanted types, use `--skip-ext .swift .m .h`. Then re-search.
 
-- **`20` (setup):** `$CS setup` installs the MLX deps and downloads the model —
-  **first run only**, and it can take **several minutes**. It also **evicts any
-  stale daemons** (socket files for a different model) before warming the
-  configured model, so running it is also the fix whenever `doctor` flags
-  `daemon.ok: false`. Run it with a **3 minute** foreground timeout (`180000`
-  ms); if it hasn't finished by then, move it to the **background** and poll
-  instead of blocking longer. Tell the user it's happening and let it finish —
-  slowness here is the download, not a hang. Do not re-run `setup` while it
-  works. Then re-run the search.
-- **`30` (index):** `$CS index .` registers this project under its folder name
-  and embeds it (incremental and safe to re-run; only changed files re-embed).
-  It requires the runtime, so it only succeeds after `setup`; if it exits `20`,
-  run `setup` first. It does **not** download anything itself — no hidden hang.
-  A first index of a large repo can still take a while; apply the same **3
-  minute then background** rule as setup. Then re-run the search.
+First-ever run: **search → 20 → setup → search → 30 → index → search**.
 
-  For **large repos with file types you don't need** (e.g. iOS repos with
-  thousands of Swift/ObjC files, Android repos with large generated sources),
-  pass `--skip-ext` to exclude those extensions and keep the index lean:
-
-  ```bash
-  $CS index . --skip-ext .swift .m .h   # iOS: skip platform source, index tests/config/scripts
-  $CS index . --skip-ext .java .kt      # Android: skip all JVM source
-  ```
-
-  Extensions are accepted with or without the leading dot. `reindex
-  --skip-ext` also **prunes** files of those types that are already in the
-  index, so you can retroactively slim down a previously full index:
-
-  ```bash
-  $CS reindex --repo "$REPO" --skip-ext .swift .m
-  ```
-
-So a first-ever run is just: **search (→ 20) → `setup` → search (→ 30) →
-`index .` → search**. Each step runs once; the slowness is the model download,
-not an error.
-
-**More search forms:**
+## Search
 
 ```bash
-# Single repo — returns a flat JSON array of hits
-$CS search "retry/backoff logic" --repo "$REPO" -k 8 --json
+# Current repo
+$CS search "JWT validation" --repo "$REPO" --json
 
-# Multiple repos — one call, returns [{repo:{name,path}, results:[...]}, ...]
-$CS search "retry/backoff logic" --repo api web mobile -k 8 --json
+# Multiple repos — one call, not a loop
+$CS search "retry logic" --repo api web mobile --json
 
-# Full chunk bodies (useful when snippets aren't enough)
+# Everything in the index (omit --repo)
+$CS search "rate limiting" --json
+
+# Full chunk bodies when snippets aren't enough
 $CS search "Store.denseSearch" --repo "$REPO" --full --json
 ```
 
-Parse the JSON hits — each hit has `repoName`, `relPath`, `startLine`/`endLine`,
-`symbol`, `score`, and `content`. Top hits usually carry the full chunk (often
-the whole answer); use `--full` when you need complete bodies.
-
-**When to use each form:**
-- Searching the current project only → `--repo "$REPO"`
-- Searching a known set of projects → `--repo repo1 repo2 repo3` (one call)
-- Searching everything in the index → omit `--repo` entirely
-
-**Freshness (optional).** `search` deliberately does **not** block on a stale
-index — a few changed files still return useful hits. When you want results to
-reflect the latest edits, refresh first (cheap; only changed files re-embed):
+**`-k` (result count):** Default of 5 is sufficient for most queries — don't increase it by default. Raise it only when:
+- Searching 3+ repos and the query is intentionally broad
+- Top results clearly miss the concept and you need wider coverage
 
 ```bash
-$CS reindex --dry-run --repo "$REPO" --json   # {changed, deleted} — no embedding
-$CS reindex --repo "$REPO"                     # re-embed only what changed
+$CS search "all places we log errors" --repo api web mobile -k 12 --json
 ```
 
-**Detailed health (optional).** For a full breakdown — platform, node, python,
-runtime, index, staleness, and daemon — run `doctor`; it never loads the model.
-Its exit codes match search's plus `40` (stale):
+**JSON shape:** single `--repo` → flat array; two or more `--repo` → `[{repo:{name,path}, results:[...]}, ...]`.
+Each hit: `repoName`, `relPath`, `startLine`/`endLine`, `symbol`, `score`, `content`.
+
+## Multi-repo searches
+
+When the user mentions several projects or asks about "all repos", batch into one call — never loop:
 
 ```bash
-$CS doctor --repo "$REPO" --json
+# RIGHT
+$CS search "feature flags" --repo service-a service-b dashboard --json
+
+# WRONG — loses cross-repo ranking, triples latency
+$CS search "feature flags" --repo service-a --json
+$CS search "feature flags" --repo service-b --json
 ```
 
-`doctor` also reports a `daemon` check. It does **not** affect the exit code,
-but when `daemon.ok` is `false` it means one or more socket files from a
-**different** (usually outdated) model are still alive in `~/.codeseekr/`.
-Running `$CS setup` clears them automatically (see below).
+## Maintenance
 
-## Notes
+```bash
+$CS reindex --repo "$REPO"                     # re-embed changed files
+$CS reindex --dry-run --repo "$REPO" --json    # check staleness (no embedding)
+$CS doctor --repo "$REPO" --json               # full health check
+$CS status --json                              # inventory of all indexed repos
+```
 
-- `status --json` gives the full inventory:
-  `{ runtimeReady, isIndexed, repos:[{name,path,files,chunks,lastIndexedAt}], model, dims, dataDir }`.
-- A warm embedding daemon is auto-managed; the first search after idle may take a
-  few seconds while the model loads, then stays sub-second.
-- Changing the embedding model invalidates the index dimensionality — if a
-  command reports a dimension mismatch, the user must `rm -rf ~/.codeseekr` and
-  re-index.
-- **Stale daemon (wrong model in use):** if searches seem to use the wrong
-  embedding model (e.g. after the default model changed between versions), run
-  `$CS setup`. It SIGTERMs any daemon serving a different model and removes its
-  socket before loading the correct one. `$CS doctor --json` confirms the fix:
-  `checks.daemon.ok` should be `true` afterwards.
+If `doctor` reports `daemon.ok: false`, run `$CS setup` — it evicts stale daemon sockets.
