@@ -24,6 +24,10 @@ Operating codeseekr from the terminal.
 - [Configuration](usage/configuration.md): config files, precedence, and environment variables.
 - [Scripting & Agents](usage/scripting-and-agents.md): the machine-readable contract (`--json`, `doctor` exit codes) for automated callers.
 
+## Tools
+
+- [Benchmarking](tools/benchmarking.md): the codeseekr-vs-grep test-bench protocol (token/quality/time, blind judge), plus the automated skill eval (`eval/`) that gates SKILL.md on tool-use discipline.
+
 ## Claude Code plugin
 
 How codeseekr ships and runs as a plugin.

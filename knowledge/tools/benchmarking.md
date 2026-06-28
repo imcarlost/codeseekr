@@ -237,3 +237,43 @@ a grep-favorable control can't show this.
 8. Clean up
   - after the run delete all the helper files so the next benchmark can run on a clean slate.
 
+---
+
+## 9. Automated skill eval (`eval/`)
+
+The protocol above measures **codeseekr vs grep**. A second, lighter-weight harness
+under `eval/` measures something different: **how disciplined an agent is when it
+uses the skill** — the regression guard for `skills/codeseekr/SKILL.md`. Where §1–8
+need fresh agents and a blind judge, this scores a single agent run transcript
+deterministically, so it can gate SKILL.md changes in CI.
+
+**Why it exists.** A benchmark once showed the with-codeseekr agent running *slower
+and more expensive* than grep-only — codeseekr had become an orientation step layered
+on top of the usual grep+read sweep (search → grep → re-read the same files), plus
+reflex `--full` and serial unfused searches. The headline cost numbers said *that* it
+was bad; these counters say *why*, and they move when the SKILL guidance lands.
+
+**What it scores** (`eval/score.mjs`, from a transcript's `[CALL n]` log + the
+`Duration`/`Tokens`/`Tool uses` header):
+
+| Metric | Catches | Gate |
+| --- | --- | --- |
+| `reverify` | grep/cat/Read that re-opens a file codeseekr already returned (the search→re-read loop). A *targeted* line-range Read is allowed; only wholesale re-reads/greps count. | ≤ 2 |
+| `pctFull` | reflex `--full` inflating result tokens | ≤ 34% |
+| `maxSerialRun` | back-to-back searches that should have been one fused `-q` call | ≤ 2 |
+| duration / tokens | headline cost; must beat the grep-only baseline | ≤ baseline |
+
+**Run it:**
+
+```bash
+node eval/score.mjs runs/<task>.md                                  # absolute gates
+node eval/score.mjs --baseline runs/grep.md --candidate runs/cs.md  # gated comparison (exit 0/1)
+npm run eval -- --json runs/*.md                                     # machine-readable
+```
+
+`eval/tasks.json` holds the fixed task set (multi-repo, single-repo conceptual,
+exact-symbol control); `eval/README.md` has the full A/B/variant protocol;
+`tests/eval-scorer.test.ts` and `tests/hybridMultiRepo.test.ts` pin the scorer and
+the cross-repo balancing it surfaced. Gate on **medians with a margin** (`BASELINE_MARGIN`)
+and pin the model — LLM sampling noise otherwise reads as a regression.
+

@@ -42,6 +42,34 @@ codeseekr search "your query" --repo "$REPO" --json    # $REPO = project folder 
 
 First-ever run: **search → 20 → setup → search → 30 → index → search**.
 
+## Answer from the chunk — don't re-verify
+
+Each hit already carries `symbol`, `startLine`/`endLine`, `kind`, and the
+enclosing AST body in `content`. That **is** the answer for most lookups.
+
+**The workflow is: search → answer.** Read only when you need neighboring
+context the chunk genuinely doesn't contain, and then Read a *specific line
+range* (`offset`/`limit`), not the whole file.
+
+Anti-pattern (this makes codeseekr slower than plain grep):
+
+```bash
+# WRONG — the search located it, then we re-derive it by hand
+codeseekr search "max PIN attempts constant" --repo "$REPO" --json   # returns Constants.kt:43, value 5
+grep -rn "PIN_ATTEMPTS_MAX" .                                         # re-finding what we have
+cat Constants.kt                                                      # re-reading what we have
+```
+
+```bash
+# RIGHT — the chunk's content + line number is the answer
+codeseekr search "max PIN attempts constant" --repo "$REPO" --json
+# → Constants.kt:43  const val PIN_ATTEMPTS_MAX = 5   ✅ done
+```
+
+codeseekr **replaces** the grep+Read sweep. It is not a precursor to it. If you
+find yourself grepping for, or opening, a file codeseekr just returned, stop —
+you already have what you need.
+
 ## Search
 
 ```bash
@@ -69,6 +97,9 @@ codeseekr search "rate limiting" --json
 codeseekr search "all places we log errors" --repo api web mobile -k 12 --json
 ```
 
+If the top hits already name the right files, don't raise `-k` and don't fall
+back to grep — refine the query instead.
+
 **JSON shape (default — snippets):**
 ```jsonc
 // Single --repo: flat array
@@ -85,21 +116,29 @@ codeseekr search "all places we log errors" --repo api web mobile -k 12 --json
 
 Each chunk's `content` is the **full enclosing AST node** (function, class, method) captured at index time — the snippet is just the first 4 lines of it. Pass `--full` to get the whole body, or trust the content when the function is short. Use `Read` with `offset`/`limit` only for neighboring context.
 
+**Default to snippets.** The snippet + `startLine`/`endLine` is enough to answer, or to issue one precise `Read`. Reach for `--full` only when you will actually quote or reason over the whole body — not as a reflex. In benchmarking, half the searches used `--full` and inflated result tokens for no gain.
+
 `absPath` is the real absolute path — pass it directly to `Read`.
 
 Add `--debug` to get raw result objects with internal ranking metadata — useful for evaluating retrieval quality.
 
 ## Multi-query search
 
-When a concept spans multiple phrasings, fuse them in one call instead of running separate searches — dedup is inherent and latency is the same as a single search:
+**Every search pays a fixed embedding round-trip.** Six narrow searches cost
+six times that overhead — this is the main reason a careless codeseekr session
+ends up slower than grep. So when a task has several facets (e.g. "max attempts
++ where it's stored + the blocked UI + how to reset"), decompose it up front and
+fuse the phrasings into one call instead of searching serially:
 
 ```bash
 # RIGHT — one fused, deduped result set
 codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO" --json
 
-# WRONG — duplicate results, double latency, no cross-query ranking
-codeseekr search "PIN lockout" --repo "$REPO" --json
-codeseekr search "maximum attempts logout" --repo "$REPO" --json
+# WRONG — serial narrow searches, each paying full latency, overlapping results
+codeseekr search "PIN max attempts" --repo "$REPO" --json
+codeseekr search "PIN blocked storage" --repo "$REPO" --json
+codeseekr search "PIN blocked UI" --repo "$REPO" --json
+codeseekr search "PIN reset unblock" --repo "$REPO" --json
 ```
 
 ## Multi-repo searches

@@ -45,17 +45,28 @@ This ensures a query like *"how is rate limiting done"* surfaces the implementat
 
 Finally, results walk the re-ranked list keeping a per-file counter and skipping any chunk once a file has already contributed `search.maxPerFile` chunks (default `2`). This stops one large or repetitive file from flooding the results, then the first `limit` survivors are returned.
 
-## Query instruction format
+## Cross-repo balancing
 
-Qwen3-Embedding's authors recommend prepending a task instruction to *queries* (documents are embedded as-is) for a meaningful retrieval gain. `formatQuery` wraps the query as:
+When `--repo` names **several** repositories, fusing all of their chunks into one
+candidate pool would let a dominant repo (more matching chunks, or a closer lexical
+/ semantic fit) fill every slot and **starve** the others — nothing in the score
+fusion, path re-rank, or per-*file* dedup guarantees each named repo appears.
 
-```
-Instruct: {queryInstruction}
-Query: {the user's query}
-```
+To prevent that, a multi-repo search runs **one independent RRF pass per named
+repo** and returns the results grouped by repo (`RepoResults[]`), each with its own
+`limit` budget. `searchPerRepo` handles the single-query case; `searchMultiPerRepo`
+handles multi-query (`-q`) — it embeds all queries once and reuses them across every
+repo pass. `cli.ts` routes any `--repo a b …` search (with or without `-q`) through
+these, so batching repos into one call — which the skill encourages — always returns
+a balanced set instead of forcing a follow-up per-repo search.
 
-The default instruction is *"Given a code search query, retrieve relevant code chunks that satisfy it"*. Set `embedding.queryInstruction` to `""` to disable wrapping entirely.
+A single repo (or the all-repos case, when `--repo` is omitted) still uses the flat
+fused path (`search` / `searchMulti`), where there is nothing to starve.
+
+> This starvation was caught by the skill eval's `maxSerialRun` counter: a fused
+> `--repo android-mach iOS-mach` search returned android-only hits, forcing a
+> separate iOS search. See [benchmarking](../tools/benchmarking.md).
 
 ## Result shape
 
-Each result carries `repoName`, `relPath`, `startLine`/`endLine`, `symbol`, `kind`, `score`, the `content`, and the `denseRank`/`bm25Rank` it held in each retriever. Top hits include full source; lower hits are previewed unless you pass `--full`. See the [CLI Reference](../usage/cli-reference.md) and [Scripting & Agents](../usage/scripting-and-agents.md).
+Each result carries `repoName`, `relPath`, `startLine`/`endLine`, `symbol`, `kind`, `score`, the `content`, and the `denseRank`/`bm25Rank` it held in each retriever. Top hits include full source; lower hits are previewed unless you pass `--full`. See the [CLI Reference](../usage/cli-reference.md) and [Scripting &amp; Agents](../usage/scripting-and-agents.md).

@@ -113,6 +113,11 @@ export class Codeseekr {
     return this.searcher.searchMulti(queries, options);
   }
 
+  /** Multi-query search with per-repo balancing (one RRF pass per named repo). */
+  searchMultiPerRepo(queries: string[], options?: SearchOptions): Promise<RepoResults[]> {
+    return this.searcher.searchMultiPerRepo(queries, options);
+  }
+
   /** Fetch full chunks by id (for expanding previewed search hits). */
   getChunks(ids: number[]) {
     const map = this.store.getChunks(ids);

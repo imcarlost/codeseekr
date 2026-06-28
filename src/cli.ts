@@ -176,18 +176,17 @@ program
       const extraQueries: string[] = opts.query ?? [];
       const useJson = opts.json || opts.debug;
 
-      if (extraQueries.length > 0) {
-        // Multi-query: fuse all queries into one ranked, deduped result set.
-        const allQueries = [primaryQuery, ...extraQueries];
-        const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo });
-        if (useJson) {
-          const out = opts.debug ? results : results.map((r) => toJsonResult(r, { full: opts.full }));
-          console.log(JSON.stringify(out, null, 2));
-        } else {
-          printResults(primaryQuery, results, opts.full ?? false);
-        }
-      } else if (opts.repo && opts.repo.length > 1) {
-        const grouped = await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo });
+      const allQueries = [primaryQuery, ...extraQueries];
+      const multiQuery = extraQueries.length > 0;
+      const multiRepo = (opts.repo?.length ?? 0) > 1;
+
+      if (multiRepo) {
+        // Grouped per-repo output, balanced so a dominant repo can't starve the
+        // others. Multi-query (-q) flows through the per-repo path too, otherwise
+        // fusing phrasings would silently route around the balancing.
+        const grouped = multiQuery
+          ? await seekr.searchMultiPerRepo(allQueries, { limit: opts.limit, repos: opts.repo })
+          : await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo });
         if (useJson) {
           const out = grouped.map((g) => ({
             repo: { name: g.repo.name, path: g.repo.path },
@@ -196,6 +195,15 @@ program
           console.log(JSON.stringify(out, null, 2));
         } else {
           printPerRepoResults(primaryQuery, grouped, opts.full ?? false);
+        }
+      } else if (multiQuery) {
+        // Single (or all-) repo: fuse all queries into one ranked, deduped list.
+        const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo });
+        if (useJson) {
+          const out = opts.debug ? results : results.map((r) => toJsonResult(r, { full: opts.full }));
+          console.log(JSON.stringify(out, null, 2));
+        } else {
+          printResults(primaryQuery, results, opts.full ?? false);
         }
       } else {
         const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo });

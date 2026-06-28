@@ -64,6 +64,24 @@ export class HybridSearch {
   }
 
   /**
+   * Multi-query search with per-repo balancing: combines `searchMulti`'s query
+   * fusion with `searchPerRepo`'s starvation fix. Each named repo gets its own
+   * RRF pass over all queries, so fusing phrasings with `-q` can no longer let a
+   * dominant repo exhaust the slot budget and starve the others. All queries are
+   * embedded once (single batch) and reused across every repo pass.
+   */
+  async searchMultiPerRepo(queries: string[], options: SearchOptions = {}): Promise<RepoResults[]> {
+    if (queries.length === 0) return [];
+    const limit = options.limit ?? 5;
+    const repos = this.resolveNamedRepos(options.repos);
+    if (repos.length === 0) return [];
+
+    const vecs = await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+    const pairs = queries.map((text, i) => ({ text, vec: vecs[i] }));
+    return repos.map((repo) => ({ repo, results: this.runRRFMulti(pairs, limit, [repo.id]) }));
+  }
+
+  /**
    * Core RRF pipeline: accepts one or more (text, vec) pairs and fuses all their
    * dense + sparse candidates into a single ranked result set. Dedup is inherent
    * (same chunkId accumulates contributions from every query). Path-weighted and

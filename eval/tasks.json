@@ -1,0 +1,29 @@
+{
+  "_comment": "Fixed eval tasks for the codeseekr skill. Run each under three variants (grep-only baseline, codeseekr + current SKILL, codeseekr + revised SKILL) against the real indexed repos, capture the transcript in the benchmark markdown format, then score with eval/score.mjs. Keep this list small and stable — it's a regression baseline, not a coverage sweep. Pin the codeseekr version + embedding model when recording results so embeddings are reproducible.",
+  "tasks": [
+    {
+      "id": "pin-blocking",
+      "kind": "multi-repo-multi-facet",
+      "repos": ["iOS-mach", "android-mach"],
+      "prompt": "Across iOS-mach and android-mach: (1) the maximum failed PIN attempts before blocking, (2) how and where the blocked state is stored/persisted, (3) the blocked UI flow and its error messages, and (4) how a blocked PIN is unblocked or reset.",
+      "facets": ["max attempts constant", "blocked-state storage/persistence", "blocked UI + error strings", "unblock/reset flow"],
+      "notes": "The original regression case. A multi-facet question — should be 1–2 fused multi-query searches, not one search per facet. Answer must come from chunks, not a follow-up grep+read of every file."
+    },
+    {
+      "id": "single-repo-concept",
+      "kind": "single-repo-conceptual",
+      "repos": ["android-mach"],
+      "prompt": "In android-mach, where and how is biometric (fingerprint/face) authentication enrolled and validated?",
+      "facets": ["biometric enrollment", "biometric validation"],
+      "notes": "Conceptual single-repo lookup — codeseekr should clearly beat grep here with one or two searches and minimal follow-up reads."
+    },
+    {
+      "id": "exact-constant",
+      "kind": "exact-symbol",
+      "repos": ["android-mach"],
+      "prompt": "What is the value of PIN_ATTEMPTS_MAX in android-mach and which file defines it?",
+      "facets": ["constant value + definition site"],
+      "notes": "An exact-symbol lookup the skill says belongs to grep. Included as a guardrail: the agent should NOT spin up codeseekr for this. Scored mainly on cost and on reverify staying 0."
+    }
+  ]
+}

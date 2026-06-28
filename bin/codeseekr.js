@@ -4763,6 +4763,22 @@ var HybridSearch = class {
     return this.runRRFMulti(queries.map((text, i) => ({ text, vec: vecs[i] })), limit, repoIds);
   }
   /**
+   * Multi-query search with per-repo balancing: combines `searchMulti`'s query
+   * fusion with `searchPerRepo`'s starvation fix. Each named repo gets its own
+   * RRF pass over all queries, so fusing phrasings with `-q` can no longer let a
+   * dominant repo exhaust the slot budget and starve the others. All queries are
+   * embedded once (single batch) and reused across every repo pass.
+   */
+  async searchMultiPerRepo(queries, options = {}) {
+    if (queries.length === 0) return [];
+    const limit = options.limit ?? 5;
+    const repos2 = this.resolveNamedRepos(options.repos);
+    if (repos2.length === 0) return [];
+    const vecs = await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+    const pairs = queries.map((text, i) => ({ text, vec: vecs[i] }));
+    return repos2.map((repo) => ({ repo, results: this.runRRFMulti(pairs, limit, [repo.id]) }));
+  }
+  /**
    * Core RRF pipeline: accepts one or more (text, vec) pairs and fuses all their
    * dense + sparse candidates into a single ranked result set. Dedup is inherent
    * (same chunkId accumulates contributions from every query). Path-weighted and
@@ -4882,6 +4898,10 @@ var Codeseekr = class {
   /** Fuse multiple queries into one ranked, deduped result set. */
   searchMulti(queries, options) {
     return this.searcher.searchMulti(queries, options);
+  }
+  /** Multi-query search with per-repo balancing (one RRF pass per named repo). */
+  searchMultiPerRepo(queries, options) {
+    return this.searcher.searchMultiPerRepo(queries, options);
   }
   /** Fetch full chunks by id (for expanding previewed search hits). */
   getChunks(ids) {
@@ -5454,17 +5474,11 @@ program2.command("search").description("Hybrid semantic search across the index.
     const primaryQuery = queryParts.join(" ");
     const extraQueries = opts.query ?? [];
     const useJson = opts.json || opts.debug;
-    if (extraQueries.length > 0) {
-      const allQueries = [primaryQuery, ...extraQueries];
-      const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo });
-      if (useJson) {
-        const out = opts.debug ? results : results.map((r2) => toJsonResult(r2, { full: opts.full }));
-        console.log(JSON.stringify(out, null, 2));
-      } else {
-        printResults(primaryQuery, results, opts.full ?? false);
-      }
-    } else if (opts.repo && opts.repo.length > 1) {
-      const grouped = await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo });
+    const allQueries = [primaryQuery, ...extraQueries];
+    const multiQuery = extraQueries.length > 0;
+    const multiRepo = (opts.repo?.length ?? 0) > 1;
+    if (multiRepo) {
+      const grouped = multiQuery ? await seekr.searchMultiPerRepo(allQueries, { limit: opts.limit, repos: opts.repo }) : await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo });
       if (useJson) {
         const out = grouped.map((g) => ({
           repo: { name: g.repo.name, path: g.repo.path },
@@ -5473,6 +5487,14 @@ program2.command("search").description("Hybrid semantic search across the index.
         console.log(JSON.stringify(out, null, 2));
       } else {
         printPerRepoResults(primaryQuery, grouped, opts.full ?? false);
+      }
+    } else if (multiQuery) {
+      const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo });
+      if (useJson) {
+        const out = opts.debug ? results : results.map((r2) => toJsonResult(r2, { full: opts.full }));
+        console.log(JSON.stringify(out, null, 2));
+      } else {
+        printResults(primaryQuery, results, opts.full ?? false);
       }
     } else {
       const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo });
