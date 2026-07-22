@@ -37,7 +37,7 @@ codeseekr search "your query" --repo "$REPO" --json    # $REPO = project folder 
 | `20` | runtime not provisioned | `codeseekr setup`, then re-run search |
 | `30` | repo not indexed | `codeseekr index .`, then re-run search |
 
-- **`20` → setup:** Downloads the MLX model (~several minutes, first time only). Run with 3-min timeout; background it if exceeded. Then re-search.
+- **`20` → setup:** Downloads the MLX model (~several minutes, first time only). Run with 3-min timeout; background it if exceeded. Then re-search. *(Or, if you only need a lexical lookup, `--mode keyword` runs without the model and won't hit this.)*
 - **`30` → index:** Embeds the repo (incremental; only changed files re-embed). For large repos with unwanted types, use `--skip-ext .swift .m .h`; to drop whole paths, use `--exclude docs 'spec/' '**/*.md'`. Both filters are **remembered per repo**, so later `index`/`reindex` runs reuse them without repeating the flags. Then re-search.
 
 First-ever run: **search → 20 → setup → search → 30 → index → search**.
@@ -88,6 +88,26 @@ codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO" --jso
 # Everything in the index (omit --repo)
 codeseekr search "rate limiting" --json
 ```
+
+### Search modes (`-m` / `--mode`)
+
+Search fuses two retrievers by default: **dense** (vector/semantic, matches by meaning) and **sparse** (BM25, matches by keyword). `--mode` forces just one arm when you know which signal you want:
+
+| Mode | Runs | Use when |
+|---|---|---|
+| `hybrid` *(default)* | dense + BM25, RRF-fused | Almost always — best general recall |
+| `semantic` | dense only | You want pure conceptual matches and exact tokens are noise (e.g. the term is generic like `handler` or `client` and BM25 drowns you in literal hits) |
+| `keyword` | BM25 only | You know a distinctive token/identifier and want exact lexical matches — **and it skips the embedding model entirely**, so it works even if the runtime isn't provisioned (exit `20`) and returns instantly with no model load |
+
+```bash
+# Force semantic: concept matters, the literal words don't
+codeseekr search "guard against replay attacks" --mode semantic --repo "$REPO" --json
+
+# Force keyword: you know the exact identifier — fast, no model load
+codeseekr search "PIN_ATTEMPTS_MAX" --mode keyword --repo "$REPO" --json
+```
+
+**When to reach for each:** stay on `hybrid` unless you have a reason. Pick `semantic` when a query is purely conceptual and shares common words with unrelated code (keyword noise hurts precision). Pick `keyword` when you're really doing an exact-token lookup — but note this overlaps with `grep`; prefer `--mode keyword` over grep when you want ranked, AST-chunk results (symbol + line range + enclosing body) rather than raw line matches, or when the runtime is cold and you can't afford the setup wait. `--mode` composes with `-q`, `--repo`, `-k`, `--full`, and `--json`.
 
 **`-k` (result count):** Default of 5 is sufficient for most queries. With snippet output the cost of over-fetching is low, but more results rarely improve precision — raise `-k` only when:
 - Searching 3+ repos and the query is intentionally broad

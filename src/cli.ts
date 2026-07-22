@@ -6,7 +6,7 @@ import os from "node:os";
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { Codeseekr } from "./index.js";
-import type { IndexResult, SearchResult, RepoResults } from "./index.js";
+import type { IndexResult, SearchResult, RepoResults, SearchMode } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
 import { formatResults, formatPerRepoResults, toJsonResult } from "./format.js";
@@ -153,17 +153,24 @@ program
   .option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5)
   .option("-r, --repo <names...>", "restrict to these repo names")
   .option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev: string[]) => [...prev, v], [] as string[])
+  .option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid")
   .option("--json", "output JSON (slim by default; add --full for full chunk bodies, --debug for raw objects)")
   .option("--full", "include full chunk bodies in output (default: a snippet)")
   .option("--debug", "emit raw result objects including internal ranking fields (implies --json)")
-  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; query: string[]; json?: boolean; full?: boolean; debug?: boolean }) => {
+  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; query: string[]; mode: string; json?: boolean; full?: boolean; debug?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
+      const mode = opts.mode as SearchMode;
+      if (mode !== "hybrid" && mode !== "semantic" && mode !== "keyword") {
+        fail(`invalid --mode "${opts.mode}" (expected: hybrid, semantic, or keyword)`);
+      }
       // Self-report readiness so an agent can run `search` alone and branch on a
       // non-zero exit, instead of a separate `doctor` preflight. Same exit-code
-      // contract: 10 platform · 20 runtime missing · 30 not indexed.
+      // contract: 10 platform · 20 runtime missing · 30 not indexed. Keyword mode
+      // never loads the model, so a missing runtime (20) doesn't block it — only
+      // the platform and index checks apply.
       const r = seekr.searchReadiness();
-      if (r.code !== 0) {
+      if (r.code !== 0 && !(mode === "keyword" && r.code === 20)) {
         process.exitCode = r.code;
         if (opts.json || opts.debug) {
           console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
@@ -185,8 +192,8 @@ program
         // others. Multi-query (-q) flows through the per-repo path too, otherwise
         // fusing phrasings would silently route around the balancing.
         const grouped = multiQuery
-          ? await seekr.searchMultiPerRepo(allQueries, { limit: opts.limit, repos: opts.repo })
-          : await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo });
+          ? await seekr.searchMultiPerRepo(allQueries, { limit: opts.limit, repos: opts.repo, mode })
+          : await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
         if (useJson) {
           const out = grouped.map((g) => ({
             repo: { name: g.repo.name, path: g.repo.path },
@@ -198,7 +205,7 @@ program
         }
       } else if (multiQuery) {
         // Single (or all-) repo: fuse all queries into one ranked, deduped list.
-        const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo });
+        const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo, mode });
         if (useJson) {
           const out = opts.debug ? results : results.map((r) => toJsonResult(r, { full: opts.full }));
           console.log(JSON.stringify(out, null, 2));
@@ -206,7 +213,7 @@ program
           printResults(primaryQuery, results, opts.full ?? false);
         }
       } else {
-        const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo });
+        const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
         if (useJson) {
           const out = opts.debug ? results : results.map((r) => toJsonResult(r, { full: opts.full }));
           console.log(JSON.stringify(out, null, 2));

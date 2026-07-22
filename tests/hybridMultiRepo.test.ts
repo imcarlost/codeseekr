@@ -112,3 +112,66 @@ test("searchMultiPerRepo returns empty for unknown repos rather than searching a
   const s = makeSearcher();
   assert.deepEqual(await s.searchMultiPerRepo(["q"], { repos: ["nope"], limit: 3 }), []);
 });
+
+// --mode gates the retrievers: keyword runs BM25 only (and skips the embedder
+// entirely — no model load), semantic runs dense only, hybrid runs both.
+function makeModeSearcher() {
+  const calls = { dense: 0, bm25: 0, embed: 0 };
+  const fakeStore = {
+    denseSearch: (_vec: number[], k: number) => {
+      calls.dense++;
+      return ANDROID_IDS.slice(0, k).map((chunkId) => ({ chunkId, distance: 0.1 }));
+    },
+    bm25Search: (_text: string, k: number) => {
+      calls.bm25++;
+      return IOS_IDS.slice(0, k).map((chunkId) => ({ chunkId, score: 1 }));
+    },
+    getChunks: (ids: number[]) => new Map(ids.map((id) => [id, CATALOG.get(id)!]).filter(([, c]) => c)),
+    listRepos: () => REPOS,
+    getRepoByName: (name: string) => REPOS.find((r) => r.name === name),
+    getRepoByPath: (path: string) => REPOS.find((r) => r.path === path),
+  } as unknown as Store;
+
+  const fakeEmbedder: EmbeddingProvider = {
+    name: "fake",
+    model: "fake",
+    dimensions: async () => 3,
+    embed: async (texts: string[]) => {
+      calls.embed++;
+      return texts.map(() => [0, 0, 0]);
+    },
+  };
+
+  const cfg = {
+    search: { candidates: 50, rrfK: 60, docPenalty: 0.55, testPenalty: 0.7, maxPerFile: 2 },
+    embedding: { promptStyle: "plain", queryInstruction: "" },
+  } as unknown as CodeseekrConfig;
+
+  return { searcher: new HybridSearch(fakeStore, fakeEmbedder, cfg), calls };
+}
+
+test("--mode keyword runs BM25 only and never loads the embedding model", async () => {
+  const { searcher, calls } = makeModeSearcher();
+  const results = await searcher.search("q", { mode: "keyword", limit: 5 });
+  assert.equal(calls.embed, 0, "keyword mode must not call the embedder");
+  assert.equal(calls.dense, 0, "keyword mode must not run dense search");
+  assert.equal(calls.bm25, 1, "keyword mode runs BM25");
+  assert.ok(results.every((r) => IOS_IDS.includes(r.id)), "results come from the BM25 arm only");
+});
+
+test("--mode semantic runs dense only and skips BM25", async () => {
+  const { searcher, calls } = makeModeSearcher();
+  const results = await searcher.search("q", { mode: "semantic", limit: 5 });
+  assert.equal(calls.embed, 1, "semantic mode embeds the query");
+  assert.equal(calls.dense, 1, "semantic mode runs dense search");
+  assert.equal(calls.bm25, 0, "semantic mode must not run BM25");
+  assert.ok(results.every((r) => ANDROID_IDS.includes(r.id)), "results come from the dense arm only");
+});
+
+test("hybrid (default) runs both retrievers", async () => {
+  const { searcher, calls } = makeModeSearcher();
+  await searcher.search("q", { limit: 5 });
+  assert.equal(calls.dense, 1, "hybrid runs dense");
+  assert.equal(calls.bm25, 1, "hybrid runs BM25");
+  assert.equal(calls.embed, 1, "hybrid embeds the query");
+});

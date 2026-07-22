@@ -4727,10 +4727,11 @@ var HybridSearch = class {
   cfg;
   async search(query, options = {}) {
     const limit = options.limit ?? 5;
+    const mode = options.mode ?? "hybrid";
     const repoIds = this.resolveRepoIds(options.repos);
     if (repoIds && repoIds.length === 0) return [];
-    const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
-    return this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds);
+    const [queryVec] = await this.embedQueries([query], mode);
+    return this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
   }
   /**
    * Run a separate RRF pass per repo and return one ranked list per repo.
@@ -4740,12 +4741,13 @@ var HybridSearch = class {
    */
   async searchPerRepo(query, options = {}) {
     const limit = options.limit ?? 5;
+    const mode = options.mode ?? "hybrid";
     const repos2 = this.resolveNamedRepos(options.repos);
     if (repos2.length === 0) return [];
-    const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
+    const [queryVec] = await this.embedQueries([query], mode);
     return repos2.map((repo) => ({
       repo,
-      results: this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id])
+      results: this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode)
     }));
   }
   /**
@@ -4757,10 +4759,11 @@ var HybridSearch = class {
   async searchMulti(queries, options = {}) {
     if (queries.length === 0) return [];
     const limit = options.limit ?? 5;
+    const mode = options.mode ?? "hybrid";
     const repoIds = this.resolveRepoIds(options.repos);
     if (repoIds && repoIds.length === 0) return [];
-    const vecs = await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
-    return this.runRRFMulti(queries.map((text, i) => ({ text, vec: vecs[i] })), limit, repoIds);
+    const vecs = await this.embedQueries(queries, mode);
+    return this.runRRFMulti(queries.map((text, i) => ({ text, vec: vecs[i] })), limit, repoIds, mode);
   }
   /**
    * Multi-query search with per-repo balancing: combines `searchMulti`'s query
@@ -4772,11 +4775,12 @@ var HybridSearch = class {
   async searchMultiPerRepo(queries, options = {}) {
     if (queries.length === 0) return [];
     const limit = options.limit ?? 5;
+    const mode = options.mode ?? "hybrid";
     const repos2 = this.resolveNamedRepos(options.repos);
     if (repos2.length === 0) return [];
-    const vecs = await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+    const vecs = await this.embedQueries(queries, mode);
     const pairs = queries.map((text, i) => ({ text, vec: vecs[i] }));
-    return repos2.map((repo) => ({ repo, results: this.runRRFMulti(pairs, limit, [repo.id]) }));
+    return repos2.map((repo) => ({ repo, results: this.runRRFMulti(pairs, limit, [repo.id], mode) }));
   }
   /**
    * Core RRF pipeline: accepts one or more (text, vec) pairs and fuses all their
@@ -4784,13 +4788,15 @@ var HybridSearch = class {
    * (same chunkId accumulates contributions from every query). Path-weighted and
    * capped to maxPerFile chunks per file.
    */
-  runRRFMulti(queries, limit, repoIds) {
+  runRRFMulti(queries, limit, repoIds, mode = "hybrid") {
     const k = Math.max(this.cfg.search.candidates, limit);
     const rrfK = this.cfg.search.rrfK;
+    const useDense = mode !== "keyword";
+    const useSparse = mode !== "semantic";
     const fused = /* @__PURE__ */ new Map();
     for (const { text, vec } of queries) {
-      const dense = this.store.denseSearch(vec, k, repoIds);
-      const sparse = this.store.bm25Search(text, k, repoIds);
+      const dense = useDense && vec ? this.store.denseSearch(vec, k, repoIds) : [];
+      const sparse = useSparse ? this.store.bm25Search(text, k, repoIds) : [];
       dense.forEach((hit, i) => {
         const rank = i + 1;
         const e = fused.get(hit.chunkId) ?? { score: 0 };
@@ -4825,6 +4831,16 @@ var HybridSearch = class {
       if (results.length >= limit) break;
     }
     return results;
+  }
+  /**
+   * Embed the queries for the dense arm, honoring the search mode. In
+   * `keyword` mode no vectors are needed, so we skip the embedder entirely —
+   * that avoids loading the MLX model at all, making keyword search fast and
+   * usable even when the runtime is cold. Returns undefined vectors in that case.
+   */
+  async embedQueries(queries, mode) {
+    if (mode === "keyword") return queries.map(() => void 0);
+    return this.embedder.embed(queries.map((q) => this.formatQuery(q)));
   }
   formatQuery(query) {
     const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
@@ -5458,11 +5474,15 @@ program2.command("index").description("Index one or more repositories. Increment
     seekr.close();
   }
 });
-program2.command("search").description("Hybrid semantic search across the index.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("--json", "output JSON (slim by default; add --full for full chunk bodies, --debug for raw objects)").option("--full", "include full chunk bodies in output (default: a snippet)").option("--debug", "emit raw result objects including internal ranking fields (implies --json)").action(async (queryParts, opts) => {
+program2.command("search").description("Hybrid semantic search across the index.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--json", "output JSON (slim by default; add --full for full chunk bodies, --debug for raw objects)").option("--full", "include full chunk bodies in output (default: a snippet)").option("--debug", "emit raw result objects including internal ranking fields (implies --json)").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
+    const mode = opts.mode;
+    if (mode !== "hybrid" && mode !== "semantic" && mode !== "keyword") {
+      fail(`invalid --mode "${opts.mode}" (expected: hybrid, semantic, or keyword)`);
+    }
     const r = seekr.searchReadiness();
-    if (r.code !== 0) {
+    if (r.code !== 0 && !(mode === "keyword" && r.code === 20)) {
       process.exitCode = r.code;
       if (opts.json || opts.debug) {
         console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
@@ -5478,7 +5498,7 @@ program2.command("search").description("Hybrid semantic search across the index.
     const multiQuery = extraQueries.length > 0;
     const multiRepo = (opts.repo?.length ?? 0) > 1;
     if (multiRepo) {
-      const grouped = multiQuery ? await seekr.searchMultiPerRepo(allQueries, { limit: opts.limit, repos: opts.repo }) : await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo });
+      const grouped = multiQuery ? await seekr.searchMultiPerRepo(allQueries, { limit: opts.limit, repos: opts.repo, mode }) : await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
       if (useJson) {
         const out = grouped.map((g) => ({
           repo: { name: g.repo.name, path: g.repo.path },
@@ -5489,7 +5509,7 @@ program2.command("search").description("Hybrid semantic search across the index.
         printPerRepoResults(primaryQuery, grouped, opts.full ?? false);
       }
     } else if (multiQuery) {
-      const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo });
+      const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo, mode });
       if (useJson) {
         const out = opts.debug ? results : results.map((r2) => toJsonResult(r2, { full: opts.full }));
         console.log(JSON.stringify(out, null, 2));
@@ -5497,7 +5517,7 @@ program2.command("search").description("Hybrid semantic search across the index.
         printResults(primaryQuery, results, opts.full ?? false);
       }
     } else {
-      const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo });
+      const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
       if (useJson) {
         const out = opts.debug ? results : results.map((r2) => toJsonResult(r2, { full: opts.full }));
         console.log(JSON.stringify(out, null, 2));

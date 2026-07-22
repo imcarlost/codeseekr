@@ -2,10 +2,19 @@ import type { EmbeddingProvider, CodeseekrConfig, SearchResult, Repo, RepoResult
 import type { Store } from "../storage/store.js";
 import { resolvePromptStyle, formatQueryText } from "../embedding/promptStyle.js";
 
+/**
+ * Which retrievers to run. `hybrid` (default) fuses both arms via RRF;
+ * `semantic` runs only the dense vector arm; `keyword` runs only the sparse
+ * BM25 arm and skips embedding entirely (no model load).
+ */
+export type SearchMode = "hybrid" | "semantic" | "keyword";
+
 export interface SearchOptions {
   limit?: number;
   /** Restrict to these repo names; empty/undefined searches all repos. */
   repos?: string[];
+  /** Force a single retriever instead of the default hybrid fusion. */
+  mode?: SearchMode;
 }
 
 /**
@@ -22,11 +31,12 @@ export class HybridSearch {
 
   async search(query: string, options: SearchOptions = {}): Promise<SearchResult[]> {
     const limit = options.limit ?? 5;
+    const mode = options.mode ?? "hybrid";
     const repoIds = this.resolveRepoIds(options.repos);
     if (repoIds && repoIds.length === 0) return [];
 
-    const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
-    return this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds);
+    const [queryVec] = await this.embedQueries([query], mode);
+    return this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
   }
 
   /**
@@ -37,13 +47,14 @@ export class HybridSearch {
    */
   async searchPerRepo(query: string, options: SearchOptions = {}): Promise<RepoResults[]> {
     const limit = options.limit ?? 5;
+    const mode = options.mode ?? "hybrid";
     const repos = this.resolveNamedRepos(options.repos);
     if (repos.length === 0) return [];
 
-    const [queryVec] = await this.embedder.embed([this.formatQuery(query)]);
+    const [queryVec] = await this.embedQueries([query], mode);
     return repos.map((repo) => ({
       repo,
-      results: this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id]),
+      results: this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode),
     }));
   }
 
@@ -56,11 +67,12 @@ export class HybridSearch {
   async searchMulti(queries: string[], options: SearchOptions = {}): Promise<SearchResult[]> {
     if (queries.length === 0) return [];
     const limit = options.limit ?? 5;
+    const mode = options.mode ?? "hybrid";
     const repoIds = this.resolveRepoIds(options.repos);
     if (repoIds && repoIds.length === 0) return [];
 
-    const vecs = await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
-    return this.runRRFMulti(queries.map((text, i) => ({ text, vec: vecs[i] })), limit, repoIds);
+    const vecs = await this.embedQueries(queries, mode);
+    return this.runRRFMulti(queries.map((text, i) => ({ text, vec: vecs[i] })), limit, repoIds, mode);
   }
 
   /**
@@ -73,12 +85,13 @@ export class HybridSearch {
   async searchMultiPerRepo(queries: string[], options: SearchOptions = {}): Promise<RepoResults[]> {
     if (queries.length === 0) return [];
     const limit = options.limit ?? 5;
+    const mode = options.mode ?? "hybrid";
     const repos = this.resolveNamedRepos(options.repos);
     if (repos.length === 0) return [];
 
-    const vecs = await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+    const vecs = await this.embedQueries(queries, mode);
     const pairs = queries.map((text, i) => ({ text, vec: vecs[i] }));
-    return repos.map((repo) => ({ repo, results: this.runRRFMulti(pairs, limit, [repo.id]) }));
+    return repos.map((repo) => ({ repo, results: this.runRRFMulti(pairs, limit, [repo.id], mode) }));
   }
 
   /**
@@ -88,18 +101,21 @@ export class HybridSearch {
    * capped to maxPerFile chunks per file.
    */
   private runRRFMulti(
-    queries: Array<{ text: string; vec: number[] }>,
+    queries: Array<{ text: string; vec?: number[] }>,
     limit: number,
     repoIds: number[] | undefined,
+    mode: SearchMode = "hybrid",
   ): SearchResult[] {
     const k = Math.max(this.cfg.search.candidates, limit);
     const rrfK = this.cfg.search.rrfK;
+    const useDense = mode !== "keyword";
+    const useSparse = mode !== "semantic";
 
     const fused = new Map<number, { score: number; denseRank?: number; bm25Rank?: number }>();
 
     for (const { text, vec } of queries) {
-      const dense = this.store.denseSearch(vec, k, repoIds);
-      const sparse = this.store.bm25Search(text, k, repoIds);
+      const dense = useDense && vec ? this.store.denseSearch(vec, k, repoIds) : [];
+      const sparse = useSparse ? this.store.bm25Search(text, k, repoIds) : [];
 
       dense.forEach((hit, i) => {
         const rank = i + 1;
@@ -141,6 +157,17 @@ export class HybridSearch {
       if (results.length >= limit) break;
     }
     return results;
+  }
+
+  /**
+   * Embed the queries for the dense arm, honoring the search mode. In
+   * `keyword` mode no vectors are needed, so we skip the embedder entirely —
+   * that avoids loading the MLX model at all, making keyword search fast and
+   * usable even when the runtime is cold. Returns undefined vectors in that case.
+   */
+  private async embedQueries(queries: string[], mode: SearchMode): Promise<(number[] | undefined)[]> {
+    if (mode === "keyword") return queries.map(() => undefined);
+    return this.embedder.embed(queries.map((q) => this.formatQuery(q)));
   }
 
   private formatQuery(query: string): string {

@@ -56,6 +56,16 @@ test("SKILL.md: new commands (outline, link) and flags (-q, --debug) are in cli.
   assert.ok(cliSrc.includes('.command("link"'), 'cli.ts missing "link" command');
   assert.ok(cliSrc.includes("--debug"), 'cli.ts missing --debug flag');
   assert.ok(cliSrc.includes('"-q, --query'), 'cli.ts missing -q/--query flag');
+  assert.ok(cliSrc.includes('"-m, --mode'), 'cli.ts missing -m/--mode flag');
+});
+
+test("SKILL.md: documents --mode and the CLI accepts the three modes it advertises", () => {
+  assert.ok(/--mode/.test(SKILL), "SKILL should document --mode");
+  const cliSrc = fs.readFileSync(path.join(root, "src/cli.ts"), "utf8");
+  for (const mode of ["hybrid", "semantic", "keyword"]) {
+    assert.ok(SKILL.includes(mode), `SKILL should mention the "${mode}" mode`);
+    assert.ok(cliSrc.includes(`"${mode}"`), `cli.ts should validate the "${mode}" mode`);
+  }
 });
 
 test("SKILL.md: JSON shape documents slim fields (no score/denseRank/bm25Rank/repoId)", () => {

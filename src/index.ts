@@ -13,7 +13,7 @@ import { socketPathFor } from "./embedding/warmSocket.js";
 export * from "./types.js";
 export { loadConfig, dbPath } from "./config.js";
 export type { IndexResult, DriftResult, IndexProgress, ProgressFn } from "./indexer/indexer.js";
-export type { SearchOptions } from "./search/hybrid.js";
+export type { SearchOptions, SearchMode } from "./search/hybrid.js";
 
 /** A machine-readable snapshot of the index for agents (`status --json`). */
 export interface StatusReport {
