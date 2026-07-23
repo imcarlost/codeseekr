@@ -24,7 +24,7 @@ codeseekr index ~/work/ios-app --skip-ext swift m h   # same thing
 
 Each path is registered as a repo under its directory basename. Indexing is **incremental** (only changed files are re-processed, deleted files are pruned), so re-running is always safe and cheap. See [Storage & Indexing](../architecture/storage-and-indexing.md).
 
-Indexing runs in **two phases**: a fast structural pass (parse + BM25 + symbol/call tables, no model load), then the embedding pass. If the runtime isn't provisioned, `index` still completes phase 1, warns, and exits `20` — keyword search, `callers`, and `outline` all work from that point; run `setup` then `index` again to embed. The embedding pass is resumable and consults a global embed cache, so `--force`, file renames, and upgrades never re-embed text already embedded under the current model.
+Indexing runs in **two phases**: a fast structural pass (parse + BM25 + symbol/call tables, no model load), then the embedding pass. If the runtime isn't provisioned, `index` still completes phase 1, warns, and exits `20` — keyword search works from that point; run `setup` then `index` again to embed. The embedding pass is resumable and consults a global embed cache, so `--force`, file renames, and upgrades never re-embed text already embedded under the current model.
 
 | Flag | Meaning |
 | ---- | ------- |
@@ -64,31 +64,7 @@ How hits are ranked is covered in [Retrieval](../architecture/retrieval.md).
 
 On an index whose embedding pass hasn't finished, search degrades to BM25-only and prints `mode: keyword-only` to stderr (stdout `--json` stays clean).
 
-## Search by example: `similar` and `dupes`
-
-```bash
-codeseekr similar src/utils/backoff.ts:12-40          # is there already a util for this?
-codeseekr similar Pin/PinViewModel.kt:1-60 --repo ios # cross-platform twin in another repo
-codeseekr similar --text "fun retry(n: Int)"          # inline snippet
-codeseekr dupes --repo api --json                     # near-dupe report (no model load)
-git diff main | codeseekr dupes --diff                # PR hook: added code that already exists
-```
-
-`similar` embeds the input and returns its dense vector neighborhood (the input's own chunk is excluded; `--threshold` gates similarity, default 0.5). `dupes` is a batch near-neighbor scan over the stored vectors — same-repo pairs are duplicates, cross-repo pairs are twins; `--diff` reads a unified diff on stdin and flags added blocks with ≥ 0.9 similarity to indexed code. Both require embeddings and fail with a clear message on a keyword-only index.
-
-## Structural queries
-
-`callers`, `graph`, and `outline` read the symbol/call tables written during phase 1. None load the embedding model; all return instantly and work on a half-built index. `callers` and `graph` exit `30` with `{ "error": "structural data missing", "next": "codeseekr reindex" }` when the index predates structural extraction — the fix is `reindex`, not re-adding repos.
-
-```bash
-codeseekr callers verifyJwt --json            # who calls it, grouped, heaviest first
-codeseekr graph verifyJwt -d 2 --json         # transitive: who calls the callers too
-codeseekr outline src/auth.ts --repo api      # chunk map of one file: kind, symbol, lines
-```
-
-`graph` is `callers` applied recursively (`-d`/`--depth` hops, 1-4, default 2). Call edges are name-based, so ambiguity compounds per hop; the traversal guards against that instead of pretending precision: a caller whose leaf name has many definitions is marked `ambiguous` and not expanded, each symbol is expanded once (`repeat` elsewhere, which also terminates cycles), and `--per-node` (default 5) / `--max-nodes` (default 50) cap the output. A `depth` marker on a frontier node means verified-more-beyond, not maybe.
-
-(The former `symbols` and `context` verbs were retired: symbol lookup is a `search --mode keyword` away, and the 1-hop blast radius now ships inside every `search` result.)
+The structural symbol/call tables written during phase 1 power the graph fusion inside every `search` result — production callers, resolved callees, other definitions of the same name, and test coverage — with no model load. (The former standalone `symbols`, `context`, `callers`, `graph`, `outline`, `similar`, and `dupes` verbs were retired: symbol lookup is a `search --mode keyword` away, and the 1-hop blast radius now ships inside every `search` result.)
 
 ## Managing the index
 

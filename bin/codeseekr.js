@@ -970,8 +970,8 @@ var require_command = __commonJS({
   "node_modules/commander/lib/command.js"(exports) {
     var EventEmitter = __require("node:events").EventEmitter;
     var childProcess = __require("node:child_process");
-    var path11 = __require("node:path");
-    var fs10 = __require("node:fs");
+    var path10 = __require("node:path");
+    var fs9 = __require("node:fs");
     var process2 = __require("node:process");
     var { Argument: Argument2, humanReadableArgName } = require_argument();
     var { CommanderError: CommanderError2 } = require_error();
@@ -1903,11 +1903,11 @@ Expecting one of '${allowedValues.join("', '")}'`);
         let launchWithNode = false;
         const sourceExt = [".js", ".ts", ".tsx", ".mjs", ".cjs"];
         function findFile(baseDir, baseName) {
-          const localBin = path11.resolve(baseDir, baseName);
-          if (fs10.existsSync(localBin)) return localBin;
-          if (sourceExt.includes(path11.extname(baseName))) return void 0;
+          const localBin = path10.resolve(baseDir, baseName);
+          if (fs9.existsSync(localBin)) return localBin;
+          if (sourceExt.includes(path10.extname(baseName))) return void 0;
           const foundExt = sourceExt.find(
-            (ext) => fs10.existsSync(`${localBin}${ext}`)
+            (ext) => fs9.existsSync(`${localBin}${ext}`)
           );
           if (foundExt) return `${localBin}${foundExt}`;
           return void 0;
@@ -1919,21 +1919,21 @@ Expecting one of '${allowedValues.join("', '")}'`);
         if (this._scriptPath) {
           let resolvedScriptPath;
           try {
-            resolvedScriptPath = fs10.realpathSync(this._scriptPath);
+            resolvedScriptPath = fs9.realpathSync(this._scriptPath);
           } catch (err) {
             resolvedScriptPath = this._scriptPath;
           }
-          executableDir = path11.resolve(
-            path11.dirname(resolvedScriptPath),
+          executableDir = path10.resolve(
+            path10.dirname(resolvedScriptPath),
             executableDir
           );
         }
         if (executableDir) {
           let localFile = findFile(executableDir, executableFile);
           if (!localFile && !subcommand._executableFile && this._scriptPath) {
-            const legacyName = path11.basename(
+            const legacyName = path10.basename(
               this._scriptPath,
-              path11.extname(this._scriptPath)
+              path10.extname(this._scriptPath)
             );
             if (legacyName !== this._name) {
               localFile = findFile(
@@ -1944,7 +1944,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
           }
           executableFile = localFile || executableFile;
         }
-        launchWithNode = sourceExt.includes(path11.extname(executableFile));
+        launchWithNode = sourceExt.includes(path10.extname(executableFile));
         let proc;
         if (process2.platform !== "win32") {
           if (launchWithNode) {
@@ -2784,7 +2784,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
        * @return {Command}
        */
       nameFromFilename(filename) {
-        this._name = path11.basename(filename, path11.extname(filename));
+        this._name = path10.basename(filename, path10.extname(filename));
         return this;
       }
       /**
@@ -2798,9 +2798,9 @@ Expecting one of '${allowedValues.join("', '")}'`);
        * @param {string} [path]
        * @return {(string|null|Command)}
        */
-      executableDir(path12) {
-        if (path12 === void 0) return this._executableDir;
-        this._executableDir = path12;
+      executableDir(path11) {
+        if (path11 === void 0) return this._executableDir;
+        this._executableDir = path11;
         return this;
       }
       /**
@@ -3042,8 +3042,8 @@ if (!process.execArgv.includes("--liftoff-only")) {
 }
 
 // src/cli.ts
-import path10 from "node:path";
-import fs9 from "node:fs";
+import path9 from "node:path";
+import fs8 from "node:fs";
 import os2 from "node:os";
 import { readFileSync } from "node:fs";
 
@@ -3065,8 +3065,8 @@ var {
 } = import_index.default;
 
 // src/index.ts
-import fs8 from "node:fs";
-import path9 from "node:path";
+import fs7 from "node:fs";
+import path8 from "node:path";
 import { spawnSync as spawnSync3 } from "node:child_process";
 
 // src/config.ts
@@ -3089,11 +3089,9 @@ var DEFAULTS = {
     autoSetup: true,
     batchSize: 16,
     maxLength: 1024,
-    // Per-verb instruction channel (qwen-instruct style only): search retrieves
-    // code implementing described functionality; similar/dupes retrieve code
-    // equivalent to an example snippet.
+    // Instruction channel (qwen-instruct style only): search retrieves code
+    // implementing the described functionality.
     queryInstruction: "Given a code search query, retrieve code chunks implementing the described functionality",
-    similarInstruction: "Given a code snippet, retrieve code chunks that are functionally equivalent or closely related to it",
     promptStyle: "auto",
     warmServer: true,
     idleTimeoutMs: 18e4,
@@ -3779,8 +3777,8 @@ var Store = class {
   // ---- retrieval ----------------------------------------------------------
   /**
    * K nearest dense neighbors, optionally restricted to a set of repos. Accepts
-   * either a number[] query vector or an already-serialized float32 blob (the
-   * dupes scan feeds stored blobs back without a decode/re-encode round trip).
+   * either a number[] query vector or an already-serialized float32 blob (so a
+   * stored blob can be fed back without a decode/re-encode round trip).
    */
   denseSearch(queryVec, k, repoIds) {
     if (!this.vectorReady) return [];
@@ -3824,22 +3822,6 @@ var Store = class {
       return [];
     }
   }
-  /**
-   * Stream every embedded chunk (id, repo, relPath, embedding blob) in scope.
-   * Backs the dupes batch scan; an iterator, not an array, so a large index
-   * never materializes all blobs at once.
-   */
-  *iterateEmbedded(repoIds) {
-    if (!this.vectorReady) return;
-    const filter = repoIds && repoIds.length ? ` WHERE c.repo_id IN (${repoIds.map(() => "?").join(",")})` : "";
-    const stmt = this.db.prepare(
-      `SELECT v.chunk_id AS chunkId, c.repo_id AS repoId, c.rel_path AS relPath, c.symbol AS symbol, v.embedding AS embedding
-       FROM vec_chunks v JOIN chunks c ON c.id = v.chunk_id${filter}`
-    );
-    for (const row of stmt.iterate(...repoIds && repoIds.length ? repoIds : [])) {
-      yield { chunkId: row.chunkId, repoId: row.repoId, relPath: row.relPath, symbol: row.symbol ?? void 0, embedding: row.embedding };
-    }
-  }
   getChunks(ids) {
     const out = /* @__PURE__ */ new Map();
     if (ids.length === 0) return out;
@@ -3853,16 +3835,6 @@ var Store = class {
       out.set(row.id, this.rowToStoredChunk(row));
     }
     return out;
-  }
-  /** List all chunks for a single file, ordered by start line. */
-  getFileChunks(repoId, relPath) {
-    const rows = this.db.prepare(
-      `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM chunks c
-         JOIN repos r ON r.id = c.repo_id
-         WHERE c.repo_id = ? AND c.rel_path = ?
-         ORDER BY c.start_line`
-    ).all(repoId, relPath);
-    return rows.map((row) => this.rowToStoredChunk(row));
   }
   rowToStoredChunk(row) {
     return {
@@ -5924,325 +5896,7 @@ function toSymbolRef2(s) {
   };
 }
 
-// src/search/similar.ts
-import fs7 from "node:fs";
-import path8 from "node:path";
-var DEFAULT_LIMIT2 = 5;
-var DEFAULT_THRESHOLD = 0.5;
-var CANDIDATE_MULTIPLIER = 4;
-var SimilarUnavailableError = class extends Error {
-  constructor() {
-    super("similar requires embeddings \u2014 the index is keyword-only; run `codeseekr index` to finish phase 2");
-  }
-};
-function resolveTarget(store, target, cwd) {
-  let filePart = target;
-  let startLine;
-  let endLine;
-  const m = target.match(/^(.*):(\d+)(?:-(\d+))?$/);
-  if (m) {
-    filePart = m[1];
-    startLine = parseInt(m[2], 10);
-    endLine = m[3] ? parseInt(m[3], 10) : startLine;
-  }
-  const candidates = [];
-  if (path8.isAbsolute(filePart)) {
-    candidates.push({ absPath: filePart });
-  } else {
-    candidates.push({ absPath: path8.resolve(cwd, filePart) });
-  }
-  for (const repo of store.listRepos()) {
-    candidates.push({ absPath: path8.join(repo.path, filePart), repoId: repo.id, relPath: filePart });
-  }
-  for (const c2 of candidates) {
-    if (fs7.existsSync(c2.absPath)) {
-      if (c2.repoId === void 0) {
-        for (const repo of store.listRepos()) {
-          const rel = path8.relative(repo.path, c2.absPath);
-          if (!rel.startsWith("..") && !path8.isAbsolute(rel)) {
-            return { ...c2, repoId: repo.id, relPath: rel, startLine, endLine };
-          }
-        }
-      }
-      return { ...c2, startLine, endLine };
-    }
-  }
-  throw new Error(`cannot resolve "${filePart}" \u2014 not on disk relative to the cwd or any registered repo root`);
-}
-function readTarget(t) {
-  const lines = fs7.readFileSync(t.absPath, "utf8").split("\n");
-  const start = t.startLine ?? 1;
-  const end = Math.min(t.endLine ?? lines.length, lines.length);
-  return lines.slice(start - 1, end).join("\n");
-}
-async function similarSearch(store, embedder, cfg, input, opts = {}) {
-  if (!store.hasVectors) throw new SimilarUnavailableError();
-  const limit = opts.limit ?? DEFAULT_LIMIT2;
-  const threshold = opts.threshold ?? DEFAULT_THRESHOLD;
-  const repoIds = resolveRepoIds(store, opts.repos);
-  if (repoIds && repoIds.length === 0) return [];
-  const style = resolvePromptStyle(embedder.model, cfg.embedding.promptStyle);
-  const text = formatQueryText(input.text, style, cfg.embedding.similarInstruction);
-  const [vec] = await embedder.embed([text]);
-  assertDimsMatch(store, vec);
-  const hits = store.denseSearch(vec, limit * CANDIDATE_MULTIPLIER, repoIds);
-  const chunkMap = store.getChunks(hits.map((h) => h.chunkId));
-  const { maxPerFile } = cfg.search;
-  const perFile = /* @__PURE__ */ new Map();
-  const out = [];
-  for (const h of hits) {
-    const chunk = chunkMap.get(h.chunkId);
-    if (!chunk) continue;
-    const similarity = 1 - h.distance;
-    if (similarity < threshold) break;
-    if (isSelf2(chunk, input)) continue;
-    const fileKey = `${chunk.repoId} ${chunk.relPath}`;
-    const n = perFile.get(fileKey) ?? 0;
-    if (n >= maxPerFile) continue;
-    perFile.set(fileKey, n + 1);
-    out.push({ ...chunk, similarity });
-    if (out.length >= limit) break;
-  }
-  return out;
-}
-function assertDimsMatch(store, vec) {
-  if (vec.length !== store.embeddingDims) {
-    throw new Error(
-      `index was embedded with a different model (${store.embeddingDims}-dim vs ${vec.length}-dim) \u2014 run \`codeseekr reset\`, then re-index`
-    );
-  }
-}
-function isSelf2(chunk, input) {
-  const s = input.source;
-  if (!s) return false;
-  if (s.repoId !== void 0 && chunk.repoId !== s.repoId) return false;
-  if (chunk.relPath !== s.relPath) return false;
-  return chunk.startLine <= s.endLine && chunk.endLine >= s.startLine;
-}
-function resolveRepoIds(store, names) {
-  if (!names || names.length === 0) return void 0;
-  const ids = [];
-  for (const n of names) {
-    const repo = store.getRepoByName(n) ?? store.getRepoByPath(n);
-    if (repo) ids.push(repo.id);
-  }
-  return ids;
-}
-
-// src/search/dupes.ts
-var DEFAULT_THRESHOLD2 = 0.88;
-var DEFAULT_LIMIT3 = 50;
-var DIFF_THRESHOLD = 0.9;
-var MIN_BLOCK_LINES = 3;
-var MIN_BLOCK_CHARS = 80;
-function dupesReport(store, opts = {}) {
-  if (!store.hasVectors) throw new SimilarUnavailableError();
-  const threshold = opts.threshold ?? DEFAULT_THRESHOLD2;
-  const limit = opts.limit ?? DEFAULT_LIMIT3;
-  const repoIds = resolveRepoIds2(store, opts.repos);
-  const seen = /* @__PURE__ */ new Set();
-  const pairs = [];
-  for (const row of store.iterateEmbedded(repoIds)) {
-    if (pathClass(row.relPath) !== "src") continue;
-    const hits = store.denseSearch(row.embedding, 6, repoIds);
-    for (const h of hits) {
-      if (h.chunkId === row.chunkId) continue;
-      const similarity = 1 - h.distance;
-      if (similarity < threshold) break;
-      const key = row.chunkId < h.chunkId ? `${row.chunkId}:${h.chunkId}` : `${h.chunkId}:${row.chunkId}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const chunks = store.getChunks([row.chunkId, h.chunkId]);
-      const a = chunks.get(row.chunkId);
-      const b = chunks.get(h.chunkId);
-      if (!a || !b) continue;
-      if (pathClass(b.relPath) !== "src") continue;
-      if (a.repoId === b.repoId && a.relPath === b.relPath) continue;
-      pairs.push({
-        kind: a.repoId === b.repoId ? "duplicate" : "twin",
-        similarity,
-        a: toRef(a),
-        b: toRef(b)
-      });
-    }
-  }
-  pairs.sort((x, y) => y.similarity - x.similarity);
-  return pairs.slice(0, limit);
-}
-async function dupesDiff(store, embedder, cfg, diffText, opts = {}) {
-  if (!store.hasVectors) throw new SimilarUnavailableError();
-  const threshold = opts.threshold ?? DIFF_THRESHOLD;
-  const repoIds = resolveRepoIds2(store, opts.repos);
-  const blocks = addedBlocks(diffText);
-  if (blocks.length === 0) return [];
-  const style = resolvePromptStyle(embedder.model, cfg.embedding.promptStyle);
-  const texts = blocks.map((b) => formatQueryText(b.text, style, cfg.embedding.similarInstruction));
-  const vectors = await embedder.embed(texts);
-  if (vectors[0]) assertDimsMatch(store, vectors[0]);
-  const out = [];
-  for (let i = 0; i < blocks.length; i++) {
-    const hits = store.denseSearch(vectors[i], 3, repoIds);
-    for (const h of hits) {
-      const similarity = 1 - h.distance;
-      if (similarity < threshold) break;
-      const chunk = store.getChunks([h.chunkId]).get(h.chunkId);
-      if (!chunk) continue;
-      if (blocks[i].file.endsWith(chunk.relPath) || chunk.relPath.endsWith(blocks[i].file)) continue;
-      out.push({
-        file: blocks[i].file,
-        startLine: blocks[i].startLine,
-        endLine: blocks[i].endLine,
-        existing: { ...toRef(chunk), similarity }
-      });
-    }
-  }
-  out.sort((x, y) => y.existing.similarity - x.existing.similarity);
-  return out.slice(0, opts.limit ?? DEFAULT_LIMIT3);
-}
-function addedBlocks(diffText) {
-  const out = [];
-  let file = "";
-  let newLine = 0;
-  let run2 = [];
-  let runStart = 0;
-  const flush = () => {
-    if (run2.length >= MIN_BLOCK_LINES && run2.join("\n").trim().length >= MIN_BLOCK_CHARS) {
-      out.push({ file, startLine: runStart, endLine: runStart + run2.length - 1, text: run2.join("\n") });
-    }
-    run2 = [];
-  };
-  for (const line of diffText.split("\n")) {
-    if (line.startsWith("+++ ")) {
-      flush();
-      file = line.slice(4).replace(/^b\//, "").trim();
-    } else if (line.startsWith("@@")) {
-      flush();
-      const m = line.match(/\+(\d+)/);
-      newLine = m ? parseInt(m[1], 10) : 0;
-    } else if (line.startsWith("+")) {
-      if (run2.length === 0) runStart = newLine;
-      run2.push(line.slice(1));
-      newLine++;
-    } else {
-      flush();
-      if (!line.startsWith("-") && !line.startsWith("\\")) newLine++;
-    }
-  }
-  flush();
-  return out;
-}
-function toRef(c2) {
-  return {
-    repo: c2.repoName,
-    relPath: c2.relPath,
-    absPath: c2.absPath,
-    startLine: c2.startLine,
-    endLine: c2.endLine,
-    ...c2.symbol ? { symbol: c2.symbol } : {}
-  };
-}
-function resolveRepoIds2(store, names) {
-  if (!names || names.length === 0) return void 0;
-  const ids = [];
-  for (const n of names) {
-    const repo = store.getRepoByName(n) ?? store.getRepoByPath(n);
-    if (repo) ids.push(repo.id);
-  }
-  return ids;
-}
-
-// src/search/graph.ts
-var DEFAULT_DEPTH = 2;
-var MAX_DEPTH = 4;
-var DEFAULT_PER_NODE = 5;
-var DEFAULT_MAX_NODES = 50;
-var DEFAULT_AMBIGUITY_CAP = 3;
-var DEFINITIONS_SHOWN = 10;
-function buildCallerGraph(store, name, opts = {}) {
-  const depth = clamp(opts.depth ?? DEFAULT_DEPTH, 1, MAX_DEPTH);
-  const perNode = Math.max(opts.perNode ?? DEFAULT_PER_NODE, 1);
-  const maxNodes = Math.max(opts.maxNodes ?? DEFAULT_MAX_NODES, 1);
-  const ambiguityCap = Math.max(opts.ambiguityCap ?? DEFAULT_AMBIGUITY_CAP, 1);
-  const repoIds = opts.repoIds;
-  const leaf = name.split(".").pop();
-  let definitions = store.getSymbolsByName(leaf, repoIds, DEFINITIONS_SHOWN);
-  if (name.includes(".")) {
-    definitions = definitions.filter((d) => d.namePath === name || d.namePath.endsWith(`.${name}`));
-  }
-  const expandedLeafs = /* @__PURE__ */ new Set([leaf]);
-  let nodes = 0;
-  let budgetHit = false;
-  const expand = (calleeLeaf2, level) => {
-    const groups = store.getCallersOf(calleeLeaf2, repoIds, perNode + 1);
-    const truncated = groups.length > perNode;
-    const children = [];
-    for (const g of groups.slice(0, perNode)) {
-      if (nodes >= maxNodes) {
-        budgetHit = true;
-        break;
-      }
-      nodes++;
-      const node = {
-        callerNamePath: g.callerNamePath,
-        relPath: g.relPath,
-        absPath: g.absPath,
-        repoName: g.repoName,
-        line: g.line,
-        count: g.count,
-        depth: level,
-        children: []
-      };
-      children.push(node);
-      const callerLeaf = g.callerNamePath?.split(".").pop();
-      if (!callerLeaf) {
-        node.stop = "top-level";
-        continue;
-      }
-      if (expandedLeafs.has(callerLeaf)) {
-        node.stop = "repeat";
-        continue;
-      }
-      if (nodes >= maxNodes) {
-        node.stop = "budget";
-        budgetHit = true;
-        continue;
-      }
-      const defs = store.getSymbolsByName(callerLeaf, repoIds, ambiguityCap + 1);
-      node.definitions = defs.length;
-      if (defs.length > ambiguityCap) {
-        node.stop = "ambiguous";
-        continue;
-      }
-      if (level >= depth) {
-        if (store.getCallersOf(callerLeaf, repoIds, 1).length > 0) node.stop = "depth";
-        continue;
-      }
-      expandedLeafs.add(callerLeaf);
-      const r = expand(callerLeaf, level + 1);
-      node.children = r.children;
-      if (r.truncated) node.truncated = true;
-    }
-    return { children, truncated };
-  };
-  const root = expand(leaf, 1);
-  return {
-    callee: leaf,
-    definitions,
-    roots: root.children,
-    nodes,
-    truncated: budgetHit || root.truncated
-  };
-}
-function clamp(n, lo, hi) {
-  return Math.min(Math.max(n, lo), hi);
-}
-
 // src/index.ts
-function globToRegExp(glob) {
-  const esc = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  const body = esc.replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/ /g, ".*");
-  return new RegExp(`^${body}$`);
-}
 var Codeseekr = class {
   config;
   store;
@@ -6348,26 +6002,6 @@ var Codeseekr = class {
   context(query, options) {
     return buildContext(this.store, this.searcher, query, options);
   }
-  /**
-   * Search by example: dense-only neighborhood of a snippet or file:lines
-   * range. Point `repos` at another repo for cross-platform twins.
-   */
-  similar(input, options) {
-    return similarSearch(this.store, this.embedder, this.config, input, options);
-  }
-  /** Resolve a `file[:start-end]` target against the cwd and registered repos. */
-  resolveSimilarTarget(target, cwd = process.cwd()) {
-    const t = resolveTarget(this.store, target, cwd);
-    return { ...t, text: readTarget(t) };
-  }
-  /** Batch near-dupe / cross-repo twin report over the existing vectors (no model load). */
-  dupes(options) {
-    return dupesReport(this.store, options);
-  }
-  /** PR hook: flag added hunks in a unified diff that already exist in the index. */
-  dupesForDiff(diffText, options) {
-    return dupesDiff(this.store, this.embedder, this.config, diffText, options);
-  }
   /** Structural symbol listing (no model load). Pattern: exact leaf/namePath; contains % = SQL LIKE. */
   symbols(pattern, opts = {}) {
     return this.store.querySymbols({
@@ -6379,43 +6013,6 @@ var Codeseekr = class {
       limit: opts.limit ?? 50
     });
   }
-  /**
-   * Grouped callers of a symbol (no model load). Dotted input: the leaf matches
-   * call edges; the full path additionally filters which definitions are shown.
-   */
-  callers(name, opts = {}) {
-    const limit = opts.limit ?? 20;
-    const leaf = name.split(".").pop();
-    const repoIds = this.repoIdsOrUndefined(opts.repos);
-    let definitions = this.store.getSymbolsByName(leaf, repoIds, limit);
-    if (name.includes(".")) {
-      definitions = definitions.filter((d) => d.namePath === name || d.namePath.endsWith(`.${name}`));
-    }
-    let callers = this.store.getCallersOf(leaf, repoIds, opts.pathGlob ? limit * 4 : limit);
-    if (opts.pathGlob) {
-      const re = globToRegExp(opts.pathGlob);
-      callers = callers.filter((g) => re.test(g.relPath)).slice(0, limit);
-    }
-    return { callee: leaf, definitions, callers };
-  }
-  /**
-   * Transitive caller graph (no model load): `callers` applied recursively,
-   * with ambiguity/repeat/depth guards so name-global edges don't compound
-   * into confidently wrong paths. Dotted input filters the definitions shown;
-   * the traversal always runs on the leaf (edges are leaf-name-global).
-   */
-  graph(name, opts = {}) {
-    return buildCallerGraph(this.store, name, {
-      repoIds: this.repoIdsOrUndefined(opts.repos),
-      depth: opts.depth,
-      perNode: opts.perNode,
-      maxNodes: opts.maxNodes
-    });
-  }
-  /** Whether structural (symbols/call_edges) data exists for the given repos. */
-  hasStructuralData(repos2) {
-    return this.store.hasStructuralData(this.repoIdsOrUndefined(repos2));
-  }
   repoIdsOrUndefined(names) {
     if (!names || names.length === 0) return void 0;
     return this.resolveRepos(names).map((r) => r.id);
@@ -6424,12 +6021,6 @@ var Codeseekr = class {
   getChunks(ids) {
     const map = this.store.getChunks(ids);
     return ids.map((id) => map.get(id)).filter((c2) => c2 !== void 0);
-  }
-  /** List all indexed chunks for a file, ordered by start line. Resolves repo by name or path. */
-  getFileChunks(repoNameOrPath, relPath) {
-    const repo = this.store.getRepoByName(repoNameOrPath) ?? this.store.getRepoByPath(repoNameOrPath);
-    if (!repo) return [];
-    return this.store.getFileChunks(repo.id, relPath);
   }
   listRepos() {
     return this.store.listRepos();
@@ -6496,9 +6087,9 @@ var Codeseekr = class {
     return {
       runtimeReady: this.runtimeReady(),
       isIndexed: s.chunks > 0,
-      repos: this.store.repoStats().map(({ name, path: path11, files, chunks, lastIndexedAt }) => ({
+      repos: this.store.repoStats().map(({ name, path: path10, files, chunks, lastIndexedAt }) => ({
         name,
-        path: path11,
+        path: path10,
         files,
         chunks,
         lastIndexedAt
@@ -6519,7 +6110,7 @@ var Codeseekr = class {
   staleDaemonSockets() {
     const expected = socketPathFor(this.config.dataDir, this.config.embedding.model);
     try {
-      return fs8.readdirSync(this.config.dataDir).filter((f) => /^embed-[0-9a-f]{8}\.sock$/.test(f)).map((f) => path9.join(this.config.dataDir, f)).filter((p) => p !== expected);
+      return fs7.readdirSync(this.config.dataDir).filter((f) => /^embed-[0-9a-f]{8}\.sock$/.test(f)).map((f) => path8.join(this.config.dataDir, f)).filter((p) => p !== expected);
     } catch {
       return [];
     }
@@ -6542,7 +6133,7 @@ var Codeseekr = class {
         }
       }
       try {
-        fs8.unlinkSync(sock);
+        fs7.unlinkSync(sock);
       } catch {
       }
       cleaned++;
@@ -6802,7 +6393,7 @@ var IndexDashboard = class {
     const endpoint = this.opts.healthUrl ? `${this.opts.endpoint} ${this.healthDot()}` : this.opts.endpoint;
     const phaseLabel = embedding ? "phase 2 \xB7 embedding" : "phase 1 \xB7 structure";
     const header = `${spin} ${c.bold(p?.repo ?? "\u2026")}  ${c.dim("\xB7")}  ${c.yellow(phaseLabel)}  ${c.dim("\xB7")}  ${this.opts.provider} ${c.cyan(this.opts.model)}  ${c.dim("\xB7")}  ${endpoint}`;
-    const barW = clamp2(cols - 34, 12, 32);
+    const barW = clamp(cols - 34, 12, 32);
     const filled = Math.round(pct * barW);
     const bar = c.cyan(BAR_FILL.repeat(filled)) + c.dim(BAR_EMPTY.repeat(barW - filled));
     const barLine = `  ${bar} ${c.bold(`${Math.round(pct * 100)}%`)}  ${c.dim(`${fmtNum(done)}/${fmtNum(total)} ${unit}`)}`;
@@ -6835,7 +6426,7 @@ var IndexDashboard = class {
     );
   }
 };
-function clamp2(n, lo, hi) {
+function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
 }
 function fmtNum(n) {
@@ -6994,7 +6585,7 @@ program2.command("index").description("Index one or more repositories. Increment
     }
     dash.start();
     for (const target of targets) {
-      dash.log(`Indexing ${path10.resolve(target)} \u2026`);
+      dash.log(`Indexing ${path9.resolve(target)} \u2026`);
       const r2 = await seekr.indexRepo(target, {
         name: opts.name,
         force: opts.force,
@@ -7054,118 +6645,6 @@ program2.command("search").description("Graph-fused semantic search: symbol-comp
       console.log(JSON.stringify(fused, (k, v) => k === "score" ? void 0 : v, 2));
     } else {
       console.log(formatFused(fused));
-    }
-  } catch (err) {
-    fail(err.message);
-  } finally {
-    seekr.close();
-  }
-});
-program2.command("similar").description("Search by example: the vector neighborhood of a snippet or file:lines range. Point --repo at another repo to find cross-platform twins.").argument("[target]", "file[:start-end] \u2014 path is cwd-relative, absolute, or repo-relative (omit with --text)").option("--text <snippet>", "inline snippet instead of a file target").option("-r, --repo <names...>", "restrict to these repo names (e.g. the other platform's repo)").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("--threshold <f>", "minimum cosine similarity 0..1", (v) => parseFloat(v), 0.5).option("--full", "full chunk bodies (default: a snippet)").option("--json", "output JSON").option("--no-refresh", "skip the automatic incremental index refresh before matching").action(async (target, opts) => {
-  const seekr = makeCodeseekr();
-  try {
-    if (!target && !opts.text) fail("pass a file[:start-end] target or --text <snippet>");
-    if (target && opts.text) fail("pass either a file target or --text, not both");
-    const r = seekr.searchReadiness();
-    if (r.code !== 0) {
-      process.exitCode = r.code;
-      if (opts.json) {
-        console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
-      } else {
-        console.log(r.next ? `${r.status} \u2014 run \`${r.next}\`` : r.status);
-      }
-      return;
-    }
-    if (opts.refresh !== false && seekr.config.search.autoRefresh) {
-      await autoRefresh(seekr, seekr.runtimeReady(), opts.repo);
-    }
-    let input;
-    if (opts.text) {
-      input = { text: opts.text };
-    } else {
-      const t = seekr.resolveSimilarTarget(target);
-      input = {
-        text: t.text,
-        ...t.relPath ? { source: { repoId: t.repoId, relPath: t.relPath, startLine: t.startLine ?? 1, endLine: t.endLine ?? Number.MAX_SAFE_INTEGER } } : {}
-      };
-    }
-    if (!input.text.trim()) fail("the input snippet is empty");
-    const hits = await seekr.similar(input, { limit: opts.limit, repos: opts.repo, threshold: opts.threshold });
-    if (opts.json) {
-      console.log(JSON.stringify(hits.map((h) => ({
-        relPath: h.relPath,
-        absPath: h.absPath,
-        startLine: h.startLine,
-        endLine: h.endLine,
-        ...h.symbol ? { symbol: h.symbol } : {},
-        kind: h.kind,
-        language: h.language,
-        repo: h.repoName,
-        similarity: Number(h.similarity.toFixed(4)),
-        content: opts.full ? h.content : h.content.split("\n").slice(0, 4).join("\n")
-      })), null, 2));
-    } else if (hits.length === 0) {
-      console.log(`No similar code at similarity >= ${opts.threshold}.`);
-    } else {
-      for (const [i, h] of hits.entries()) {
-        console.log(
-          `${i + 1}. ${h.repoName}/${h.relPath}:${h.startLine}-${h.endLine}` + (h.symbol ? ` \u2014 ${h.symbol}` : "") + ` (similarity ${h.similarity.toFixed(3)})`
-        );
-        const previewLines = opts.full ? h.content.split("\n") : h.content.split("\n").slice(0, 6);
-        console.log("```" + h.language + "\n" + previewLines.join("\n") + "\n```");
-      }
-    }
-  } catch (err) {
-    fail(err.message);
-  } finally {
-    seekr.close();
-  }
-});
-program2.command("dupes").description("Near-duplicate and cross-repo twin report over the index; --diff flags added hunks that already exist (PR hook).").option("-r, --repo <names...>", "restrict to these repo names").option("--threshold <f>", "minimum cosine similarity 0..1 (default 0.88; 0.9 with --diff)", (v) => parseFloat(v)).option("-k, --limit <n>", "max pairs/matches", (v) => parseInt(v, 10), 50).option("--diff", "read a unified diff on stdin and flag added code that already exists in the index").option("--json", "output JSON").option("--no-refresh", "skip the automatic incremental index refresh before reporting").action(async (opts) => {
-  const seekr = makeCodeseekr();
-  try {
-    const r = seekr.searchReadiness();
-    if (r.code !== 0) {
-      process.exitCode = r.code;
-      if (opts.json) {
-        console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
-      } else {
-        console.log(r.next ? `${r.status} \u2014 run \`${r.next}\`` : r.status);
-      }
-      return;
-    }
-    if (opts.refresh !== false && seekr.config.search.autoRefresh) {
-      await autoRefresh(seekr, seekr.runtimeReady(), opts.repo);
-    }
-    if (opts.diff) {
-      const diffText = await readStdin();
-      if (!diffText.trim()) fail("--diff expects a unified diff on stdin (e.g. `git diff main | codeseekr dupes --diff`)");
-      const matches = await seekr.dupesForDiff(diffText, { repos: opts.repo, threshold: opts.threshold, limit: opts.limit });
-      if (opts.json) {
-        console.log(JSON.stringify(matches, null, 2));
-      } else if (matches.length === 0) {
-        console.log("No added hunks match existing indexed code.");
-      } else {
-        console.log(`${matches.length} added hunk(s) match existing code:`);
-        for (const m of matches) {
-          console.log(
-            `  ${m.file}:${m.startLine}-${m.endLine} \u2248 ${m.existing.repo}/${m.existing.relPath}:${m.existing.startLine}-${m.existing.endLine}` + (m.existing.symbol ? ` ${m.existing.symbol}` : "") + ` (${m.existing.similarity.toFixed(3)})`
-          );
-        }
-      }
-      return;
-    }
-    const pairs = seekr.dupes({ repos: opts.repo, threshold: opts.threshold, limit: opts.limit });
-    if (opts.json) {
-      console.log(JSON.stringify(pairs, null, 2));
-    } else if (pairs.length === 0) {
-      console.log("No near-duplicate pairs above the threshold.");
-    } else {
-      for (const p of pairs) {
-        console.log(
-          `${p.kind === "twin" ? "\u2248 twin" : "\u2248 dupe"} (${p.similarity.toFixed(3)})  ${p.a.repo}/${p.a.relPath}:${p.a.startLine}${p.a.symbol ? ` ${p.a.symbol}` : ""}  <->  ${p.b.repo}/${p.b.relPath}:${p.b.startLine}${p.b.symbol ? ` ${p.b.symbol}` : ""}`
-        );
-      }
     }
   } catch (err) {
     fail(err.message);
@@ -7304,7 +6783,7 @@ program2.command("reset").description("Erase the index database entirely (all re
     ...cliOpts.model ? { embedding: { model: cliOpts.model } } : {}
   });
   const db = dbPath(cfg);
-  const targets = [db, `${db}-wal`, `${db}-shm`].filter((f) => fs9.existsSync(f));
+  const targets = [db, `${db}-wal`, `${db}-shm`].filter((f) => fs8.existsSync(f));
   if (targets.length === 0) {
     console.log(`Nothing to erase; no index database at ${db}.`);
     return;
@@ -7318,7 +6797,7 @@ program2.command("reset").description("Erase the index database entirely (all re
       return;
     }
   }
-  for (const f of targets) fs9.unlinkSync(f);
+  for (const f of targets) fs8.unlinkSync(f);
   console.log(`\u2713 erased ${db}`);
   console.log("Next: `codeseekr index <path>` for each project you want searchable.");
 });
@@ -7369,144 +6848,33 @@ program2.command("doctor").description("Health check for agents: platform, runti
     seekr.close();
   }
 });
-program2.command("outline").description("List all indexed chunks in a file \u2014 kind, symbol, and line range. Use to target a Read instead of fetching the full file.").argument("<relPath>", "file path relative to the repo root").option("-r, --repo <name>", "repo name or path (required when multiple repos are indexed)").option("--json", "output JSON").action((relPath, opts) => {
-  const seekr = makeCodeseekr();
-  try {
-    const chunks = seekr.getFileChunks(opts.repo ?? "", relPath);
-    if (chunks.length === 0) {
-      console.log(opts.json ? "[]" : `No indexed chunks found for ${relPath}`);
-      return;
-    }
-    if (opts.json) {
-      console.log(JSON.stringify(chunks.map((c2) => ({
-        startLine: c2.startLine,
-        endLine: c2.endLine,
-        kind: c2.kind,
-        ...c2.symbol ? { symbol: c2.symbol } : {},
-        language: c2.language
-      })), null, 2));
-    } else {
-      for (const c2 of chunks) {
-        const sym = c2.symbol ? `  ${c2.symbol}` : "";
-        console.log(`${String(c2.startLine).padStart(5)}-${String(c2.endLine).padEnd(5)}  ${c2.kind}${sym}`);
-      }
-    }
-  } finally {
-    seekr.close();
-  }
-});
-program2.command("callers").description("Who calls a symbol: its definitions plus grouped call sites. Structural \u2014 no model load.").argument("<name>", "callee name; dotted (Class.method) additionally filters the definitions shown").option("-r, --repo <names...>", "restrict to these repo names").option("--path <glob>", "only call sites in files matching this rel-path glob").option("-k, --limit <n>", "max caller groups", (v) => parseInt(v, 10), 20).option("--json", "output JSON").action((name, opts) => {
-  const seekr = makeCodeseekr();
-  try {
-    if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
-    const report = seekr.callers(name, { repos: opts.repo, pathGlob: opts.path, limit: opts.limit });
-    if (opts.json) {
-      console.log(
-        JSON.stringify(
-          {
-            callee: report.callee,
-            definitions: report.definitions.map(toJsonSymbol),
-            callers: report.callers.map((c2) => ({
-              callerNamePath: c2.callerNamePath,
-              relPath: c2.relPath,
-              absPath: c2.absPath,
-              line: c2.line,
-              count: c2.count,
-              repo: c2.repoName
-            }))
-          },
-          null,
-          2
-        )
-      );
-      return;
-    }
-    if (report.definitions.length === 0 && report.callers.length === 0) {
-      console.log(`No definitions or call sites found for "${name}".`);
-      return;
-    }
-    if (report.definitions.length > 0) {
-      console.log(`Definitions of ${report.callee}:`);
-      for (const d of report.definitions) {
-        console.log(`  ${d.namePath}  ${d.repoName}/${d.relPath}:${d.startLine}${d.signature ? `  \u2014 ${d.signature}` : ""}`);
-      }
-    }
-    if (report.callers.length > 0) {
-      console.log(`Called by (${report.callers.length} group(s)):`);
-      for (const c2 of report.callers) {
-        console.log(`  ${c2.callerNamePath ?? "<top-level>"}  ${c2.repoName}/${c2.relPath}:${c2.line}${c2.count > 1 ? `  \xD7${c2.count}` : ""}`);
-      }
-    }
-  } finally {
-    seekr.close();
-  }
-});
-program2.command("graph").description("Transitive caller graph: who calls a symbol, and who calls those callers. Structural \u2014 no model load.").argument("<name>", "callee name; dotted (Class.method) additionally filters the definitions shown").option("-r, --repo <names...>", "restrict to these repo names").option("-d, --depth <n>", "caller hops to expand (1-4)", (v) => parseInt(v, 10), 2).option("--per-node <n>", "max caller groups expanded per node", (v) => parseInt(v, 10), 5).option("--max-nodes <n>", "whole-graph node budget", (v) => parseInt(v, 10), 50).option("--json", "output JSON").action((name, opts) => {
-  const seekr = makeCodeseekr();
-  try {
-    if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
-    const g = seekr.graph(name, { repos: opts.repo, depth: opts.depth, perNode: opts.perNode, maxNodes: opts.maxNodes });
-    if (opts.json) {
-      console.log(
-        JSON.stringify(
-          {
-            callee: g.callee,
-            definitions: g.definitions.map(toJsonSymbol),
-            roots: g.roots,
-            nodes: g.nodes,
-            truncated: g.truncated
-          },
-          null,
-          2
-        )
-      );
-      return;
-    }
-    if (g.definitions.length === 0 && g.roots.length === 0) {
-      console.log(`No definitions or call sites found for "${name}".`);
-      return;
-    }
-    if (g.definitions.length > 0) {
-      console.log(`Definitions of ${g.callee}:`);
-      for (const d of g.definitions) {
-        console.log(`  ${d.namePath}  ${d.repoName}/${d.relPath}:${d.startLine}${d.signature ? `  \u2014 ${d.signature}` : ""}`);
-      }
-    }
-    if (g.roots.length > 0) {
-      console.log(`Callers (depth ${opts.depth}, ${g.nodes} node(s)${g.truncated ? ", truncated" : ""}):`);
-      printGraphNodes(g.roots, 1);
-    }
-  } finally {
-    seekr.close();
-  }
-});
 program2.command("link").description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.").action(() => {
-  const launcher = path10.join(os2.homedir(), ".codeseekr/bin/codeseekr");
-  if (!fs9.existsSync(launcher)) {
+  const launcher = path9.join(os2.homedir(), ".codeseekr/bin/codeseekr");
+  if (!fs8.existsSync(launcher)) {
     console.error("Launcher not found at ~/.codeseekr/bin/codeseekr \u2014 reinstall the plugin or run the SessionStart hook first.");
     process.exitCode = 1;
     return;
   }
   const pathDirs = (process.env.PATH ?? "").split(":");
   const candidates = [
-    path10.join(os2.homedir(), ".local/bin"),
-    path10.join(os2.homedir(), "bin"),
+    path9.join(os2.homedir(), ".local/bin"),
+    path9.join(os2.homedir(), "bin"),
     "/opt/homebrew/bin",
     "/usr/local/bin"
   ];
   for (const dir of candidates) {
     if (!pathDirs.includes(dir)) continue;
     try {
-      fs9.accessSync(dir, fs9.constants.W_OK);
+      fs8.accessSync(dir, fs8.constants.W_OK);
     } catch {
       continue;
     }
-    const dest = path10.join(dir, "codeseekr");
+    const dest = path9.join(dir, "codeseekr");
     try {
-      fs9.unlinkSync(dest);
+      fs8.unlinkSync(dest);
     } catch {
     }
-    fs9.symlinkSync(launcher, dest);
+    fs8.symlinkSync(launcher, dest);
     console.log(`\u2713 linked ${dest} \u2192 ${launcher}`);
     return;
   }
@@ -7556,51 +6924,9 @@ function phaseAwareProgress(dash) {
     dash.update(p);
   };
 }
-function exitIfNoStructuralData(seekr, repoNames, json) {
-  if (seekr.hasStructuralData(repoNames)) return false;
-  process.exitCode = 30;
-  const payload = { error: "structural data missing", code: 30, next: "codeseekr reindex" };
-  if (json) {
-    console.log(JSON.stringify(payload, null, 2));
-  } else {
-    console.log("structural data missing \u2014 run `codeseekr reindex`");
-  }
-  console.error("No symbols indexed for the targeted repos (index predates structural extraction). Run `codeseekr reindex`.");
-  return true;
-}
-function printGraphNodes(nodes, indent) {
-  const pad = "  ".repeat(indent);
-  for (const n of nodes) {
-    const marker = n.stop === "ambiguous" ? `  [ambiguous: ${n.definitions} defs, not expanded]` : n.stop === "repeat" ? "  [repeat]" : n.stop === "depth" ? "  [\u2026]" : n.stop === "budget" ? "  [budget]" : "";
-    console.log(
-      `${pad}${n.callerNamePath ?? "<top-level>"}  ${n.repoName}/${n.relPath}:${n.line}${n.count > 1 ? `  \xD7${n.count}` : ""}${marker}`
-    );
-    if (n.children.length > 0) printGraphNodes(n.children, indent + 1);
-    if (n.truncated) console.log(`${pad}  \u2026more caller groups (raise --per-node)`);
-  }
-}
-function toJsonSymbol(s) {
-  return {
-    relPath: s.relPath,
-    absPath: s.absPath,
-    startLine: s.startLine,
-    endLine: s.endLine,
-    kind: s.kind,
-    language: s.language,
-    name: s.name,
-    namePath: s.namePath,
-    ...s.signature ? { signature: s.signature } : {},
-    repo: s.repoName
-  };
-}
 function fail(message) {
   console.error(`Error: ${message}`);
   process.exit(1);
-}
-async function readStdin() {
-  const chunks = [];
-  for await (const c2 of process.stdin) chunks.push(c2);
-  return Buffer.concat(chunks).toString("utf8");
 }
 async function confirm(question) {
   const { createInterface: createInterface3 } = await import("node:readline");

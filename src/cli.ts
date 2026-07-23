@@ -6,7 +6,7 @@ import os from "node:os";
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { Codeseekr, loadConfig, dbPath } from "./index.js";
-import type { IndexResult, IndexProgress, SearchMode, StoredSymbol, GraphNode } from "./index.js";
+import type { IndexResult, IndexProgress, SearchMode } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
 import { formatFused } from "./format.js";
@@ -231,160 +231,6 @@ program
         console.log(JSON.stringify(fused, (k, v) => (k === "score" ? undefined : v), 2));
       } else {
         console.log(formatFused(fused));
-      }
-    } catch (err) {
-      fail((err as Error).message);
-    } finally {
-      seekr.close();
-    }
-  });
-
-program
-  .command("similar")
-  .description("Search by example: the vector neighborhood of a snippet or file:lines range. Point --repo at another repo to find cross-platform twins.")
-  .argument("[target]", "file[:start-end] — path is cwd-relative, absolute, or repo-relative (omit with --text)")
-  .option("--text <snippet>", "inline snippet instead of a file target")
-  .option("-r, --repo <names...>", "restrict to these repo names (e.g. the other platform's repo)")
-  .option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5)
-  .option("--threshold <f>", "minimum cosine similarity 0..1", (v) => parseFloat(v), 0.5)
-  .option("--full", "full chunk bodies (default: a snippet)")
-  .option("--json", "output JSON")
-  .option("--no-refresh", "skip the automatic incremental index refresh before matching")
-  .action(async (target: string | undefined, opts: { text?: string; repo?: string[]; limit: number; threshold: number; full?: boolean; json?: boolean; refresh?: boolean }) => {
-    const seekr = makeCodeseekr();
-    try {
-      if (!target && !opts.text) fail("pass a file[:start-end] target or --text <snippet>");
-      if (target && opts.text) fail("pass either a file target or --text, not both");
-
-      const r = seekr.searchReadiness();
-      if (r.code !== 0) {
-        process.exitCode = r.code;
-        if (opts.json) {
-          console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
-        } else {
-          console.log(r.next ? `${r.status} — run \`${r.next}\`` : r.status);
-        }
-        return;
-      }
-
-      // Dense-only verb: vectors must be current or the neighborhood is stale.
-      // Embed only when the runtime is provisioned (similar fails without
-      // vectors anyway, with its own remedy message).
-      if (opts.refresh !== false && seekr.config.search.autoRefresh) {
-        await autoRefresh(seekr, seekr.runtimeReady(), opts.repo);
-      }
-
-      let input: { text: string; source?: { repoId?: number; relPath: string; startLine: number; endLine: number } };
-      if (opts.text) {
-        input = { text: opts.text };
-      } else {
-        const t = seekr.resolveSimilarTarget(target!);
-        input = {
-          text: t.text,
-          ...(t.relPath
-            ? { source: { repoId: t.repoId, relPath: t.relPath, startLine: t.startLine ?? 1, endLine: t.endLine ?? Number.MAX_SAFE_INTEGER } }
-            : {}),
-        };
-      }
-      if (!input.text.trim()) fail("the input snippet is empty");
-
-      const hits = await seekr.similar(input, { limit: opts.limit, repos: opts.repo, threshold: opts.threshold });
-      if (opts.json) {
-        console.log(JSON.stringify(hits.map((h) => ({
-          relPath: h.relPath,
-          absPath: h.absPath,
-          startLine: h.startLine,
-          endLine: h.endLine,
-          ...(h.symbol ? { symbol: h.symbol } : {}),
-          kind: h.kind,
-          language: h.language,
-          repo: h.repoName,
-          similarity: Number(h.similarity.toFixed(4)),
-          content: opts.full ? h.content : h.content.split("\n").slice(0, 4).join("\n"),
-        })), null, 2));
-      } else if (hits.length === 0) {
-        console.log(`No similar code at similarity >= ${opts.threshold}.`);
-      } else {
-        for (const [i, h] of hits.entries()) {
-          console.log(
-            `${i + 1}. ${h.repoName}/${h.relPath}:${h.startLine}-${h.endLine}` +
-              (h.symbol ? ` — ${h.symbol}` : "") +
-              ` (similarity ${h.similarity.toFixed(3)})`,
-          );
-          const previewLines = opts.full ? h.content.split("\n") : h.content.split("\n").slice(0, 6);
-          console.log("```" + h.language + "\n" + previewLines.join("\n") + "\n```");
-        }
-      }
-    } catch (err) {
-      fail((err as Error).message);
-    } finally {
-      seekr.close();
-    }
-  });
-
-program
-  .command("dupes")
-  .description("Near-duplicate and cross-repo twin report over the index; --diff flags added hunks that already exist (PR hook).")
-  .option("-r, --repo <names...>", "restrict to these repo names")
-  .option("--threshold <f>", "minimum cosine similarity 0..1 (default 0.88; 0.9 with --diff)", (v) => parseFloat(v))
-  .option("-k, --limit <n>", "max pairs/matches", (v) => parseInt(v, 10), 50)
-  .option("--diff", "read a unified diff on stdin and flag added code that already exists in the index")
-  .option("--json", "output JSON")
-  .option("--no-refresh", "skip the automatic incremental index refresh before reporting")
-  .action(async (opts: { repo?: string[]; threshold?: number; limit: number; diff?: boolean; json?: boolean; refresh?: boolean }) => {
-    const seekr = makeCodeseekr();
-    try {
-      const r = seekr.searchReadiness();
-      if (r.code !== 0) {
-        process.exitCode = r.code;
-        if (opts.json) {
-          console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
-        } else {
-          console.log(r.next ? `${r.status} — run \`${r.next}\`` : r.status);
-        }
-        return;
-      }
-
-      // Vector-driven report: refresh so just-written code participates (the
-      // --diff PR hook in particular compares against the current tree).
-      if (opts.refresh !== false && seekr.config.search.autoRefresh) {
-        await autoRefresh(seekr, seekr.runtimeReady(), opts.repo);
-      }
-
-      if (opts.diff) {
-        const diffText = await readStdin();
-        if (!diffText.trim()) fail("--diff expects a unified diff on stdin (e.g. `git diff main | codeseekr dupes --diff`)");
-        const matches = await seekr.dupesForDiff(diffText, { repos: opts.repo, threshold: opts.threshold, limit: opts.limit });
-        if (opts.json) {
-          console.log(JSON.stringify(matches, null, 2));
-        } else if (matches.length === 0) {
-          console.log("No added hunks match existing indexed code.");
-        } else {
-          console.log(`${matches.length} added hunk(s) match existing code:`);
-          for (const m of matches) {
-            console.log(
-              `  ${m.file}:${m.startLine}-${m.endLine} ≈ ${m.existing.repo}/${m.existing.relPath}:${m.existing.startLine}-${m.existing.endLine}` +
-                (m.existing.symbol ? ` ${m.existing.symbol}` : "") +
-                ` (${m.existing.similarity.toFixed(3)})`,
-            );
-          }
-        }
-        return;
-      }
-
-      const pairs = seekr.dupes({ repos: opts.repo, threshold: opts.threshold, limit: opts.limit });
-      if (opts.json) {
-        console.log(JSON.stringify(pairs, null, 2));
-      } else if (pairs.length === 0) {
-        console.log("No near-duplicate pairs above the threshold.");
-      } else {
-        for (const p of pairs) {
-          console.log(
-            `${p.kind === "twin" ? "≈ twin" : "≈ dupe"} (${p.similarity.toFixed(3)})  ` +
-              `${p.a.repo}/${p.a.relPath}:${p.a.startLine}${p.a.symbol ? ` ${p.a.symbol}` : ""}  <->  ` +
-              `${p.b.repo}/${p.b.relPath}:${p.b.startLine}${p.b.symbol ? ` ${p.b.symbol}` : ""}`,
-          );
-        }
       }
     } catch (err) {
       fail((err as Error).message);
@@ -640,148 +486,6 @@ program
   });
 
 program
-  .command("outline")
-  .description("List all indexed chunks in a file — kind, symbol, and line range. Use to target a Read instead of fetching the full file.")
-  .argument("<relPath>", "file path relative to the repo root")
-  .option("-r, --repo <name>", "repo name or path (required when multiple repos are indexed)")
-  .option("--json", "output JSON")
-  .action((relPath: string, opts: { repo?: string; json?: boolean }) => {
-    const seekr = makeCodeseekr();
-    try {
-      const chunks = seekr.getFileChunks(opts.repo ?? "", relPath);
-      if (chunks.length === 0) {
-        console.log(opts.json ? "[]" : `No indexed chunks found for ${relPath}`);
-        return;
-      }
-      if (opts.json) {
-        console.log(JSON.stringify(chunks.map((c) => ({
-          startLine: c.startLine,
-          endLine: c.endLine,
-          kind: c.kind,
-          ...(c.symbol ? { symbol: c.symbol } : {}),
-          language: c.language,
-        })), null, 2));
-      } else {
-        for (const c of chunks) {
-          const sym = c.symbol ? `  ${c.symbol}` : "";
-          console.log(`${String(c.startLine).padStart(5)}-${String(c.endLine).padEnd(5)}  ${c.kind}${sym}`);
-        }
-      }
-    } finally {
-      seekr.close();
-    }
-  });
-
-// The `symbols` and `context` public verbs were retired (PLAN Phase 1.4): the
-// eval transcript showed zero agent adoption, and the structural graph now
-// ships inside `search` itself. `callers` (distinct pre-refactor intent) and
-// `outline` (observed adoption) stay. The library APIs remain for the bench.
-
-program
-  .command("callers")
-  .description("Who calls a symbol: its definitions plus grouped call sites. Structural — no model load.")
-  .argument("<name>", "callee name; dotted (Class.method) additionally filters the definitions shown")
-  .option("-r, --repo <names...>", "restrict to these repo names")
-  .option("--path <glob>", "only call sites in files matching this rel-path glob")
-  .option("-k, --limit <n>", "max caller groups", (v) => parseInt(v, 10), 20)
-  .option("--json", "output JSON")
-  .action((name: string, opts: { repo?: string[]; path?: string; limit: number; json?: boolean }) => {
-    const seekr = makeCodeseekr();
-    try {
-      if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
-      const report = seekr.callers(name, { repos: opts.repo, pathGlob: opts.path, limit: opts.limit });
-      if (opts.json) {
-        console.log(
-          JSON.stringify(
-            {
-              callee: report.callee,
-              definitions: report.definitions.map(toJsonSymbol),
-              callers: report.callers.map((c) => ({
-                callerNamePath: c.callerNamePath,
-                relPath: c.relPath,
-                absPath: c.absPath,
-                line: c.line,
-                count: c.count,
-                repo: c.repoName,
-              })),
-            },
-            null,
-            2,
-          ),
-        );
-        return;
-      }
-      if (report.definitions.length === 0 && report.callers.length === 0) {
-        console.log(`No definitions or call sites found for "${name}".`);
-        return;
-      }
-      if (report.definitions.length > 0) {
-        console.log(`Definitions of ${report.callee}:`);
-        for (const d of report.definitions) {
-          console.log(`  ${d.namePath}  ${d.repoName}/${d.relPath}:${d.startLine}${d.signature ? `  — ${d.signature}` : ""}`);
-        }
-      }
-      if (report.callers.length > 0) {
-        console.log(`Called by (${report.callers.length} group(s)):`);
-        for (const c of report.callers) {
-          console.log(`  ${c.callerNamePath ?? "<top-level>"}  ${c.repoName}/${c.relPath}:${c.line}${c.count > 1 ? `  ×${c.count}` : ""}`);
-        }
-      }
-    } finally {
-      seekr.close();
-    }
-  });
-
-program
-  .command("graph")
-  .description("Transitive caller graph: who calls a symbol, and who calls those callers. Structural — no model load.")
-  .argument("<name>", "callee name; dotted (Class.method) additionally filters the definitions shown")
-  .option("-r, --repo <names...>", "restrict to these repo names")
-  .option("-d, --depth <n>", "caller hops to expand (1-4)", (v) => parseInt(v, 10), 2)
-  .option("--per-node <n>", "max caller groups expanded per node", (v) => parseInt(v, 10), 5)
-  .option("--max-nodes <n>", "whole-graph node budget", (v) => parseInt(v, 10), 50)
-  .option("--json", "output JSON")
-  .action((name: string, opts: { repo?: string[]; depth: number; perNode: number; maxNodes: number; json?: boolean }) => {
-    const seekr = makeCodeseekr();
-    try {
-      if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
-      const g = seekr.graph(name, { repos: opts.repo, depth: opts.depth, perNode: opts.perNode, maxNodes: opts.maxNodes });
-      if (opts.json) {
-        console.log(
-          JSON.stringify(
-            {
-              callee: g.callee,
-              definitions: g.definitions.map(toJsonSymbol),
-              roots: g.roots,
-              nodes: g.nodes,
-              truncated: g.truncated,
-            },
-            null,
-            2,
-          ),
-        );
-        return;
-      }
-      if (g.definitions.length === 0 && g.roots.length === 0) {
-        console.log(`No definitions or call sites found for "${name}".`);
-        return;
-      }
-      if (g.definitions.length > 0) {
-        console.log(`Definitions of ${g.callee}:`);
-        for (const d of g.definitions) {
-          console.log(`  ${d.namePath}  ${d.repoName}/${d.relPath}:${d.startLine}${d.signature ? `  — ${d.signature}` : ""}`);
-        }
-      }
-      if (g.roots.length > 0) {
-        console.log(`Callers (depth ${opts.depth}, ${g.nodes} node(s)${g.truncated ? ", truncated" : ""}):`);
-        printGraphNodes(g.roots, 1);
-      }
-    } finally {
-      seekr.close();
-    }
-  });
-
-program
   .command("link")
   .description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.")
   .action(() => {
@@ -819,11 +523,11 @@ program.parseAsync(process.argv);
 // ---- output helpers -------------------------------------------------------
 
 /**
- * Incremental index refresh before a query verb (search/similar/dupes). All
- * notices go to stderr so stdout stays the result contract (including --json).
- * Never throws: per-repo failures (moved paths, model mismatch) degrade to a
- * warning and the query runs against the existing index. `embed: false`
- * refreshes structure only (no model load).
+ * Incremental index refresh before a `search` run. All notices go to stderr so
+ * stdout stays the result contract (including --json). Never throws: per-repo
+ * failures (moved paths, model mismatch) degrade to a warning and the query
+ * runs against the existing index. `embed: false` refreshes structure only (no
+ * model load).
  */
 async function autoRefresh(seekr: Codeseekr, embed: boolean, repos?: string[]): Promise<void> {
   let announced = false;
@@ -888,72 +592,9 @@ function phaseAwareProgress(dash: IndexDashboard): (p: IndexProgress) => void {
   };
 }
 
-/**
- * Shared exit-30 guard for the structural verbs: chunks may exist while the
- * symbols table is empty (index built by an older version) — the remedy is
- * `codeseekr reindex`, not re-adding repos.
- */
-function exitIfNoStructuralData(seekr: Codeseekr, repoNames: string[] | undefined, json: boolean): boolean {
-  if (seekr.hasStructuralData(repoNames)) return false;
-  process.exitCode = 30;
-  const payload = { error: "structural data missing", code: 30, next: "codeseekr reindex" };
-  if (json) {
-    console.log(JSON.stringify(payload, null, 2));
-  } else {
-    console.log("structural data missing — run `codeseekr reindex`");
-  }
-  console.error("No symbols indexed for the targeted repos (index predates structural extraction). Run `codeseekr reindex`.");
-  return true;
-}
-
-/** Indented caller tree for `graph`. Stop markers explain unexpanded nodes. */
-function printGraphNodes(nodes: GraphNode[], indent: number): void {
-  const pad = "  ".repeat(indent);
-  for (const n of nodes) {
-    const marker =
-      n.stop === "ambiguous"
-        ? `  [ambiguous: ${n.definitions} defs, not expanded]`
-        : n.stop === "repeat"
-          ? "  [repeat]"
-          : n.stop === "depth"
-            ? "  […]"
-            : n.stop === "budget"
-              ? "  [budget]"
-              : "";
-    console.log(
-      `${pad}${n.callerNamePath ?? "<top-level>"}  ${n.repoName}/${n.relPath}:${n.line}${n.count > 1 ? `  ×${n.count}` : ""}${marker}`,
-    );
-    if (n.children.length > 0) printGraphNodes(n.children, indent + 1);
-    if (n.truncated) console.log(`${pad}  …more caller groups (raise --per-node)`);
-  }
-}
-
-/** Project a StoredSymbol to the slim JSON shape (mirrors outline/search field names). */
-function toJsonSymbol(s: StoredSymbol) {
-  return {
-    relPath: s.relPath,
-    absPath: s.absPath,
-    startLine: s.startLine,
-    endLine: s.endLine,
-    kind: s.kind,
-    language: s.language,
-    name: s.name,
-    namePath: s.namePath,
-    ...(s.signature ? { signature: s.signature } : {}),
-    repo: s.repoName,
-  };
-}
-
 function fail(message: string): never {
   console.error(`Error: ${message}`);
   process.exit(1);
-}
-
-/** Read all of stdin (for `dupes --diff`). */
-async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const c of process.stdin) chunks.push(c as Buffer);
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 /** y/N prompt on stdin; anything but y/Y declines. */

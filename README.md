@@ -16,7 +16,6 @@ codeseekr search "where do we validate JWTs?"
 - 🔒 **Local-first.** Everything runs on-device via Apple's [MLX](https://github.com/ml-explore/mlx) on Apple Silicon. No network at query time.
 - 🧠 **Understands meaning.** It finds the right code even when your words don't match the source, by combining semantic (vector) and keyword (BM25) search.
 - 🕸️ **Graph-fused results.** Every hit comes back as the complete enclosing symbol (read from disk, not a stale snapshot), grouped by file, with who calls it, what it calls, and whether tests cover it — one search call instead of a search-then-re-read loop.
-- 👯 **Search by example.** `similar` finds code like a snippet you point at — "is there already a util for this?", or the Swift twin of a Kotlin class. `dupes` reports copy-paste debt and flags PR hunks that already exist.
 - 📦 **Zero setup.** No `npm install`, no build, no native compiling. Install and go.
 - 🤖 **Built for agents.** It ships as a Claude Code plugin and speaks JSON for scripts.
 - ⚡ **Fast.** A warm model daemon keeps searches sub-second.
@@ -45,7 +44,7 @@ codeseekr index ~/work/api               # index a repo (incremental on re-run)
 codeseekr search "retry logic" -k 5 --repo api
 ```
 
-Re-running `index` is always safe; only changed files are re-embedded, and change detection trusts a file's `(mtime, size)` stat pair so a no-op run never re-reads unchanged content. The query verbs (`search`, `similar`, `dupes`) also refresh the index automatically before answering (incremental, near-free when nothing changed; opt out with `--no-refresh`), so results are never stale. Large repos with many file types you don't need (generated code, test fixtures, platform-specific files) can be slimmed with `--skip-ext`:
+Re-running `index` is always safe; only changed files are re-embedded, and change detection trusts a file's `(mtime, size)` stat pair so a no-op run never re-reads unchanged content. `search` also refreshes the index automatically before answering (incremental, near-free when nothing changed; opt out with `--no-refresh`), so results are never stale. Large repos with many file types you don't need (generated code, test fixtures, platform-specific files) can be slimmed with `--skip-ext`:
 
 ```bash
 codeseekr index ~/work/ios-app --skip-ext .swift .m .h   # skip ObjC/Swift entirely
@@ -56,7 +55,7 @@ codeseekr reindex --skip-ext .swift .m                    # prune them if alread
 
 **1. Your code gets split into pieces.** Codeseekr reads each file and cuts it along real code boundaries (a function, a class, a method) using tree-sitter. Each piece is called a *chunk*. This keeps related lines together instead of cutting through the middle of a function.
 
-The same AST walk also extracts a *structural index*: every named definition becomes a `symbols` row (name, dotted path, kind, line range, signature) and every call site becomes a `call_edges` row (callee name, enclosing caller, line). Parsing is cheap — this costs almost nothing on top of chunking — and it powers the graph fusion inside `search` plus the `callers`, `graph`, and `outline` verbs with no model involved.
+The same AST walk also extracts a *structural index*: every named definition becomes a `symbols` row (name, dotted path, kind, line range, signature) and every call site becomes a `call_edges` row (callee name, enclosing caller, line). Parsing is cheap — this costs almost nothing on top of chunking — and it powers the graph fusion inside `search` with no model involved.
 
 **Indexing is two-phase.** Phase 1 (structural) walks, parses, chunks, and writes the BM25 index plus the symbol/call tables — seconds, no model load. The repo is keyword-searchable and structurally queryable the moment phase 1 ends. Phase 2 (embedding) then converts pending chunks into vectors in cross-file batches, consulting a global embed cache first so re-chunks, renames, and forced reindexes never re-embed text the store has already seen under the current model. Phase 2 is resumable: interrupt it, and the next run picks up exactly the chunks still missing vectors. Until it finishes, search runs BM25-only and says so (`mode: keyword-only` on stderr).
 
@@ -76,12 +75,14 @@ The model maps each input to a fixed-length vector, and it learns to place relat
 
 **5. Your question is searched two ways at once.** Codeseekr runs your query through both kinds of search and merges the results:
 
-| | **Dense (vector) search** | **Sparse (BM25 keyword) search** |
-|---|---|---|
-| **What it matches** | Meaning and intent | Exact words and symbols |
+
+|                             | **Dense (vector) search**                                                              | **Sparse (BM25 keyword) search**                                 |
+| --------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| **What it matches**         | Meaning and intent                                                                     | Exact words and symbols                                          |
 | **Good for questions like** | *"where do we validate JWTs?"* — finds `verifyToken()` even though "JWT" never appears | *"find `RETRY_MAX_ATTEMPTS`"* — finds the exact constant by name |
-| **Strength** | Catches the right code when your words don't match the source | Nails exact identifiers, error strings, rare names |
-| **Weakness** | Can miss an exact literal you typed verbatim | Misses anything phrased differently from the code |
+| **Strength**                | Catches the right code when your words don't match the source                          | Nails exact identifiers, error strings, rare names               |
+| **Weakness**                | Can miss an exact literal you typed verbatim                                           | Misses anything phrased differently from the code                |
+
 
 **6. The two result lists are fused into one.** A step called *RRF fusion* (Reciprocal Rank Fusion) takes both ranked lists and combines them, so a chunk that scored well on either search rises to the top. That's what *hybrid* means: you get the meaning-matching of dense search and the exact-match precision of sparse search in a single ranked, de-duplicated result list. A question like *"how is rate limiting configured?"* benefits from both, dense search finds the throttling logic by concept, while sparse search locks onto the literal `rateLimit` config key. When several repos are in scope, fusion is balanced per repo, so a large codebase can't drown out a small one.
 

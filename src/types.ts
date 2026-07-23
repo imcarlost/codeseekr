@@ -151,13 +151,6 @@ export interface CodeseekrConfig {
      */
     queryInstruction: string;
     /**
-     * Per-verb instruction for the `similar`/`dupes` search-by-example path:
-     * the input is code, not a natural-language query, so the instruction asks
-     * for functional equivalence rather than description matching. Used only
-     * by the qwen-instruct prompt style.
-     */
-    similarInstruction: string;
-    /**
      * How queries and documents are affixed before embedding, matched to the
      * model family. "auto" infers from the model id (e5 → query:/passage:,
      * qwen → Instruct/Query, gemma → task:…/title:…, otherwise plain). Set a
@@ -194,10 +187,9 @@ export interface CodeseekrConfig {
   };
   search: {
     /**
-     * Refresh the index incrementally before every query verb CLI run
-     * (`search`, `similar`, `dupes`), so results never come from a stale
-     * index. Cheap when nothing changed (stat fast path); disable here or
-     * per-run with `--no-refresh`.
+     * Refresh the index incrementally before every `search` CLI run, so
+     * results never come from a stale index. Cheap when nothing changed (stat
+     * fast path); disable here or per-run with `--no-refresh`.
      */
     autoRefresh: boolean;
     /** Candidates pulled from each retriever before fusion. */

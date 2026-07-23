@@ -5,7 +5,7 @@ description: Semantic code search across one or many local repositories. Use whe
 
 # codeseekr — semantic code search for agents
 
-AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval fused with a structural call graph — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `reset`, `search`, `similar`, `dupes`, `callers`, `graph`, `outline`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
+AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval fused with a structural call graph — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `reset`, `search`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
 
 **Requires:** Apple Silicon + Node ≥ 24. If `codeseekr doctor` exits `10`, fall back to grep.
 
@@ -17,12 +17,7 @@ AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval fused with a structural
 |---|---|
 | Conceptual / natural-language ("where is auth validated?") | **codeseekr search** |
 | Vague or multi-file topic, even across repos | **codeseekr search** |
-| "What calls this / what breaks if I change X?" | **codeseekr search** (each hit carries callers + callees) or **codeseekr callers** for a known symbol |
-| "Is there already code like this?" — search by example, no query text | **codeseekr similar** |
-| The other platform's counterpart of a class (Kotlin ↔ Swift) | **codeseekr similar** with `--repo <other>` |
-| Copy-paste debt / "does this diff re-implement something?" | **codeseekr dupes** (`--diff` for PR hunks) |
-| Who calls a known symbol (pre-refactor check) | **codeseekr callers** |
-| Transitive blast radius — who calls the callers | **codeseekr graph** |
+| "What calls this / what breaks if I change X?" | **codeseekr search** (each hit carries callers + callees) |
 | Exact literal string (`MAX_RETRIES = 5`, an error message) | `grep` |
 | Single-file lookup or already know the path | `Read` or `grep` |
 
@@ -42,14 +37,13 @@ codeseekr search "your query" --repo "$REPO" --json    # $REPO = project folder 
 | `10` | not Apple Silicon / Node < 24 | fall back to grep |
 | `20` | nothing indexed AND runtime not provisioned | `codeseekr setup`, then index |
 | `30` | repo not indexed | `codeseekr index .`, then re-run search |
-| `30` (from `callers`/`graph`) | **structural data missing** — chunks exist but the index predates symbol extraction | `codeseekr reindex` (do NOT re-add repos) |
 
 - **`20` → setup:** Downloads the MLX model (~several minutes, first time only). Run with 3-min timeout; background it if exceeded. Then re-search. Exit `20` only fires when there is *nothing indexed at all*; once anything is indexed, search works without the runtime (keyword-only) and exits `0`.
 - **`30` → index:** Embeds the repo (incremental; only changed files re-embed). For large repos with unwanted types, use `--skip-ext .swift .m .h`; to drop whole paths, use `--exclude docs 'spec/' '**/*.md'`. Both filters are **remembered per repo**, so later `index`/`reindex` runs reuse them without repeating the flags. Then re-search.
 
 First-ever run: **search → 20 → setup → search → 30 → index → search**.
 
-**Two-phase indexing:** `index` runs a fast structural pass first (parse + BM25 + symbols — seconds, no model), then embeds. If the runtime isn't provisioned, `index` still runs phase 1, warns, and exits `20` — from that moment keyword search and `callers` work; run `setup` then `index` again to finish embedding. While embeddings are pending, search runs BM25-only and prints `mode: keyword-only` on stderr (the same token appears as `searchMode` in `status --json` and `degraded` in search's JSON).
+**Two-phase indexing:** `index` runs a fast structural pass first (parse + BM25 + symbols — seconds, no model), then embeds. If the runtime isn't provisioned, `index` still runs phase 1, warns, and exits `20` — from that moment keyword search works; run `setup` then `index` again to finish embedding. While embeddings are pending, search runs BM25-only and prints `mode: keyword-only` on stderr (the same token appears as `searchMode` in `status --json` and `degraded` in search's JSON).
 
 ## The output contract — treat blocks as Reads
 
@@ -173,87 +167,9 @@ codeseekr search "feature flags" --repo service-a --json
 codeseekr search "feature flags" --repo service-b --json
 ```
 
-## Similar — search by example
-
-When the question is "does something like this already exist?", skip query wording entirely and search by example. Input is a `file:start-end` range (cwd-relative, absolute, or repo-relative — paste straight from search output) or inline text; output is the vector neighborhood, with the input's own chunk excluded:
-
-```bash
-# Is there already a util that does what these lines do?
-codeseekr similar src/utils/backoff.ts:12-40 --json
-
-# Cross-platform twin: the iOS counterpart of an Android class
-codeseekr similar app/pin/PinVerificationViewModel.kt:1-60 --repo ios-app --json
-
-# Inline snippet
-codeseekr similar --text "fun retry(times: Int, block: () -> Unit)" --json
-```
-
-Kotlin and Swift share almost no tokens — only embeddings bridge them, which is exactly what `similar --repo <other>` does. Flags: `-k` results (default 5) · `--threshold <f>` minimum similarity (default 0.5) · `--full` full bodies. `similar` needs embeddings (dense-only); on a keyword-only index it exits with a clear error instead of guessing.
-
-## Dupes — duplicate / drift report and PR hook
-
-Batch job over the existing vectors — near-duplicate code within a repo (copy-paste debt) and high-similarity twins across repos:
-
-```bash
-codeseekr dupes --repo "$REPO" --json                # near-dupes within one repo
-codeseekr dupes --repo android-app ios-app --json    # cross-repo twins too
-git diff main | codeseekr dupes --diff --json        # PR hook: "this already exists"
-```
-
-`--diff` reads a unified diff on stdin, embeds each substantial block of added lines, and flags indexed code at ≥ 0.9 similarity with the existing symbol's location — comment material for "this already exists" reviews. Flags: `--threshold <f>` (default 0.88; 0.9 with `--diff`) · `-k` max pairs (default 50).
-
-## Callers
-
-Reverse lookup on the call graph: who calls a symbol. Use before refactoring a known symbol. Groups call sites by (caller, file), most call sites first:
-
-```bash
-codeseekr callers verifyJwt --repo "$REPO" --json
-# → { "callee": "verifyJwt",
-#     "definitions": [{ "relPath": "src/auth.ts", "absPath": "/abs/src/auth.ts", "startLine": 10,
-#                       "endLine": 30, "kind": "function_declaration", "name": "verifyJwt",
-#                       "namePath": "AuthService.verifyJwt", "repo": "api" }],
-#     "callers": [{ "callerNamePath": "AuthMiddleware.handle", "relPath": "src/middleware.ts",
-#                   "absPath": "/abs/src/middleware.ts", "line": 42, "count": 2, "repo": "api" }] }
-```
-
-Dotted input (`AuthService.verifyJwt`) matches call sites by the leaf and filters the `definitions` list by the full path. Call edges are name-based (ctags-style): common names (`init`, `get`) will return noisy caller lists — the count-descending order puts the heaviest users first. No model load — instant, works mid-index.
-
-## Graph
-
-`callers` applied recursively: who calls a symbol, and who calls those callers. Use when one hop isn't enough — sizing the full blast radius before a deep refactor:
-
-```bash
-codeseekr graph verifyJwt --repo "$REPO" --json
-codeseekr graph verifyJwt -d 3 --json          # deeper (1-4, default 2)
-```
-
-JSON mirrors `callers` (`callee`, `definitions`) plus `roots[]` — a tree of caller nodes, each with `callerNamePath`, `relPath`/`absPath`, `line`, `count`, `depth`, and `children[]`. Because edges are name-based, the traversal refuses hops it can't trust; a node's `stop` field says why it wasn't expanded:
-
-| `stop` | Meaning |
-|---|---|
-| *(absent)* | genuine root — nothing calls it |
-| `depth` | more callers exist beyond the requested depth — re-run with `-d` higher |
-| `ambiguous` | the caller's name has too many definitions to trust another name-based hop (`definitions` carries the count) — switch to `callers` on the specific dotted path |
-| `repeat` | this symbol already appears expanded elsewhere in the graph (includes recursion) |
-| `top-level` | module-level call site, no enclosing symbol to recurse on |
-| `budget` | `--max-nodes` cap hit (`truncated: true` on the bundle) |
-
-Caps: `--per-node` caller groups per level (default 5), `--max-nodes` total (default 50). Trust drops with depth — treat depth-3 leaves as leads to verify, not facts. No model load — instant, works mid-index.
-
-## Outline
-
-When a search hit points at the right file but you need a neighboring function or the file's overall structure, use `outline` instead of reading the whole file:
-
-```bash
-codeseekr outline "src/auth.ts" --repo "$REPO" --json
-# → [{ "startLine": 10, "endLine": 30, "kind": "function_declaration", "symbol": "verifyJwt", "language": "typescript" }, ...]
-```
-
-Then issue a targeted `Read` with `offset`/`limit` rather than fetching the whole file.
-
 ## Maintenance
 
-**Query verbs auto-refresh.** Every `search`, `similar`, and `dupes` run folds on-disk changes into the index first (incremental, near-free when nothing changed), so you never need a manual `reindex` before querying — results are always current. Refresh notices go to stderr; pass `--no-refresh` to skip it (e.g. many rapid-fire searches in a loop).
+**Search auto-refreshes.** Every `search` run folds on-disk changes into the index first (incremental, near-free when nothing changed), so you never need a manual `reindex` before querying — results are always current. Refresh notices go to stderr; pass `--no-refresh` to skip it (e.g. many rapid-fire searches in a loop).
 
 ```bash
 codeseekr reindex --repo "$REPO"                     # manual refresh (rarely needed — search does this itself)

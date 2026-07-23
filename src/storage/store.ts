@@ -869,8 +869,8 @@ export class Store {
 
   /**
    * K nearest dense neighbors, optionally restricted to a set of repos. Accepts
-   * either a number[] query vector or an already-serialized float32 blob (the
-   * dupes scan feeds stored blobs back without a decode/re-encode round trip).
+   * either a number[] query vector or an already-serialized float32 blob (so a
+   * stored blob can be fed back without a decode/re-encode round trip).
    */
   denseSearch(queryVec: number[] | Buffer, k: number, repoIds?: number[]): DenseHit[] {
     if (!this.vectorReady) return [];
@@ -924,23 +924,6 @@ export class Store {
     }
   }
 
-  /**
-   * Stream every embedded chunk (id, repo, relPath, embedding blob) in scope.
-   * Backs the dupes batch scan; an iterator, not an array, so a large index
-   * never materializes all blobs at once.
-   */
-  *iterateEmbedded(repoIds?: number[]): Generator<{ chunkId: number; repoId: number; relPath: string; symbol?: string; embedding: Buffer }> {
-    if (!this.vectorReady) return;
-    const filter = repoIds && repoIds.length ? ` WHERE c.repo_id IN (${repoIds.map(() => "?").join(",")})` : "";
-    const stmt = this.db.prepare(
-      `SELECT v.chunk_id AS chunkId, c.repo_id AS repoId, c.rel_path AS relPath, c.symbol AS symbol, v.embedding AS embedding
-       FROM vec_chunks v JOIN chunks c ON c.id = v.chunk_id${filter}`,
-    );
-    for (const row of stmt.iterate(...(repoIds && repoIds.length ? repoIds : [])) as IterableIterator<any>) {
-      yield { chunkId: row.chunkId, repoId: row.repoId, relPath: row.relPath, symbol: row.symbol ?? undefined, embedding: row.embedding };
-    }
-  }
-
   getChunks(ids: number[]): Map<number, StoredChunk> {
     const out = new Map<number, StoredChunk>();
     if (ids.length === 0) return out;
@@ -956,19 +939,6 @@ export class Store {
       out.set(row.id, this.rowToStoredChunk(row));
     }
     return out;
-  }
-
-  /** List all chunks for a single file, ordered by start line. */
-  getFileChunks(repoId: number, relPath: string): StoredChunk[] {
-    const rows = this.db
-      .prepare(
-        `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM chunks c
-         JOIN repos r ON r.id = c.repo_id
-         WHERE c.repo_id = ? AND c.rel_path = ?
-         ORDER BY c.start_line`,
-      )
-      .all(repoId, relPath) as any[];
-    return rows.map((row) => this.rowToStoredChunk(row));
   }
 
   private rowToStoredChunk(row: any): StoredChunk {

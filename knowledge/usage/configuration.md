@@ -27,7 +27,6 @@ Merging is deep, so a config file can override a single nested key (e.g. just `s
     "batchSize": 16,
     "maxLength": 1024,
     "queryInstruction": "Given a code search query, retrieve code chunks implementing the described functionality",
-    "similarInstruction": "Given a code snippet, retrieve code chunks that are functionally equivalent or closely related to it",
     "warmServer": true,           // reuse a shared, auto-managed embedding daemon
     "idleTimeoutMs": 180000,      // unload the model 3 min after the last request
     "cache": {

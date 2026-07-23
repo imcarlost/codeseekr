@@ -1,14 +1,34 @@
 {
   "symbols": [
-    { "id": "gin-sym-01", "name": "Engine", "expectPathContains": "gin.go", "rationale": "type Engine struct defined at gin.go:84" },
-    { "id": "gin-sym-02", "name": "Context", "expectPathContains": "context.go", "rationale": "type Context struct defined at context.go:51" },
-    { "id": "gin-sym-03", "name": "RouterGroup", "expectPathContains": "routergroup.go", "rationale": "type RouterGroup struct defined at routergroup.go:55" },
-    { "id": "gin-sym-04", "name": "CustomRecoveryWithWriter", "expectPathContains": "recovery.go", "rationale": "func CustomRecoveryWithWriter defined at recovery.go:51" },
-    { "id": "gin-sym-05", "name": "LoggerWithConfig", "expectPathContains": "logger.go", "rationale": "func LoggerWithConfig defined at logger.go:203" }
-  ],
-  "callers": [
-    { "id": "gin-call-01", "callee": "combineHandlers", "minCallers": 3, "rationale": "group.combineHandlers/engine.combineHandlers called at gin.go:315, gin.go:319, routergroup.go:74, routergroup.go:88" },
-    { "id": "gin-call-02", "callee": "getValue", "minCallers": 2, "rationale": "root.getValue called at gin.go:613 and gin.go:641 in handleHTTPRequest" },
-    { "id": "gin-call-03", "callee": "Next", "minCallers": 1, "rationale": "c.Next() called in middleware paths (e.g. logger.go, recovery.go) and ServeHTTP flow" }
+    {
+      "id": "gin-sym-01",
+      "name": "Engine",
+      "expectPathContains": "gin.go",
+      "rationale": "type Engine struct defined at gin.go:84"
+    },
+    {
+      "id": "gin-sym-02",
+      "name": "Context",
+      "expectPathContains": "context.go",
+      "rationale": "type Context struct defined at context.go:51"
+    },
+    {
+      "id": "gin-sym-03",
+      "name": "RouterGroup",
+      "expectPathContains": "routergroup.go",
+      "rationale": "type RouterGroup struct defined at routergroup.go:55"
+    },
+    {
+      "id": "gin-sym-04",
+      "name": "CustomRecoveryWithWriter",
+      "expectPathContains": "recovery.go",
+      "rationale": "func CustomRecoveryWithWriter defined at recovery.go:51"
+    },
+    {
+      "id": "gin-sym-05",
+      "name": "LoggerWithConfig",
+      "expectPathContains": "logger.go",
+      "rationale": "func LoggerWithConfig defined at logger.go:203"
+    }
   ]
 }

@@ -19,13 +19,10 @@ const DEFAULTS: CodeseekrConfig = {
     autoSetup: true,
     batchSize: 16,
     maxLength: 1024,
-    // Per-verb instruction channel (qwen-instruct style only): search retrieves
-    // code implementing described functionality; similar/dupes retrieve code
-    // equivalent to an example snippet.
+    // Instruction channel (qwen-instruct style only): search retrieves code
+    // implementing the described functionality.
     queryInstruction:
       "Given a code search query, retrieve code chunks implementing the described functionality",
-    similarInstruction:
-      "Given a code snippet, retrieve code chunks that are functionally equivalent or closely related to it",
     promptStyle: "auto",
     warmServer: true,
     idleTimeoutMs: 180_000,

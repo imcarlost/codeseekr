@@ -1,14 +1,34 @@
 {
   "symbols": [
-    { "id": "click-sym-01", "name": "Option", "expectPathContains": "src/click/core.py", "rationale": "class Option(Parameter) defined in core.py at line 2791" },
-    { "id": "click-sym-02", "name": "ParamType", "expectPathContains": "src/click/types.py", "rationale": "class ParamType(abc.ABC) defined in types.py at line 42" },
-    { "id": "click-sym-03", "name": "echo", "expectPathContains": "src/click/utils.py", "rationale": "def echo defined in utils.py at line 246" },
-    { "id": "click-sym-04", "name": "CliRunner", "expectPathContains": "src/click/testing.py", "rationale": "class CliRunner defined in testing.py at line 317" },
-    { "id": "click-sym-05", "name": "Context", "expectPathContains": "src/click/core.py", "rationale": "class Context defined in core.py at line 204" }
-  ],
-  "callers": [
-    { "id": "click-call-01", "callee": "echo", "minCallers": 3, "rationale": "echo() is called in core.py (lines 1350, 1502, 1532, 2707) and decorators.py (lines 534, 563); well over 3 call sites" },
-    { "id": "click-call-02", "callee": "style", "minCallers": 1, "rationale": "style() is called in core.py at lines 1350 and 2707 (style(message, fg='red'))" },
-    { "id": "click-call-03", "callee": "convert", "minCallers": 1, "rationale": "ParamType.convert is invoked via param type processing; at least one call site exists in types.py/core.py" }
+    {
+      "id": "click-sym-01",
+      "name": "Option",
+      "expectPathContains": "src/click/core.py",
+      "rationale": "class Option(Parameter) defined in core.py at line 2791"
+    },
+    {
+      "id": "click-sym-02",
+      "name": "ParamType",
+      "expectPathContains": "src/click/types.py",
+      "rationale": "class ParamType(abc.ABC) defined in types.py at line 42"
+    },
+    {
+      "id": "click-sym-03",
+      "name": "echo",
+      "expectPathContains": "src/click/utils.py",
+      "rationale": "def echo defined in utils.py at line 246"
+    },
+    {
+      "id": "click-sym-04",
+      "name": "CliRunner",
+      "expectPathContains": "src/click/testing.py",
+      "rationale": "class CliRunner defined in testing.py at line 317"
+    },
+    {
+      "id": "click-sym-05",
+      "name": "Context",
+      "expectPathContains": "src/click/core.py",
+      "rationale": "class Context defined in core.py at line 204"
+    }
   ]
 }

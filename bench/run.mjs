@@ -91,16 +91,11 @@ async function main() {
 
       // ---- structural goldens (only when the API exists — proposition 1) ---
       const goldenFile = path.join(benchRoot, "golden", `${entry.name}.json`);
-      if (fs.existsSync(goldenFile) && typeof seekr.symbols === "function" && typeof seekr.callers === "function") {
+      if (fs.existsSync(goldenFile) && typeof seekr.symbols === "function") {
         const g = readJson(goldenFile);
         for (const s of g.symbols ?? []) {
           const rows = await seekr.symbols(s.name, { repos: [entry.name] });
           golden[s.id] = rows.some((r) => (r.relPath || r.absPath || "").includes(s.expectPathContains));
-        }
-        for (const c of g.callers ?? []) {
-          const res = await seekr.callers(c.callee, { repos: [entry.name] });
-          const n = (res?.callers ?? []).length;
-          golden[c.id] = n >= (c.minCallers ?? 1);
         }
       }
     }

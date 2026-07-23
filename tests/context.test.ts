@@ -205,7 +205,6 @@ test("SKILL.md routes blast-radius queries into fused search (context verb retir
   const skill = fs.readFileSync(path.join(root, "skills/codeseekr/SKILL.md"), "utf8");
   assert.ok(/what calls this.*codeseekr search/i.test(skill), "tool-choice table routes blast-radius queries to search");
   assert.ok(!skill.includes("codeseekr context"), "retired context verb must not be documented");
-  assert.ok(skill.includes("structural data missing"), "exit 30's second meaning documented");
-  assert.ok(skill.includes("codeseekr reindex"), "remedy is reindex, not re-adding repos");
+  assert.ok(skill.includes("codeseekr reindex"), "reindex remedy documented");
   assert.ok(skill.includes("keyword-only"), "degrade token documented");
 });
