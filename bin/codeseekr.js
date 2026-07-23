@@ -3109,6 +3109,7 @@ var DEFAULTS = {
     minChars: 24
   },
   search: {
+    autoRefresh: true,
     candidates: 50,
     rrfK: 60,
     maxPerFile: 2,
@@ -3140,6 +3141,7 @@ function loadConfig(overrides = {}) {
   if (env.CODESEEKR_PYTHON) cfg.embedding.python = env.CODESEEKR_PYTHON;
   if (env.CODESEEKR_AUTO_SETUP) cfg.embedding.autoSetup = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_SETUP);
   if (env.CODESEEKR_WARM_SERVER) cfg.embedding.warmServer = !/^(0|false|no)$/i.test(env.CODESEEKR_WARM_SERVER);
+  if (env.CODESEEKR_AUTO_REFRESH) cfg.search.autoRefresh = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_REFRESH);
   if (env.CODESEEKR_EMBED_IDLE_MS) {
     const ms = Number(env.CODESEEKR_EMBED_IDLE_MS);
     if (Number.isFinite(ms) && ms >= 0) cfg.embedding.idleTimeoutMs = ms;
@@ -3206,6 +3208,7 @@ var Store = class {
         rel_path TEXT NOT NULL,
         hash TEXT NOT NULL,
         mtime INTEGER NOT NULL,
+        size INTEGER,
         indexed_at INTEGER NOT NULL,
         UNIQUE (repo_id, rel_path)
       );
@@ -3281,6 +3284,9 @@ var Store = class {
     );
     if (!fileCols.has("structural_version")) {
       this.db.exec("ALTER TABLE files ADD COLUMN structural_version INTEGER");
+    }
+    if (!fileCols.has("size")) {
+      this.db.exec("ALTER TABLE files ADD COLUMN size INTEGER");
     }
     const storedDims = this.getMeta("embedding_dims");
     if (storedDims) {
@@ -3383,19 +3389,32 @@ var Store = class {
     };
   }
   // ---- incremental file tracking -----------------------------------------
-  /** Map of relPath -> hash for every file currently indexed in a repo. */
-  getFileHashes(repoId) {
-    const rows = this.db.prepare("SELECT rel_path, hash FROM files WHERE repo_id = ?").all(repoId);
-    return new Map(rows.map((r) => [r.rel_path, r.hash]));
-  }
   /**
-   * Map of relPath -> { hash, structuralVersion } for a repo. Feeds the
-   * changed-file predicate: a file changed when the hash differs OR its
-   * structural_version is below CURRENT (NULL/undefined counts as below).
+   * Map of relPath -> file state for a repo. Feeds the changed-file predicate:
+   * a file changed when the hash differs OR its structural_version is below
+   * CURRENT (NULL/undefined counts as below). The (mtime, size) pair backs the
+   * stat fast path — size is NULL on rows written before the column existed
+   * (those hash once, then backfill) — and indexedAt feeds the racily-clean
+   * guard. The hash stays the source of truth.
    */
   getFileState(repoId) {
-    const rows = this.db.prepare("SELECT rel_path, hash, structural_version FROM files WHERE repo_id = ?").all(repoId);
-    return new Map(rows.map((r) => [r.rel_path, { hash: r.hash, structuralVersion: r.structural_version }]));
+    const rows = this.db.prepare("SELECT rel_path, hash, mtime, size, indexed_at, structural_version FROM files WHERE repo_id = ?").all(repoId);
+    return new Map(
+      rows.map((r) => [
+        r.rel_path,
+        { hash: r.hash, mtime: r.mtime, size: r.size, indexedAt: r.indexed_at, structuralVersion: r.structural_version }
+      ])
+    );
+  }
+  /**
+   * Refresh a file's stat columns after its hash proved it unchanged (touched
+   * but identical, or a pre-`size` row being backfilled): future runs can then
+   * trust the (mtime, size) fast path and skip reading the file entirely.
+   * Bumps indexed_at so the racily-clean guard ages out. Touches no chunk,
+   * FTS, symbol, or vector rows.
+   */
+  updateFileStat(repoId, relPath, mtime, size) {
+    this.db.prepare("UPDATE files SET mtime = ?, size = ?, indexed_at = ? WHERE repo_id = ? AND rel_path = ?").run(mtime, size, Date.now(), repoId, relPath);
   }
   /**
    * Replace all rows for one file: delete old chunk/vec/fts/symbol/call rows,
@@ -3408,9 +3427,9 @@ var Store = class {
     const tx = this.db.transaction(() => {
       this.deleteFileRows(repoId, relPath);
       const fileInfo = this.db.prepare(
-        `INSERT INTO files(repo_id, rel_path, hash, mtime, indexed_at, structural_version)
-           VALUES(?, ?, ?, ?, ?, ?)`
-      ).run(repoId, relPath, hash, mtime, Date.now(), STRUCTURAL_VERSION);
+        `INSERT INTO files(repo_id, rel_path, hash, mtime, size, indexed_at, structural_version)
+           VALUES(?, ?, ?, ?, ?, ?, ?)`
+      ).run(repoId, relPath, hash, mtime, structural.size ?? null, Date.now(), STRUCTURAL_VERSION);
       const fileId = Number(fileInfo.lastInsertRowid);
       const insChunk = this.db.prepare(
         `INSERT INTO chunks(repo_id, file_id, rel_path, language, start_line, end_line, symbol, kind, content)
@@ -5138,6 +5157,7 @@ function formatDocText(text, style) {
 
 // src/indexer/indexer.ts
 var EMBED_WINDOW = 512;
+var RACY_MTIME_MS = 2e3;
 var Indexer = class {
   constructor(store, embedder, cfg) {
     this.store = store;
@@ -5167,15 +5187,15 @@ var Indexer = class {
     const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore, skipExts, excludes });
     const known = this.store.getFileState(repo.id);
     const seen = /* @__PURE__ */ new Set();
-    const changed = [];
+    const candidates = [];
     for (const f of files) {
       seen.add(f.relPath);
-      const hash = hashFile(f.absPath);
-      if (!hash) continue;
+      const mtime = Math.floor(f.mtimeMs);
       const prev = known.get(f.relPath);
-      if (opts.force || !prev || prev.hash !== hash || (prev.structuralVersion ?? 0) < STRUCTURAL_VERSION) {
-        changed.push({ absPath: f.absPath, relPath: f.relPath, hash, mtime: Math.floor(f.mtimeMs) });
+      if (!opts.force && prev && (prev.structuralVersion ?? 0) >= STRUCTURAL_VERSION && statClean(prev, mtime, f.size)) {
+        continue;
       }
+      candidates.push({ absPath: f.absPath, relPath: f.relPath, mtime, size: f.size });
     }
     let deleted = 0;
     for (const relPath of known.keys()) {
@@ -5188,34 +5208,48 @@ var Indexer = class {
       phase: "scan",
       repo: repoName,
       filesDone: 0,
-      filesTotal: changed.length,
+      filesTotal: candidates.length,
       chunks: 0
     });
+    let filesChanged = 0;
     let totalChunks = 0;
     let totalSymbols = 0;
     let totalEdges = 0;
     let skipped = 0;
-    for (let i = 0; i < changed.length; i++) {
-      const file = changed[i];
+    for (let i = 0; i < candidates.length; i++) {
+      const file = candidates[i];
       try {
-        const source = readText(file.absPath);
-        if (source === null) {
+        const buf = readBytes(file.absPath);
+        if (buf === null) {
           skipped++;
-          continue;
+        } else {
+          const hash = sha256Buf(buf);
+          const prev = known.get(file.relPath);
+          if (!opts.force && prev && prev.hash === hash && (prev.structuralVersion ?? 0) >= STRUCTURAL_VERSION) {
+            this.store.updateFileStat(repo.id, file.relPath, file.mtime, file.size);
+          } else {
+            const source = decodeText(buf);
+            if (source === null) {
+              skipped++;
+            } else {
+              const { chunks, symbols, callEdges } = await chunkFile(
+                file.absPath,
+                file.relPath,
+                source,
+                this.cfg.chunking
+              );
+              this.store.replaceFileChunks(repo.id, file.relPath, hash, file.mtime, chunks, {
+                symbols,
+                callEdges,
+                size: file.size
+              });
+              filesChanged++;
+              totalChunks += chunks.length;
+              totalSymbols += symbols.length;
+              totalEdges += callEdges.length;
+            }
+          }
         }
-        const { chunks, symbols, callEdges } = await chunkFile(
-          file.absPath,
-          file.relPath,
-          source,
-          this.cfg.chunking
-        );
-        this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, {
-          symbols,
-          callEdges
-        });
-        totalChunks += chunks.length;
-        totalSymbols += symbols.length;
-        totalEdges += callEdges.length;
       } catch {
         skipped++;
       }
@@ -5223,7 +5257,7 @@ var Indexer = class {
         phase: "structure",
         repo: repoName,
         filesDone: i + 1,
-        filesTotal: changed.length,
+        filesTotal: candidates.length,
         chunks: totalChunks,
         symbols: totalSymbols,
         currentFile: file.relPath
@@ -5236,15 +5270,15 @@ var Indexer = class {
     onProgress?.({
       phase: "done",
       repo: repoName,
-      filesDone: changed.length,
-      filesTotal: changed.length,
+      filesDone: candidates.length,
+      filesTotal: candidates.length,
       chunks: totalChunks,
       symbols: totalSymbols
     });
     return {
       repo,
       filesScanned: files.length,
-      filesChanged: changed.length,
+      filesChanged,
       filesDeleted: deleted,
       chunks: totalChunks,
       skipped,
@@ -5398,8 +5432,9 @@ var Indexer = class {
   /**
    * Compute index drift for an already-registered repo without embedding:
    * how many files are new or changed, and how many were deleted from disk.
-   * Read-only — it walks and hashes but never writes. Backs `reindex --dry-run`
-   * and the `doctor` staleness check.
+   * Read-only — it walks, trusts stat-clean files, and hashes only the rest;
+   * it never writes. Backs `reindex --dry-run` and the `doctor` staleness
+   * check.
    */
   checkRepo(repo) {
     const root = path7.resolve(repo.path);
@@ -5410,14 +5445,16 @@ var Indexer = class {
       skipExts: repo.skipExts ? new Set(repo.skipExts) : void 0,
       excludes: repo.excludes
     });
-    const known = this.store.getFileHashes(repo.id);
+    const known = this.store.getFileState(repo.id);
     const seen = /* @__PURE__ */ new Set();
     let changed = 0;
     for (const f of files) {
       seen.add(f.relPath);
+      const prev = known.get(f.relPath);
+      if (statClean(prev, Math.floor(f.mtimeMs), f.size)) continue;
       const hash = hashFile(f.absPath);
       if (!hash) continue;
-      if (known.get(f.relPath) !== hash) changed++;
+      if (prev?.hash !== hash) changed++;
     }
     let deleted = 0;
     for (const relPath of known.keys()) if (!seen.has(relPath)) deleted++;
@@ -5432,23 +5469,27 @@ ${c2.content}`, style);
 function sha256(s) {
   return crypto2.createHash("sha256").update(s).digest("hex");
 }
+function statClean(prev, mtime, size) {
+  return prev !== void 0 && prev.size !== null && prev.mtime === mtime && prev.size === size && prev.indexedAt - mtime >= RACY_MTIME_MS;
+}
 function hashFile(absPath) {
+  const buf = readBytes(absPath);
+  return buf === null ? null : sha256Buf(buf);
+}
+function sha256Buf(buf) {
+  return crypto2.createHash("sha256").update(buf).digest("hex");
+}
+function readBytes(absPath) {
   try {
-    const buf = fs5.readFileSync(absPath);
-    return crypto2.createHash("sha256").update(buf).digest("hex");
+    return fs5.readFileSync(absPath);
   } catch {
     return null;
   }
 }
-function readText(absPath) {
-  try {
-    const buf = fs5.readFileSync(absPath);
-    const probe = buf.subarray(0, 8192);
-    if (probe.includes(0)) return null;
-    return buf.toString("utf8");
-  } catch {
-    return null;
-  }
+function decodeText(buf) {
+  const probe = buf.subarray(0, 8192);
+  if (probe.includes(0)) return null;
+  return buf.toString("utf8");
 }
 
 // src/search/hybrid.ts
@@ -6154,6 +6195,28 @@ var Codeseekr = class {
     }
     return results;
   }
+  /**
+   * Incremental refresh used by search auto-refresh: re-index the named repos
+   * (all when unscoped), capturing per-repo failures instead of throwing so a
+   * moved repo path or a model mismatch can never block the search that
+   * triggered it. `embed: false` refreshes structure only (no model load).
+   * Cheap when nothing changed: the stat fast path makes a no-op refresh
+   * proportional to the walk, not the repo's bytes.
+   */
+  async refreshIndex(opts = {}) {
+    const results = [];
+    const errors = [];
+    for (const repo of this.resolveRepos(opts.repos)) {
+      try {
+        results.push(
+          await this.indexer.indexRepo(repo.path, repo.name, opts.onProgress, { embed: opts.embed })
+        );
+      } catch (err) {
+        errors.push({ repo: repo.name, error: err.message });
+      }
+    }
+    return { results, errors };
+  }
   /** Phase 2 on demand: embed every pending chunk (cache-first, resumable). */
   embedPending(opts = {}) {
     const scoped = opts.repos && opts.repos.length === 1 ? this.resolveRepos(opts.repos)[0] : void 0;
@@ -6853,7 +6916,7 @@ program2.command("index").description("Index one or more repositories. Increment
     if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
   }
 });
-program2.command("search").description("Graph-fused semantic search: symbol-complete bodies grouped by file, with callers, callees, and test coverage per hit.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--json", "output the fused bundle as JSON").option("--full", "no per-block line cap (default: bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)").action(async (queryParts, opts) => {
+program2.command("search").description("Graph-fused semantic search: symbol-complete bodies grouped by file, with callers, callees, and test coverage per hit.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--json", "output the fused bundle as JSON").option("--full", "no per-block line cap (default: bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
     const mode = opts.mode;
@@ -6869,6 +6932,9 @@ program2.command("search").description("Graph-fused semantic search: symbol-comp
         console.log(r.next ? `${r.status} \u2014 run \`${r.next}\`` : r.status);
       }
       return;
+    }
+    if (opts.refresh !== false && seekr.config.search.autoRefresh) {
+      await autoRefresh(seekr, mode !== "keyword" && seekr.runtimeReady(), opts.repo);
     }
     const primaryQuery = queryParts.join(" ");
     const extraQueries = opts.query ?? [];
@@ -6895,7 +6961,7 @@ program2.command("search").description("Graph-fused semantic search: symbol-comp
     seekr.close();
   }
 });
-program2.command("similar").description("Search by example: the vector neighborhood of a snippet or file:lines range. Point --repo at another repo to find cross-platform twins.").argument("[target]", "file[:start-end] \u2014 path is cwd-relative, absolute, or repo-relative (omit with --text)").option("--text <snippet>", "inline snippet instead of a file target").option("-r, --repo <names...>", "restrict to these repo names (e.g. the other platform's repo)").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("--threshold <f>", "minimum cosine similarity 0..1", (v) => parseFloat(v), 0.5).option("--full", "full chunk bodies (default: a snippet)").option("--json", "output JSON").action(async (target, opts) => {
+program2.command("similar").description("Search by example: the vector neighborhood of a snippet or file:lines range. Point --repo at another repo to find cross-platform twins.").argument("[target]", "file[:start-end] \u2014 path is cwd-relative, absolute, or repo-relative (omit with --text)").option("--text <snippet>", "inline snippet instead of a file target").option("-r, --repo <names...>", "restrict to these repo names (e.g. the other platform's repo)").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("--threshold <f>", "minimum cosine similarity 0..1", (v) => parseFloat(v), 0.5).option("--full", "full chunk bodies (default: a snippet)").option("--json", "output JSON").option("--no-refresh", "skip the automatic incremental index refresh before matching").action(async (target, opts) => {
   const seekr = makeCodeseekr();
   try {
     if (!target && !opts.text) fail("pass a file[:start-end] target or --text <snippet>");
@@ -6909,6 +6975,9 @@ program2.command("similar").description("Search by example: the vector neighborh
         console.log(r.next ? `${r.status} \u2014 run \`${r.next}\`` : r.status);
       }
       return;
+    }
+    if (opts.refresh !== false && seekr.config.search.autoRefresh) {
+      await autoRefresh(seekr, seekr.runtimeReady(), opts.repo);
     }
     let input;
     if (opts.text) {
@@ -6952,7 +7021,7 @@ program2.command("similar").description("Search by example: the vector neighborh
     seekr.close();
   }
 });
-program2.command("dupes").description("Near-duplicate and cross-repo twin report over the index; --diff flags added hunks that already exist (PR hook).").option("-r, --repo <names...>", "restrict to these repo names").option("--threshold <f>", "minimum cosine similarity 0..1 (default 0.88; 0.9 with --diff)", (v) => parseFloat(v)).option("-k, --limit <n>", "max pairs/matches", (v) => parseInt(v, 10), 50).option("--diff", "read a unified diff on stdin and flag added code that already exists in the index").option("--json", "output JSON").action(async (opts) => {
+program2.command("dupes").description("Near-duplicate and cross-repo twin report over the index; --diff flags added hunks that already exist (PR hook).").option("-r, --repo <names...>", "restrict to these repo names").option("--threshold <f>", "minimum cosine similarity 0..1 (default 0.88; 0.9 with --diff)", (v) => parseFloat(v)).option("-k, --limit <n>", "max pairs/matches", (v) => parseInt(v, 10), 50).option("--diff", "read a unified diff on stdin and flag added code that already exists in the index").option("--json", "output JSON").option("--no-refresh", "skip the automatic incremental index refresh before reporting").action(async (opts) => {
   const seekr = makeCodeseekr();
   try {
     const r = seekr.searchReadiness();
@@ -6964,6 +7033,9 @@ program2.command("dupes").description("Near-duplicate and cross-repo twin report
         console.log(r.next ? `${r.status} \u2014 run \`${r.next}\`` : r.status);
       }
       return;
+    }
+    if (opts.refresh !== false && seekr.config.search.autoRefresh) {
+      await autoRefresh(seekr, seekr.runtimeReady(), opts.repo);
     }
     if (opts.diff) {
       const diffText = await readStdin();
@@ -7302,6 +7374,28 @@ program2.command("link").description("Symlink the codeseekr launcher into a writ
   console.log(`\u2713 launcher at ${launcher} (add ~/.codeseekr/bin to PATH if \`codeseekr\` is still not found)`);
 });
 program2.parseAsync(process.argv);
+async function autoRefresh(seekr, embed, repos2) {
+  let announced = false;
+  const { results, errors } = await seekr.refreshIndex({
+    repos: repos2,
+    embed,
+    onProgress: (p) => {
+      if (!announced && p.phase === "embed" && (p.chunksTotal ?? 0) > 0) {
+        announced = true;
+        console.error(`index refresh: embedding ${p.chunksTotal} changed chunk(s)\u2026`);
+      }
+    }
+  });
+  const changed = results.reduce((n, r) => n + r.filesChanged + r.filesDeleted, 0);
+  if (changed > 0) {
+    const embedded = results.reduce((n, r) => n + r.chunksEmbedded, 0);
+    const pending = results.reduce((n, r) => n + r.chunksPending, 0);
+    console.error(
+      `index refreshed: ${changed} file(s) updated` + (embedded > 0 ? `, ${embedded} chunk(s) embedded` : "") + (pending > 0 ? `, ${pending} pending (keyword-searchable)` : "")
+    );
+  }
+  for (const e of errors) console.error(`index refresh skipped ${e.repo}: ${e.error}`);
+}
 function summaryLine(r) {
   const embed = r.chunksPending > 0 ? `embedded ${r.chunksEmbedded}, ${r.chunksPending} pending` : r.chunksEmbedded > 0 ? `embedded ${r.chunksEmbedded}${r.fromCache > 0 ? ` (${r.fromCache} cached)` : ""}` : "up to date";
   return `\u2713 ${r.repo.name}: ${r.chunks} chunks, ${r.symbols} symbols from ${r.filesChanged} changed file(s) (${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped) \u2014 ${embed}`;

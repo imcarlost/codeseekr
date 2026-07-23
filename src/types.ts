@@ -193,6 +193,13 @@ export interface CodeseekrConfig {
     minChars: number;
   };
   search: {
+    /**
+     * Refresh the index incrementally before every query verb CLI run
+     * (`search`, `similar`, `dupes`), so results never come from a stale
+     * index. Cheap when nothing changed (stat fast path); disable here or
+     * per-run with `--no-refresh`.
+     */
+    autoRefresh: boolean;
     /** Candidates pulled from each retriever before fusion. */
     candidates: number;
     /** RRF damping constant. */

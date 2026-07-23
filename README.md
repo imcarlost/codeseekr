@@ -45,7 +45,7 @@ codeseekr index ~/work/api               # index a repo (incremental on re-run)
 codeseekr search "retry logic" -k 5 --repo api
 ```
 
-Re-running `index` is always safe; only changed files are re-embedded. Large repos with many file types you don't need (generated code, test fixtures, platform-specific files) can be slimmed with `--skip-ext`:
+Re-running `index` is always safe; only changed files are re-embedded, and change detection trusts a file's `(mtime, size)` stat pair so a no-op run never re-reads unchanged content. The query verbs (`search`, `similar`, `dupes`) also refresh the index automatically before answering (incremental, near-free when nothing changed; opt out with `--no-refresh`), so results are never stale. Large repos with many file types you don't need (generated code, test fixtures, platform-specific files) can be slimmed with `--skip-ext`:
 
 ```bash
 codeseekr index ~/work/ios-app --skip-ext .swift .m .h   # skip ObjC/Swift entirely

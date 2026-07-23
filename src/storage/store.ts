@@ -31,6 +31,17 @@ export interface SparseHit {
   score: number;
 }
 
+/** Per-file index state consumed by the changed-file predicate. */
+export interface FileState {
+  hash: string;
+  /** Floored mtime in ms, as recorded at index time. */
+  mtime: number;
+  /** Byte size at index time; NULL on rows predating the size column. */
+  size: number | null;
+  indexedAt: number;
+  structuralVersion: number | null;
+}
+
 /** A chunk body needed to (re)build its embed text during phase 2. */
 export interface PendingChunk {
   id: number;
@@ -100,6 +111,7 @@ export class Store {
         rel_path TEXT NOT NULL,
         hash TEXT NOT NULL,
         mtime INTEGER NOT NULL,
+        size INTEGER,
         indexed_at INTEGER NOT NULL,
         UNIQUE (repo_id, rel_path)
       );
@@ -182,6 +194,12 @@ export class Store {
     );
     if (!fileCols.has("structural_version")) {
       this.db.exec("ALTER TABLE files ADD COLUMN structural_version INTEGER");
+    }
+    // Size column for the (mtime, size) stat fast path (nullable; pre-upgrade
+    // rows are NULL, which the fast path treats as "not trusted" — they hash
+    // once, backfill via updateFileStat, then fast-path from the next run).
+    if (!fileCols.has("size")) {
+      this.db.exec("ALTER TABLE files ADD COLUMN size INTEGER");
     }
 
     const storedDims = this.getMeta("embedding_dims");
@@ -319,24 +337,44 @@ export class Store {
 
   // ---- incremental file tracking -----------------------------------------
 
-  /** Map of relPath -> hash for every file currently indexed in a repo. */
-  getFileHashes(repoId: number): Map<string, string> {
+  /**
+   * Map of relPath -> file state for a repo. Feeds the changed-file predicate:
+   * a file changed when the hash differs OR its structural_version is below
+   * CURRENT (NULL/undefined counts as below). The (mtime, size) pair backs the
+   * stat fast path — size is NULL on rows written before the column existed
+   * (those hash once, then backfill) — and indexedAt feeds the racily-clean
+   * guard. The hash stays the source of truth.
+   */
+  getFileState(repoId: number): Map<string, FileState> {
     const rows = this.db
-      .prepare("SELECT rel_path, hash FROM files WHERE repo_id = ?")
-      .all(repoId) as { rel_path: string; hash: string }[];
-    return new Map(rows.map((r) => [r.rel_path, r.hash]));
+      .prepare("SELECT rel_path, hash, mtime, size, indexed_at, structural_version FROM files WHERE repo_id = ?")
+      .all(repoId) as {
+        rel_path: string;
+        hash: string;
+        mtime: number;
+        size: number | null;
+        indexed_at: number;
+        structural_version: number | null;
+      }[];
+    return new Map(
+      rows.map((r) => [
+        r.rel_path,
+        { hash: r.hash, mtime: r.mtime, size: r.size, indexedAt: r.indexed_at, structuralVersion: r.structural_version },
+      ]),
+    );
   }
 
   /**
-   * Map of relPath -> { hash, structuralVersion } for a repo. Feeds the
-   * changed-file predicate: a file changed when the hash differs OR its
-   * structural_version is below CURRENT (NULL/undefined counts as below).
+   * Refresh a file's stat columns after its hash proved it unchanged (touched
+   * but identical, or a pre-`size` row being backfilled): future runs can then
+   * trust the (mtime, size) fast path and skip reading the file entirely.
+   * Bumps indexed_at so the racily-clean guard ages out. Touches no chunk,
+   * FTS, symbol, or vector rows.
    */
-  getFileState(repoId: number): Map<string, { hash: string; structuralVersion: number | null }> {
-    const rows = this.db
-      .prepare("SELECT rel_path, hash, structural_version FROM files WHERE repo_id = ?")
-      .all(repoId) as { rel_path: string; hash: string; structural_version: number | null }[];
-    return new Map(rows.map((r) => [r.rel_path, { hash: r.hash, structuralVersion: r.structural_version }]));
+  updateFileStat(repoId: number, relPath: string, mtime: number, size: number): void {
+    this.db
+      .prepare("UPDATE files SET mtime = ?, size = ?, indexed_at = ? WHERE repo_id = ? AND rel_path = ?")
+      .run(mtime, size, Date.now(), repoId, relPath);
   }
 
   /**
@@ -352,16 +390,16 @@ export class Store {
     hash: string,
     mtime: number,
     chunks: Chunk[],
-    structural: { symbols: SymbolDef[]; callEdges: CallSite[] } = { symbols: [], callEdges: [] },
+    structural: { symbols: SymbolDef[]; callEdges: CallSite[]; size?: number } = { symbols: [], callEdges: [] },
   ): void {
     const tx = this.db.transaction(() => {
       this.deleteFileRows(repoId, relPath);
       const fileInfo = this.db
         .prepare(
-          `INSERT INTO files(repo_id, rel_path, hash, mtime, indexed_at, structural_version)
-           VALUES(?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO files(repo_id, rel_path, hash, mtime, size, indexed_at, structural_version)
+           VALUES(?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(repoId, relPath, hash, mtime, Date.now(), STRUCTURAL_VERSION);
+        .run(repoId, relPath, hash, mtime, structural.size ?? null, Date.now(), STRUCTURAL_VERSION);
       const fileId = Number(fileInfo.lastInsertRowid);
 
       const insChunk = this.db.prepare(

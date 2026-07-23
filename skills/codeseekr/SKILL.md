@@ -230,8 +230,10 @@ Then issue a targeted `Read` with `offset`/`limit` rather than fetching the whol
 
 ## Maintenance
 
+**Query verbs auto-refresh.** Every `search`, `similar`, and `dupes` run folds on-disk changes into the index first (incremental, near-free when nothing changed), so you never need a manual `reindex` before querying — results are always current. Refresh notices go to stderr; pass `--no-refresh` to skip it (e.g. many rapid-fire searches in a loop).
+
 ```bash
-codeseekr reindex --repo "$REPO"                     # re-embed changed files
+codeseekr reindex --repo "$REPO"                     # manual refresh (rarely needed — search does this itself)
 codeseekr reindex --dry-run --repo "$REPO" --json    # check staleness (no embedding)
 codeseekr doctor --repo "$REPO" --json               # full health check
 codeseekr status --json                              # inventory of all indexed repos

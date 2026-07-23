@@ -170,7 +170,8 @@ program
   .option("--json", "output the fused bundle as JSON")
   .option("--full", "no per-block line cap (default: bodies truncate at the configured cap with a continuation hint)")
   .option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)")
-  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; query: string[]; mode: string; json?: boolean; full?: boolean; debug?: boolean }) => {
+  .option("--no-refresh", "skip the automatic incremental index refresh before searching")
+  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; query: string[]; mode: string; json?: boolean; full?: boolean; debug?: boolean; refresh?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
       const mode = opts.mode as SearchMode;
@@ -194,6 +195,17 @@ program
         }
         return;
       }
+      // Auto-refresh: fold any on-disk drift into the index before answering,
+      // so results never come from a stale snapshot. Cheap when nothing
+      // changed (stat fast path). Failures degrade to a stderr warning — a
+      // refresh problem must never block the search itself. Keyword mode
+      // never needs vectors, and without the runtime we can't embed — refresh
+      // structure only then (no model load); search already degrades to
+      // keyword when vectors lag.
+      if (opts.refresh !== false && seekr.config.search.autoRefresh) {
+        await autoRefresh(seekr, mode !== "keyword" && seekr.runtimeReady(), opts.repo);
+      }
+
       const primaryQuery = queryParts.join(" ");
       const extraQueries: string[] = opts.query ?? [];
 
@@ -237,7 +249,8 @@ program
   .option("--threshold <f>", "minimum cosine similarity 0..1", (v) => parseFloat(v), 0.5)
   .option("--full", "full chunk bodies (default: a snippet)")
   .option("--json", "output JSON")
-  .action(async (target: string | undefined, opts: { text?: string; repo?: string[]; limit: number; threshold: number; full?: boolean; json?: boolean }) => {
+  .option("--no-refresh", "skip the automatic incremental index refresh before matching")
+  .action(async (target: string | undefined, opts: { text?: string; repo?: string[]; limit: number; threshold: number; full?: boolean; json?: boolean; refresh?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
       if (!target && !opts.text) fail("pass a file[:start-end] target or --text <snippet>");
@@ -252,6 +265,13 @@ program
           console.log(r.next ? `${r.status} — run \`${r.next}\`` : r.status);
         }
         return;
+      }
+
+      // Dense-only verb: vectors must be current or the neighborhood is stale.
+      // Embed only when the runtime is provisioned (similar fails without
+      // vectors anyway, with its own remedy message).
+      if (opts.refresh !== false && seekr.config.search.autoRefresh) {
+        await autoRefresh(seekr, seekr.runtimeReady(), opts.repo);
       }
 
       let input: { text: string; source?: { repoId?: number; relPath: string; startLine: number; endLine: number } };
@@ -310,7 +330,8 @@ program
   .option("-k, --limit <n>", "max pairs/matches", (v) => parseInt(v, 10), 50)
   .option("--diff", "read a unified diff on stdin and flag added code that already exists in the index")
   .option("--json", "output JSON")
-  .action(async (opts: { repo?: string[]; threshold?: number; limit: number; diff?: boolean; json?: boolean }) => {
+  .option("--no-refresh", "skip the automatic incremental index refresh before reporting")
+  .action(async (opts: { repo?: string[]; threshold?: number; limit: number; diff?: boolean; json?: boolean; refresh?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
       const r = seekr.searchReadiness();
@@ -322,6 +343,12 @@ program
           console.log(r.next ? `${r.status} — run \`${r.next}\`` : r.status);
         }
         return;
+      }
+
+      // Vector-driven report: refresh so just-written code participates (the
+      // --diff PR hook in particular compares against the current tree).
+      if (opts.refresh !== false && seekr.config.search.autoRefresh) {
+        await autoRefresh(seekr, seekr.runtimeReady(), opts.repo);
       }
 
       if (opts.diff) {
@@ -741,6 +768,40 @@ program
 program.parseAsync(process.argv);
 
 // ---- output helpers -------------------------------------------------------
+
+/**
+ * Incremental index refresh before a query verb (search/similar/dupes). All
+ * notices go to stderr so stdout stays the result contract (including --json).
+ * Never throws: per-repo failures (moved paths, model mismatch) degrade to a
+ * warning and the query runs against the existing index. `embed: false`
+ * refreshes structure only (no model load).
+ */
+async function autoRefresh(seekr: Codeseekr, embed: boolean, repos?: string[]): Promise<void> {
+  let announced = false;
+  const { results, errors } = await seekr.refreshIndex({
+    repos,
+    embed,
+    onProgress: (p) => {
+      // Embedding can take a while on a large change set; say so once instead
+      // of looking hung.
+      if (!announced && p.phase === "embed" && (p.chunksTotal ?? 0) > 0) {
+        announced = true;
+        console.error(`index refresh: embedding ${p.chunksTotal} changed chunk(s)…`);
+      }
+    },
+  });
+  const changed = results.reduce((n, r) => n + r.filesChanged + r.filesDeleted, 0);
+  if (changed > 0) {
+    const embedded = results.reduce((n, r) => n + r.chunksEmbedded, 0);
+    const pending = results.reduce((n, r) => n + r.chunksPending, 0);
+    console.error(
+      `index refreshed: ${changed} file(s) updated` +
+        (embedded > 0 ? `, ${embedded} chunk(s) embedded` : "") +
+        (pending > 0 ? `, ${pending} pending (keyword-searchable)` : ""),
+    );
+  }
+  for (const e of errors) console.error(`index refresh skipped ${e.repo}: ${e.error}`);
+}
 
 function summaryLine(r: IndexResult): string {
   const embed =

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import type { EmbeddingProvider, CodeseekrConfig, Repo } from "../types.js";
-import { STRUCTURAL_VERSION, type Store, type EmbeddingRow } from "../storage/store.js";
+import { STRUCTURAL_VERSION, type Store, type EmbeddingRow, type FileState } from "../storage/store.js";
 import { chunkFile } from "../chunking/chunker.js";
 import { walkRepo } from "./walk.js";
 import { classRank } from "../search/pathClass.js";
@@ -67,6 +67,16 @@ export type ProgressFn = (p: IndexProgress) => void;
 
 /** How many pending chunk bodies to hydrate per phase-2 window. */
 const EMBED_WINDOW = 512;
+
+/**
+ * Racily-clean guard (git-style): a file whose (mtime, size) match the stored
+ * row is trusted as unchanged without reading it — unless its mtime is within
+ * this window of the row's indexed_at, where a write landing in the same mtime
+ * granule as the index pass could be invisible to stat. Such files are hashed
+ * once more; updateFileStat then bumps indexed_at so they age out of the
+ * window and fast-path from the next run.
+ */
+const RACY_MTIME_MS = 2000;
 
 /**
  * Indexes repositories into the store in two phases:
@@ -135,17 +145,27 @@ export class Indexer {
     const known = this.store.getFileState(repo.id);
     const seen = new Set<string>();
 
-    const changed: { absPath: string; relPath: string; hash: string; mtime: number }[] = [];
+    // Candidates = files that fail the (mtime, size) stat fast path. Hashing
+    // is deferred to phase 1 so each candidate is read exactly once — the hash
+    // and the chunk text come from the same buffer. Stat-clean files are never
+    // read at all, which keeps a no-op reindex proportional to the changed
+    // set, not the repo size.
+    const candidates: { absPath: string; relPath: string; mtime: number; size: number }[] = [];
     for (const f of files) {
       seen.add(f.relPath);
-      const hash = hashFile(f.absPath);
-      if (!hash) continue;
+      const mtime = Math.floor(f.mtimeMs);
       const prev = known.get(f.relPath);
-      // Changed = forced, content hash differs, or the file predates the
-      // current structural extraction (NULL/undefined counts as below, D5).
-      if (opts.force || !prev || prev.hash !== hash || (prev.structuralVersion ?? 0) < STRUCTURAL_VERSION) {
-        changed.push({ absPath: f.absPath, relPath: f.relPath, hash, mtime: Math.floor(f.mtimeMs) });
+      // The fast path additionally requires the current structural version —
+      // a stat-clean file still re-parses across a structural upgrade (D5).
+      if (
+        !opts.force &&
+        prev &&
+        (prev.structuralVersion ?? 0) >= STRUCTURAL_VERSION &&
+        statClean(prev, mtime, f.size)
+      ) {
+        continue;
       }
+      candidates.push({ absPath: f.absPath, relPath: f.relPath, mtime, size: f.size });
     }
 
     // Prune files that disappeared from disk.
@@ -161,36 +181,57 @@ export class Indexer {
       phase: "scan",
       repo: repoName,
       filesDone: 0,
-      filesTotal: changed.length,
+      filesTotal: candidates.length,
       chunks: 0,
     });
 
     // ---- phase 1: structural (no model load) ------------------------------
+    let filesChanged = 0;
     let totalChunks = 0;
     let totalSymbols = 0;
     let totalEdges = 0;
     let skipped = 0;
-    for (let i = 0; i < changed.length; i++) {
-      const file = changed[i];
+    for (let i = 0; i < candidates.length; i++) {
+      const file = candidates[i];
       try {
-        const source = readText(file.absPath);
-        if (source === null) {
+        const buf = readBytes(file.absPath);
+        if (buf === null) {
           skipped++;
-          continue;
+        } else {
+          const hash = sha256Buf(buf);
+          const prev = known.get(file.relPath);
+          if (
+            !opts.force &&
+            prev &&
+            prev.hash === hash &&
+            (prev.structuralVersion ?? 0) >= STRUCTURAL_VERSION
+          ) {
+            // Touched but identical (or a pre-`size` row): refresh the stat
+            // columns so the next run takes the fast path without a read.
+            this.store.updateFileStat(repo.id, file.relPath, file.mtime, file.size);
+          } else {
+            const source = decodeText(buf);
+            if (source === null) {
+              skipped++; // binary (NUL bytes in the probe window)
+            } else {
+              const { chunks, symbols, callEdges } = await chunkFile(
+                file.absPath,
+                file.relPath,
+                source,
+                this.cfg.chunking,
+              );
+              this.store.replaceFileChunks(repo.id, file.relPath, hash, file.mtime, chunks, {
+                symbols,
+                callEdges,
+                size: file.size,
+              });
+              filesChanged++;
+              totalChunks += chunks.length;
+              totalSymbols += symbols.length;
+              totalEdges += callEdges.length;
+            }
+          }
         }
-        const { chunks, symbols, callEdges } = await chunkFile(
-          file.absPath,
-          file.relPath,
-          source,
-          this.cfg.chunking,
-        );
-        this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, {
-          symbols,
-          callEdges,
-        });
-        totalChunks += chunks.length;
-        totalSymbols += symbols.length;
-        totalEdges += callEdges.length;
       } catch {
         // A parse timeout on one file must not abort the whole run. Count it as
         // skipped; the hash is not recorded so the file is retried next run.
@@ -200,7 +241,7 @@ export class Indexer {
         phase: "structure",
         repo: repoName,
         filesDone: i + 1,
-        filesTotal: changed.length,
+        filesTotal: candidates.length,
         chunks: totalChunks,
         symbols: totalSymbols,
         currentFile: file.relPath,
@@ -216,8 +257,8 @@ export class Indexer {
     onProgress?.({
       phase: "done",
       repo: repoName,
-      filesDone: changed.length,
-      filesTotal: changed.length,
+      filesDone: candidates.length,
+      filesTotal: candidates.length,
       chunks: totalChunks,
       symbols: totalSymbols,
     });
@@ -225,7 +266,7 @@ export class Indexer {
     return {
       repo,
       filesScanned: files.length,
-      filesChanged: changed.length,
+      filesChanged,
       filesDeleted: deleted,
       chunks: totalChunks,
       skipped,
@@ -426,8 +467,9 @@ export class Indexer {
   /**
    * Compute index drift for an already-registered repo without embedding:
    * how many files are new or changed, and how many were deleted from disk.
-   * Read-only — it walks and hashes but never writes. Backs `reindex --dry-run`
-   * and the `doctor` staleness check.
+   * Read-only — it walks, trusts stat-clean files, and hashes only the rest;
+   * it never writes. Backs `reindex --dry-run` and the `doctor` staleness
+   * check.
    */
   checkRepo(repo: Repo): DriftResult {
     const root = path.resolve(repo.path);
@@ -439,14 +481,19 @@ export class Indexer {
       skipExts: repo.skipExts ? new Set(repo.skipExts) : undefined,
       excludes: repo.excludes,
     });
-    const known = this.store.getFileHashes(repo.id);
+    const known = this.store.getFileState(repo.id);
     const seen = new Set<string>();
     let changed = 0;
     for (const f of files) {
       seen.add(f.relPath);
+      const prev = known.get(f.relPath);
+      // Same stat fast path as indexRepo (content drift only — a pending
+      // structural upgrade is not staleness). Read-only, so pre-`size` rows
+      // keep hashing here until an index run backfills them.
+      if (statClean(prev, Math.floor(f.mtimeMs), f.size)) continue;
       const hash = hashFile(f.absPath);
       if (!hash) continue;
-      if (known.get(f.relPath) !== hash) changed++;
+      if (prev?.hash !== hash) changed++;
     }
     let deleted = 0;
     for (const relPath of known.keys()) if (!seen.has(relPath)) deleted++;
@@ -474,23 +521,43 @@ export function sha256(s: string): string {
   return crypto.createHash("sha256").update(s).digest("hex");
 }
 
+/**
+ * Whether a walked file can be trusted as unchanged from stat alone: the
+ * stored (mtime, size) both match (a NULL size — pre-upgrade row — never
+ * matches) and the mtime is old enough relative to the row's indexed_at to be
+ * outside the racily-clean window. The content hash stays the source of truth
+ * whenever this returns false.
+ */
+function statClean(prev: FileState | undefined, mtime: number, size: number): boolean {
+  return (
+    prev !== undefined &&
+    prev.size !== null &&
+    prev.mtime === mtime &&
+    prev.size === size &&
+    prev.indexedAt - mtime >= RACY_MTIME_MS
+  );
+}
+
 function hashFile(absPath: string): string | null {
+  const buf = readBytes(absPath);
+  return buf === null ? null : sha256Buf(buf);
+}
+
+function sha256Buf(buf: Buffer): string {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+function readBytes(absPath: string): Buffer | null {
   try {
-    const buf = fs.readFileSync(absPath);
-    return crypto.createHash("sha256").update(buf).digest("hex");
+    return fs.readFileSync(absPath);
   } catch {
     return null;
   }
 }
 
-function readText(absPath: string): string | null {
-  try {
-    const buf = fs.readFileSync(absPath);
-    // Skip files with NUL bytes in the first 8KB — treat as binary.
-    const probe = buf.subarray(0, 8192);
-    if (probe.includes(0)) return null;
-    return buf.toString("utf8");
-  } catch {
-    return null;
-  }
+/** Decode a buffer as utf8, or null when it looks binary (NUL in the first 8KB). */
+function decodeText(buf: Buffer): string | null {
+  const probe = buf.subarray(0, 8192);
+  if (probe.includes(0)) return null;
+  return buf.toString("utf8");
 }

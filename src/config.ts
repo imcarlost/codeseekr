@@ -41,6 +41,7 @@ const DEFAULTS: CodeseekrConfig = {
     minChars: 24,
   },
   search: {
+    autoRefresh: true,
     candidates: 50,
     rrfK: 60,
     maxPerFile: 2,
@@ -80,6 +81,7 @@ export function loadConfig(overrides: DeepPartial<CodeseekrConfig> = {}): Codese
   if (env.CODESEEKR_PYTHON) cfg.embedding.python = env.CODESEEKR_PYTHON;
   if (env.CODESEEKR_AUTO_SETUP) cfg.embedding.autoSetup = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_SETUP);
   if (env.CODESEEKR_WARM_SERVER) cfg.embedding.warmServer = !/^(0|false|no)$/i.test(env.CODESEEKR_WARM_SERVER);
+  if (env.CODESEEKR_AUTO_REFRESH) cfg.search.autoRefresh = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_REFRESH);
   if (env.CODESEEKR_EMBED_IDLE_MS) {
     const ms = Number(env.CODESEEKR_EMBED_IDLE_MS);
     if (Number.isFinite(ms) && ms >= 0) cfg.embedding.idleTimeoutMs = ms;
