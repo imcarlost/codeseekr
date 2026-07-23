@@ -615,6 +615,11 @@ export class Store {
     sha256: (s: string) => string,
   ): number {
     if (this.getMeta("embed_cache_seeded_v1") === "1") return 0;
+    // Never seed across a model swap: the stored blobs belong to the OLD model
+    // and would be filed under the new model's cache key. Leave the flag unset
+    // so seeding can still happen if the user returns to the original model.
+    const storedModel = this.getMeta("embedding_model");
+    if (storedModel && storedModel !== model) return 0;
     if (!this.vectorReady) {
       // Nothing embedded yet — mark seeded so we don't recheck each run.
       this.setMeta("embed_cache_seeded_v1", "1");

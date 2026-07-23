@@ -3604,6 +3604,8 @@ var Store = class {
    */
   seedEmbedCacheFrom(model, rebuild, sha2562) {
     if (this.getMeta("embed_cache_seeded_v1") === "1") return 0;
+    const storedModel = this.getMeta("embedding_model");
+    if (storedModel && storedModel !== model) return 0;
     if (!this.vectorReady) {
       this.setMeta("embed_cache_seeded_v1", "1");
       return 0;
@@ -5269,6 +5271,12 @@ var Indexer = class {
     const { repoId, onProgress } = opts;
     const repoName = opts.repoName ?? "index";
     const model = this.embedder.model;
+    const storedModel = this.store.getMeta("embedding_model");
+    if (storedModel && storedModel !== model && this.store.hasVectors) {
+      throw new Error(
+        `Index was embedded with ${storedModel}, but the current model is ${model}. Vectors from different models are incompatible, so the index must be rebuilt: delete the index database (${dbPath(this.cfg)}) and re-run \`codeseekr index\` for each repo (the Python runtime and downloaded models are unaffected), or pass --model ${storedModel} to keep using the existing index.`
+      );
+    }
     const cacheCfg = this.cfg.embedding.cache;
     const lookupCache = cacheCfg.enabled && !opts.noCache;
     if (cacheCfg.enabled) this.seedCache();
@@ -5310,6 +5318,11 @@ var Indexer = class {
           vectors = await this.embedBatchWithRetry(batch.map((m) => m.text));
         } catch {
           return false;
+        }
+        if (vectors[0] && vectors[0].length !== dims) {
+          throw new Error(
+            `Model ${model} produces ${vectors[0].length}-dim vectors, but the index stores ${dims}-dim vectors. The index must be rebuilt: delete the index database (${dbPath(this.cfg)}) and re-run \`codeseekr index\` for each repo (the Python runtime and downloaded models are unaffected).`
+          );
         }
         const rows = [];
         const cacheRows = [];

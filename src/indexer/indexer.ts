@@ -2,6 +2,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import type { EmbeddingProvider, CodeseekrConfig, Repo } from "../types.js";
+import { dbPath } from "../config.js";
 import { STRUCTURAL_VERSION, type Store, type EmbeddingRow } from "../storage/store.js";
 import { chunkFile } from "../chunking/chunker.js";
 import { walkRepo } from "./walk.js";
@@ -255,6 +256,23 @@ export class Indexer {
     const { repoId, onProgress } = opts;
     const repoName = opts.repoName ?? "index";
     const model = this.embedder.model;
+
+    // Fail fast on a model swap against an already-embedded store: stored
+    // vectors carry the old model's dimensionality and affixes, so continuing
+    // would crash on insert (different dims) or silently mix incompatible
+    // vector spaces (same dims). Surface the remedy instead of a raw sqlite
+    // "Dimension mismatch" error.
+    const storedModel = this.store.getMeta("embedding_model");
+    if (storedModel && storedModel !== model && this.store.hasVectors) {
+      throw new Error(
+        `Index was embedded with ${storedModel}, but the current model is ${model}. ` +
+          `Vectors from different models are incompatible, so the index must be rebuilt: ` +
+          `delete the index database (${dbPath(this.cfg)}) and re-run \`codeseekr index\` for each repo ` +
+          `(the Python runtime and downloaded models are unaffected), ` +
+          `or pass --model ${storedModel} to keep using the existing index.`,
+      );
+    }
+
     const cacheCfg = this.cfg.embedding.cache;
     const lookupCache = cacheCfg.enabled && !opts.noCache;
     if (cacheCfg.enabled) this.seedCache();
@@ -315,6 +333,16 @@ export class Indexer {
         } catch {
           // Aborted drain: leave the rest pending; the next run resumes.
           return false;
+        }
+        // Same rebuild remedy for the corner the meta check can't see (an
+        // index whose embedding_model meta predates being recorded): a dims
+        // mismatch must not surface as a raw sqlite insert error.
+        if (vectors[0] && vectors[0].length !== dims) {
+          throw new Error(
+            `Model ${model} produces ${vectors[0].length}-dim vectors, but the index stores ${dims}-dim vectors. ` +
+              `The index must be rebuilt: delete the index database (${dbPath(this.cfg)}) and re-run \`codeseekr index\` for each repo ` +
+              `(the Python runtime and downloaded models are unaffected).`,
+          );
         }
         const rows: EmbeddingRow[] = [];
         const cacheRows: { hash: string; dims: number; embedding: Buffer }[] = [];

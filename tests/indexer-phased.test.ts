@@ -210,3 +210,43 @@ test("a file rename embeds only under the new header text; unchanged bodies at o
     store.close();
   }
 });
+
+test("model swap against an embedded store fails fast with the rebuild remedy", async () => {
+  const embedderA = makeEmbedder();
+  const { store, indexer } = harness(embedderA);
+  const repoDir = tmpRepo(FILES);
+  try {
+    await indexer.indexRepo(repoDir, "demo"); // fully embedded under stub-model
+    assert.ok(store.hasVectors, "precondition: vectors exist");
+
+    // Same store, different model: must NOT reach the vec insert (which would
+    // die with sqlite-vec's raw "Dimension mismatch" error) and must NOT seed
+    // the cache under the new model's key.
+    const embedderB: EmbeddingProvider = {
+      name: "stub2",
+      model: "other-model",
+      dimensions: async () => DIMS + 2,
+      embed: async (texts) => texts.map(() => Array.from({ length: DIMS + 2 }, () => 0.1)),
+    };
+    const cfg2 = loadConfig({ dataDir: path.dirname(store.db.name), embedding: { batchSize: 16 } });
+    const indexer2 = new Indexer(store, embedderB, cfg2);
+    await assert.rejects(
+      () => indexer2.indexRepo(repoDir, "demo", undefined, { force: true }),
+      (err: Error) => {
+        assert.match(err.message, /embedded with stub-model/, "names the original model");
+        assert.match(err.message, /other-model/, "names the configured model");
+        assert.match(err.message, /delete the index database/i, "carries the rebuild remedy");
+        assert.match(err.message, /--model stub-model/, "offers the keep-using-it escape");
+        assert.ok(!/Dimension mismatch/.test(err.message), "not the raw sqlite-vec error");
+        return true;
+      },
+    );
+    assert.equal(
+      store.db.prepare("SELECT COUNT(*) AS n FROM embed_cache WHERE model = 'other-model'").get().n,
+      0,
+      "cache never seeded under the new model's key",
+    );
+  } finally {
+    store.close();
+  }
+});
