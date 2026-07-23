@@ -121,7 +121,7 @@ test("queries/*.json have the required shape", () => {
       assert.ok(typeof q.id === "string" && q.id, `${f}: id`);
       assert.ok(!ids.has(q.id), `${f}: duplicate id ${q.id}`);
       ids.add(q.id);
-      assert.ok(["semantic", "exact", "structural-adjacent"].includes(q.category), `${f}: ${q.id} category`);
+      assert.ok(["semantic", "exact", "structural-adjacent", "mixed"].includes(q.category), `${f}: ${q.id} category`);
       assert.ok(typeof q.query === "string" && q.query, `${f}: ${q.id} query`);
       assert.ok(Array.isArray(q.expected) && q.expected.length >= 1, `${f}: ${q.id} expected`);
       for (const e of q.expected) assert.ok(typeof e === "string" && e, `${f}: ${q.id} expected entry`);

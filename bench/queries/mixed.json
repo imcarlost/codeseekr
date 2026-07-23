@@ -2,43 +2,62 @@
   {
     "id": "mixed-01",
     "query": "how are panics recovered in middleware",
-    "expected": ["recovery.go"],
+    "expected": [
+      "recovery.go"
+    ],
     "k": 5,
-    "rationale": "gin-01 without a repo filter — click's corpus must not starve gin"
+    "rationale": "gin-01 without a repo filter \u2014 click's corpus must not starve gin",
+    "category": "mixed"
   },
   {
     "id": "mixed-02",
     "query": "how is the routing radix tree structured and searched",
-    "expected": ["tree.go"],
+    "expected": [
+      "tree.go"
+    ],
     "k": 5,
-    "rationale": "gin-02 unfiltered"
+    "rationale": "gin-02 unfiltered",
+    "category": "mixed"
   },
   {
     "id": "mixed-03",
     "query": "how are middleware handlers merged when registering a route",
-    "expected": ["routergroup.go:combineHandlers"],
+    "expected": [
+      "routergroup.go:combineHandlers"
+    ],
     "k": 5,
-    "rationale": "gin-08 unfiltered"
+    "rationale": "gin-08 unfiltered",
+    "category": "mixed"
   },
   {
     "id": "mixed-04",
     "query": "how are command line options parsed from argv",
-    "expected": ["src/click/parser.py"],
+    "expected": [
+      "src/click/parser.py"
+    ],
     "k": 5,
-    "rationale": "click-01 without a repo filter — gin's corpus must not starve click"
+    "rationale": "click-01 without a repo filter \u2014 gin's corpus must not starve click",
+    "category": "mixed"
   },
   {
     "id": "mixed-05",
     "query": "how is a progress bar rendered and updated",
-    "expected": ["src/click/_termui_impl.py:ProgressBar", "src/click/termui.py"],
+    "expected": [
+      "src/click/_termui_impl.py:ProgressBar",
+      "src/click/termui.py"
+    ],
     "k": 5,
-    "rationale": "click-06 unfiltered"
+    "rationale": "click-06 unfiltered",
+    "category": "mixed"
   },
   {
     "id": "mixed-06",
     "query": "how is shell tab completion generated for bash zsh and fish",
-    "expected": ["src/click/shell_completion.py"],
+    "expected": [
+      "src/click/shell_completion.py"
+    ],
     "k": 5,
-    "rationale": "click-08 unfiltered"
+    "rationale": "click-08 unfiltered",
+    "category": "mixed"
   }
 ]

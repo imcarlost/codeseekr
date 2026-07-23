@@ -200,11 +200,11 @@ test("formatContext renders snippet + called by + calls lines, bounded", async (
   }
 });
 
-test("SKILL.md documents the context verb: tool-choice row, section, exit-30 second meaning", () => {
+test("SKILL.md routes blast-radius queries into fused search (context verb retired)", () => {
   const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
   const skill = fs.readFileSync(path.join(root, "skills/codeseekr/SKILL.md"), "utf8");
-  assert.ok(/blast radius.*codeseekr context/i.test(skill), "tool-choice table routes blast-radius queries to context");
-  assert.ok(skill.includes("## Context"), "Context section present");
+  assert.ok(/what calls this.*codeseekr search/i.test(skill), "tool-choice table routes blast-radius queries to search");
+  assert.ok(!skill.includes("codeseekr context"), "retired context verb must not be documented");
   assert.ok(skill.includes("structural data missing"), "exit 30's second meaning documented");
   assert.ok(skill.includes("codeseekr reindex"), "remedy is reindex, not re-adding repos");
   assert.ok(skill.includes("keyword-only"), "degrade token documented");

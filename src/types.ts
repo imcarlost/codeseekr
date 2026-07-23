@@ -197,5 +197,11 @@ export interface CodeseekrConfig {
     docPenalty: number;
     /** Score multiplier for test/spec files. 1 disables. */
     testPenalty: number;
+    /**
+     * Max lines emitted per symbol-complete body in fused search output.
+     * Symbol bodies longer than this are truncated with a continuation hint —
+     * never whole files. 0 disables the cap.
+     */
+    maxBlockLines: number;
   };
 }

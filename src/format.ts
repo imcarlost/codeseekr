@@ -1,5 +1,6 @@
 import type { SearchResult, RepoResults } from "./index.js";
 import type { ContextBundle } from "./search/context.js";
+import type { FusedResult, FusedBlock } from "./search/fused.js";
 
 export interface FormatOptions {
   /** How many top hits to render with their full source body. Rest get a preview. */
@@ -124,6 +125,70 @@ export function formatContext(bundle: ContextBundle, opts: { full?: boolean; sni
   });
   const header = bundle.degraded ? `[degraded: ${bundle.degraded}] ${bundle.hint ?? ""}\n\n` : "";
   return header + sections.join("\n\n");
+}
+
+/**
+ * Render a fused search result: the output contract first, then symbol-complete
+ * bodies grouped by file, each with its 1-hop call graph and test coverage as
+ * one-line refs. This is the default `search` output.
+ */
+export function formatFused(res: FusedResult): string {
+  if (res.files.length === 0) return `No results for "${res.query}".`;
+  const head: string[] = [res.contract];
+  if (res.degraded) head.push(`[degraded: ${res.degraded}] ${res.hint ?? ""}`);
+
+  const sections = res.files.map((f) => {
+    const lines: string[] = [`## ${f.repo}/${f.relPath}`];
+    for (const b of f.blocks) {
+      lines.push("");
+      lines.push(
+        `### ${b.symbol ?? "(top-level)"}  [${b.language} ${b.kind}]  lines ${b.startLine}-${b.endLine}`,
+      );
+      lines.push(fence(b.body, b.language));
+      if (b.truncated) lines.push(`   ⚠ ${b.truncated.hint}`);
+      lines.push(...formatBlockRefs(b));
+    }
+    return lines.join("\n");
+  });
+  return [head.join("\n"), ...sections].join("\n\n");
+}
+
+/** The one-line graph refs under a fused block (callers/coverage/callees/defs). */
+function formatBlockRefs(b: FusedBlock): string[] {
+  const lines: string[] = [];
+  if (b.callers.length > 0) {
+    const total = b.callers.reduce((s, c) => s + c.count, 0);
+    lines.push(
+      `   called by (${total}): ` +
+        b.callers
+          .map((c) => `${c.callerNamePath ?? "<top-level>"} (${c.relPath}:${c.line}${c.count > 1 ? ` ×${c.count}` : ""})`)
+          .join(", "),
+    );
+  }
+  if (b.symbol) {
+    lines.push(
+      b.coverage.covered
+        ? `   covered by: ` +
+            b.coverage.tests
+              .map((t) => `${t.callerNamePath ?? "<top-level>"} (${t.relPath}:${t.line})`)
+              .join(", ")
+        : `   no covering tests found`,
+    );
+  }
+  if (b.callees.length > 0) {
+    lines.push(
+      `   calls: ` +
+        b.callees
+          .map((c) => (c.definition ? `${c.name} (${c.definition.relPath}:${c.definition.startLine})` : `${c.name} (external)`))
+          .join(", "),
+    );
+  }
+  if (b.definitions.length > 0) {
+    lines.push(
+      `   also defined: ${b.definitions.map((d) => `${d.namePath} (${d.relPath}:${d.startLine})`).join(", ")}`,
+    );
+  }
+  return lines;
 }
 
 /** First `n` lines of content, with an elision marker when truncated. */

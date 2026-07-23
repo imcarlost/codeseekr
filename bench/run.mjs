@@ -81,15 +81,11 @@ async function main() {
       // ---- retrieval metrics ----------------------------------------------
       const queries = readJson(path.join(benchRoot, "queries", `${entry.name}.json`));
       for (const q of queries) {
-        const results = await seekr.search(q.query, { repos: [entry.name], limit: Math.max(q.k ?? 5, 10), mode });
-        const simple = results.map((r) => ({ relPath: r.relPath, symbol: r.symbol }));
         outcomes.push({
           id: q.id,
           repo: entry.name,
           category: q.category,
-          recall: recallAtK(simple, q.expected, q.k ?? 5),
-          rr: reciprocalRank(simple, q.expected),
-          rank: firstMatchRank(simple, q.expected),
+          ...(await scoreQuery(seekr, q, { repos: [entry.name], mode })),
         });
       }
 
@@ -115,15 +111,11 @@ async function main() {
     const mixedFile = path.join(benchRoot, "queries", "mixed.json");
     if (fs.existsSync(mixedFile)) {
       for (const q of readJson(mixedFile)) {
-        const results = await seekr.search(q.query, { limit: Math.max(q.k ?? 5, 10), mode });
-        const simple = results.map((r) => ({ relPath: r.relPath, symbol: r.symbol }));
         outcomes.push({
           id: q.id,
           repo: "mixed",
           category: "mixed",
-          recall: recallAtK(simple, q.expected, q.k ?? 5),
-          rr: reciprocalRank(simple, q.expected),
-          rank: firstMatchRank(simple, q.expected),
+          ...(await scoreQuery(seekr, q, { mode })),
         });
       }
     }
@@ -177,6 +169,51 @@ async function main() {
     for (const r of regressions) console.error(`  - ${r}`);
     process.exit(1);
   }
+}
+
+/**
+ * Score one query. On builds with graph-fused search, a query is scored over
+ * everything ONE k-limited `search` call surfaces to the agent: the
+ * symbol-complete blocks (rank order) plus their one-line graph refs
+ * (definitions, resolved callees, callers, test coverage). That is the honest
+ * unit — the agent reads the whole bundle, not just chunk paths. Older builds
+ * fall back to raw chunk scoring at top-k.
+ */
+async function scoreQuery(seekr, q, { repos, mode }) {
+  const k = q.k ?? 5;
+  if (typeof seekr.searchFused === "function") {
+    const fused = await seekr.searchFused(q.query, { ...(repos ? { repos } : {}), limit: k, mode });
+    const stream = surfacedResults(fused);
+    const rank = firstMatchRank(stream, q.expected);
+    return { recall: rank > 0 ? 1 : 0, rr: rank > 0 ? 1 / rank : 0, rank };
+  }
+  const results = await seekr.search(q.query, { ...(repos ? { repos } : {}), limit: Math.max(k, 10), mode });
+  const simple = results.map((r) => ({ relPath: r.relPath, symbol: r.symbol }));
+  return {
+    recall: recallAtK(simple, q.expected, k),
+    rr: reciprocalRank(simple, q.expected),
+    rank: firstMatchRank(simple, q.expected),
+  };
+}
+
+/**
+ * Flatten a fused result into the ordered {relPath, symbol} stream the agent
+ * actually sees: blocks by score, each followed by its graph refs.
+ */
+function surfacedResults(fused) {
+  const stream = [];
+  const push = (relPath, symbol) => relPath && stream.push({ relPath, symbol });
+  const blocks = fused.files
+    .flatMap((f) => f.blocks.map((b) => ({ f, b })))
+    .sort((x, y) => y.b.score - x.b.score);
+  for (const { f, b } of blocks) {
+    push(f.relPath, b.symbol);
+    for (const d of b.definitions ?? []) push(d.relPath, d.namePath);
+    for (const c of b.callees ?? []) if (c.definition) push(c.definition.relPath, c.definition.namePath);
+    for (const c of b.callers ?? []) push(c.relPath, c.callerNamePath ?? undefined);
+    for (const t of b.coverage?.tests ?? []) push(t.relPath, t.callerNamePath ?? undefined);
+  }
+  return stream;
 }
 
 /**

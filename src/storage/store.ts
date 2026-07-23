@@ -745,6 +745,29 @@ export class Store {
     return rows.map(({ repoPath, ...g }) => ({ ...g, absPath: path.join(repoPath, g.relPath) }));
   }
 
+  /**
+   * Innermost symbol whose span contains the given line range (fused search:
+   * chunk → enclosing symbol-complete body). Smallest containing span wins, so
+   * a method chunk resolves to its method, not the whole class.
+   */
+  getEnclosingSymbol(
+    repoId: number,
+    relPath: string,
+    startLine: number,
+    endLine: number,
+  ): StoredSymbol | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
+         JOIN repos r ON r.id = s.repo_id
+         WHERE s.repo_id = ? AND s.rel_path = ? AND s.start_line <= ? AND s.end_line >= ?
+         ORDER BY (s.end_line - s.start_line) ASC, s.start_line DESC
+         LIMIT 1`,
+      )
+      .get(repoId, relPath, startLine, endLine) as any;
+    return row ? this.rowToStoredSymbol(row) : undefined;
+  }
+
   /** Distinct callee edges within a file's line range (context callees). */
   getCallEdgesInRange(
     repoId: number,

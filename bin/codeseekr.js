@@ -971,7 +971,7 @@ var require_command = __commonJS({
     var EventEmitter = __require("node:events").EventEmitter;
     var childProcess = __require("node:child_process");
     var path10 = __require("node:path");
-    var fs8 = __require("node:fs");
+    var fs9 = __require("node:fs");
     var process2 = __require("node:process");
     var { Argument: Argument2, humanReadableArgName } = require_argument();
     var { CommanderError: CommanderError2 } = require_error();
@@ -1904,10 +1904,10 @@ Expecting one of '${allowedValues.join("', '")}'`);
         const sourceExt = [".js", ".ts", ".tsx", ".mjs", ".cjs"];
         function findFile(baseDir, baseName) {
           const localBin = path10.resolve(baseDir, baseName);
-          if (fs8.existsSync(localBin)) return localBin;
+          if (fs9.existsSync(localBin)) return localBin;
           if (sourceExt.includes(path10.extname(baseName))) return void 0;
           const foundExt = sourceExt.find(
-            (ext) => fs8.existsSync(`${localBin}${ext}`)
+            (ext) => fs9.existsSync(`${localBin}${ext}`)
           );
           if (foundExt) return `${localBin}${foundExt}`;
           return void 0;
@@ -1919,7 +1919,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
         if (this._scriptPath) {
           let resolvedScriptPath;
           try {
-            resolvedScriptPath = fs8.realpathSync(this._scriptPath);
+            resolvedScriptPath = fs9.realpathSync(this._scriptPath);
           } catch (err) {
             resolvedScriptPath = this._scriptPath;
           }
@@ -3043,7 +3043,7 @@ if (!process.execArgv.includes("--liftoff-only")) {
 
 // src/cli.ts
 import path9 from "node:path";
-import fs7 from "node:fs";
+import fs8 from "node:fs";
 import os2 from "node:os";
 import { readFileSync } from "node:fs";
 
@@ -3065,7 +3065,7 @@ var {
 } = import_index.default;
 
 // src/index.ts
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 import path8 from "node:path";
 import { spawnSync as spawnSync3 } from "node:child_process";
 
@@ -3105,7 +3105,8 @@ var DEFAULTS = {
     rrfK: 60,
     maxPerFile: 2,
     docPenalty: 0.55,
-    testPenalty: 0.7
+    testPenalty: 0.7,
+    maxBlockLines: 80
   }
 };
 function loadConfig(overrides = {}) {
@@ -3691,6 +3692,21 @@ var Store = class {
          LIMIT ?`
     ).all(...params, limit);
     return rows.map(({ repoPath, ...g }) => ({ ...g, absPath: path2.join(repoPath, g.relPath) }));
+  }
+  /**
+   * Innermost symbol whose span contains the given line range (fused search:
+   * chunk → enclosing symbol-complete body). Smallest containing span wins, so
+   * a method chunk resolves to its method, not the whole class.
+   */
+  getEnclosingSymbol(repoId, relPath, startLine, endLine) {
+    const row = this.db.prepare(
+      `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
+         JOIN repos r ON r.id = s.repo_id
+         WHERE s.repo_id = ? AND s.rel_path = ? AND s.start_line <= ? AND s.end_line >= ?
+         ORDER BY (s.end_line - s.start_line) ASC, s.start_line DESC
+         LIMIT 1`
+    ).get(repoId, relPath, startLine, endLine);
+    return row ? this.rowToStoredSymbol(row) : void 0;
   }
   /** Distinct callee edges within a file's line range (context callees). */
   getCallEdgesInRange(repoId, relPath, startLine, endLine, limit) {
@@ -5687,6 +5703,134 @@ function toSymbolRef(s) {
   };
 }
 
+// src/search/fused.ts
+import fs6 from "node:fs";
+var OUTPUT_CONTRACT = "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open.";
+var DEFAULT_LIMIT = 5;
+var CALLER_CAP = 5;
+var CALLEE_CAP = 5;
+var DEFINITIONS_CAP2 = 3;
+async function fusedSearch(store, searcher, cfg, query, opts = {}) {
+  const limit = opts.limit ?? DEFAULT_LIMIT;
+  const mode = opts.mode ?? "hybrid";
+  const maxLines = opts.maxBlockLines ?? cfg.search.maxBlockLines;
+  const degraded = searcher.isDegraded(mode);
+  const allQueries = [query, ...opts.queries ?? []];
+  const results = allQueries.length > 1 ? await searcher.searchMulti(allQueries, { limit, repos: opts.repos, mode }) : await searcher.search(query, { limit, repos: opts.repos, mode });
+  const blockKey = (repoId, relPath, start) => `${repoId}\0${relPath}\0${start}`;
+  const seen = /* @__PURE__ */ new Map();
+  const groups = /* @__PURE__ */ new Map();
+  for (const hit of results) {
+    const sym = store.getEnclosingSymbol(hit.repoId, hit.relPath, hit.startLine, hit.endLine);
+    const start = sym?.startLine ?? hit.startLine;
+    const key = blockKey(hit.repoId, hit.relPath, start);
+    if (seen.has(key)) continue;
+    const block = buildBlock(store, cfg, hit, sym, maxLines);
+    seen.set(key, block);
+    const gk = `${hit.repoId}\0${hit.relPath}`;
+    let group = groups.get(gk);
+    if (!group) {
+      group = { repo: hit.repoName, relPath: hit.relPath, absPath: hit.absPath, blocks: [] };
+      groups.set(gk, group);
+    }
+    group.blocks.push(block);
+  }
+  const files = [...groups.values()];
+  for (const g of files) g.blocks.sort((a, b) => a.startLine - b.startLine);
+  const out = { query, contract: OUTPUT_CONTRACT, files };
+  if (degraded) {
+    out.degraded = "keyword-only";
+    out.hint = "index has no embeddings yet \u2014 ranking is BM25-only; run `codeseekr index` to finish phase 2 (structural enrichment is unaffected)";
+  }
+  return out;
+}
+function buildBlock(store, cfg, hit, sym, maxLines) {
+  const startLine = sym?.startLine ?? hit.startLine;
+  const symbolEndLine = sym?.endLine ?? hit.endLine;
+  const symbolPath = sym?.namePath ?? hit.symbol;
+  const { body, endLine, truncated } = readBody(hit.absPath, startLine, symbolEndLine, maxLines, hit.content);
+  const block = {
+    symbol: symbolPath,
+    kind: sym?.kind ?? hit.kind,
+    language: hit.language,
+    startLine,
+    endLine,
+    body,
+    score: hit.score,
+    callers: [],
+    coverage: { covered: false, tests: [] },
+    callees: [],
+    definitions: []
+  };
+  if (truncated) block.truncated = truncated;
+  const leaf = symbolPath?.split(".").pop();
+  if (!leaf) return block;
+  const repoIds = [hit.repoId];
+  const callerGroups = store.getCallersOf(leaf, repoIds, CALLER_CAP * 3);
+  for (const g of callerGroups) {
+    const ref = {
+      callerNamePath: g.callerNamePath,
+      relPath: g.relPath,
+      absPath: g.absPath,
+      line: g.line,
+      count: g.count
+    };
+    if (pathClass(g.relPath) === "test") {
+      if (block.coverage.tests.length < CALLER_CAP) block.coverage.tests.push(ref);
+    } else if (block.callers.length < CALLER_CAP) {
+      block.callers.push(ref);
+    }
+  }
+  block.coverage.covered = block.coverage.tests.length > 0;
+  const edges = store.getCallEdgesInRange(hit.repoId, hit.relPath, startLine, symbolEndLine, CALLEE_CAP);
+  block.callees = edges.map((e) => {
+    const ref = { name: e.calleeName, line: e.line };
+    const defs = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP2 + 2);
+    const local = resolveCallee(defs, hit.relPath);
+    if (local) ref.definition = toSymbolRef2(local);
+    return ref;
+  });
+  block.definitions = store.getSymbolsByName(leaf, repoIds, DEFINITIONS_CAP2 + 2).filter((s) => !(s.relPath === hit.relPath && s.startLine === startLine)).slice(0, DEFINITIONS_CAP2).map(toSymbolRef2);
+  return block;
+}
+function readBody(absPath, startLine, endLine, maxLines, fallback) {
+  let lines;
+  try {
+    lines = fs6.readFileSync(absPath, "utf8").split("\n");
+  } catch {
+    return { body: fallback, endLine };
+  }
+  if (startLine > lines.length) return { body: fallback, endLine };
+  const wantEnd = Math.min(endLine, lines.length);
+  const total = wantEnd - startLine + 1;
+  if (maxLines > 0 && total > maxLines) {
+    const cutEnd = startLine + maxLines - 1;
+    return {
+      body: lines.slice(startLine - 1, cutEnd).join("\n"),
+      endLine: cutEnd,
+      truncated: {
+        atLine: cutEnd,
+        symbolEndLine: wantEnd,
+        hint: `truncated at line ${cutEnd} of ${wantEnd} \u2014 continue with: Read ${absPath} offset=${cutEnd + 1}`
+      }
+    };
+  }
+  return { body: lines.slice(startLine - 1, wantEnd).join("\n"), endLine: wantEnd };
+}
+function toSymbolRef2(s) {
+  return {
+    name: s.name,
+    namePath: s.namePath,
+    relPath: s.relPath,
+    absPath: s.absPath,
+    startLine: s.startLine,
+    endLine: s.endLine,
+    kind: s.kind,
+    ...s.signature ? { signature: s.signature } : {},
+    repo: s.repoName
+  };
+}
+
 // src/index.ts
 function globToRegExp(glob) {
   const esc = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&");
@@ -5760,8 +5904,18 @@ var Codeseekr = class {
     return this.searcher.searchMultiPerRepo(queries, options);
   }
   /**
-   * `codeseekr context`: semantic hits enriched with each symbol's 1-hop
-   * structural blast radius (other definitions, grouped callers, callees).
+   * Graph-fused search (the default `search` verb): top-k chunks resolved to
+   * symbol-complete on-disk bodies grouped by file, each with its 1-hop call
+   * graph (callers split into production vs test coverage, resolved callees,
+   * other definitions) and the treat-as-Read output contract.
+   */
+  searchFused(query, options) {
+    return fusedSearch(this.store, this.searcher, this.config, query, options);
+  }
+  /**
+   * Library-level context bundle (semantic hits + 1-hop blast radius). The
+   * public `context` CLI verb was retired in favor of graph-fused `search`;
+   * this stays for library consumers and tests.
    */
   context(query, options) {
     return buildContext(this.store, this.searcher, query, options);
@@ -5903,7 +6057,7 @@ var Codeseekr = class {
   staleDaemonSockets() {
     const expected = socketPathFor(this.config.dataDir, this.config.embedding.model);
     try {
-      return fs6.readdirSync(this.config.dataDir).filter((f) => /^embed-[0-9a-f]{8}\.sock$/.test(f)).map((f) => path8.join(this.config.dataDir, f)).filter((p) => p !== expected);
+      return fs7.readdirSync(this.config.dataDir).filter((f) => /^embed-[0-9a-f]{8}\.sock$/.test(f)).map((f) => path8.join(this.config.dataDir, f)).filter((p) => p !== expected);
     } catch {
       return [];
     }
@@ -5926,7 +6080,7 @@ var Codeseekr = class {
         }
       }
       try {
-        fs6.unlinkSync(sock);
+        fs7.unlinkSync(sock);
       } catch {
       }
       cleaned++;
@@ -6240,80 +6394,49 @@ function clip(s, cols) {
 }
 
 // src/format.ts
-function toJsonResult(r, opts = {}) {
-  const out = {
-    relPath: r.relPath,
-    absPath: r.absPath,
-    startLine: r.startLine,
-    endLine: r.endLine,
-    kind: r.kind,
-    language: r.language,
-    content: opts.full ? r.content : preview(r.content, opts.snippetLines ?? 4)
-  };
-  if (r.symbol) out.symbol = r.symbol;
-  return out;
-}
-function formatResults(query, results, opts = {}) {
-  if (results.length === 0) return `No results for "${query}".`;
-  const fullCount = opts.fullCount ?? 2;
-  const snippetLines = opts.snippetLines ?? 4;
-  return results.map((r, i) => {
-    const head = `${i + 1}. ${r.repoName}/${r.relPath}:${r.startLine}-${r.endLine}` + (r.symbol ? ` \u2014 ${r.symbol}` : "") + ` [${r.language} ${r.kind}] (score ${r.score.toFixed(4)}, id ${r.id})`;
-    const body = i < fullCount ? r.content : preview(r.content, snippetLines);
-    return `${head}
-${fence(body, r.language)}`;
-  }).join("\n\n");
-}
-function formatPerRepoResults(query, grouped, full) {
-  const nonEmpty = grouped.filter((g) => g.results.length > 0);
-  if (nonEmpty.length === 0) return `No results for "${query}".`;
-  return grouped.map(({ repo, results }) => {
-    const header = `## ${repo.name}`;
-    if (results.length === 0) return `${header}
-No results.`;
-    const opts = full ? { fullCount: results.length } : {};
-    return `${header}
-
-${formatResults(query, results, opts)}`;
-  }).join("\n\n---\n\n");
-}
-function formatContext(bundle, opts = {}) {
-  if (bundle.hits.length === 0) return `No results for "${bundle.query}".`;
-  const snippetLines = opts.snippetLines ?? 4;
-  const sections = bundle.hits.map(({ hit, definitions, callers, callees, truncated }, i) => {
-    const head = `${i + 1}. ${hit.repoName}/${hit.relPath}:${hit.startLine}-${hit.endLine}` + (hit.symbol ? ` \u2014 ${hit.symbol}` : "") + ` [${hit.language} ${hit.kind}]`;
-    const body = fence(opts.full ? hit.content : preview(hit.content, snippetLines), hit.language);
-    const lines = [head, body];
-    if (definitions.length > 0) {
-      const more = truncated?.definitions !== void 0 ? ", \u2026" : "";
+function formatFused(res) {
+  if (res.files.length === 0) return `No results for "${res.query}".`;
+  const head = [res.contract];
+  if (res.degraded) head.push(`[degraded: ${res.degraded}] ${res.hint ?? ""}`);
+  const sections = res.files.map((f) => {
+    const lines = [`## ${f.repo}/${f.relPath}`];
+    for (const b of f.blocks) {
+      lines.push("");
       lines.push(
-        `   also defined: ${definitions.map((d) => `${d.namePath} (${d.relPath}:${d.startLine})`).join(", ")}${more}`
+        `### ${b.symbol ?? "(top-level)"}  [${b.language} ${b.kind}]  lines ${b.startLine}-${b.endLine}`
       );
-    }
-    if (callers.length > 0) {
-      const total = callers.reduce((s, c2) => s + c2.count, 0);
-      const more = truncated?.callers !== void 0 ? ", \u2026" : "";
-      lines.push(
-        `   called by (${total}${truncated?.callers !== void 0 ? "+" : ""}): ` + callers.map((c2) => `${c2.callerNamePath ?? "<top-level>"} (${c2.relPath}:${c2.line}${c2.count > 1 ? ` \xD7${c2.count}` : ""})`).join(", ") + more
-      );
-    }
-    if (callees.length > 0) {
-      lines.push(
-        `   calls: ` + callees.map((c2) => c2.definition ? `${c2.name} (${c2.definition.relPath}:${c2.definition.startLine})` : `${c2.name} (external)`).join(", ")
-      );
+      lines.push(fence(b.body, b.language));
+      if (b.truncated) lines.push(`   \u26A0 ${b.truncated.hint}`);
+      lines.push(...formatBlockRefs(b));
     }
     return lines.join("\n");
   });
-  const header = bundle.degraded ? `[degraded: ${bundle.degraded}] ${bundle.hint ?? ""}
-
-` : "";
-  return header + sections.join("\n\n");
+  return [head.join("\n"), ...sections].join("\n\n");
 }
-function preview(content, n) {
-  const lines = content.split("\n");
-  if (lines.length <= n) return content;
-  return lines.slice(0, n).join("\n") + `
-\u2026 +${lines.length - n} more lines (use --full to expand)`;
+function formatBlockRefs(b) {
+  const lines = [];
+  if (b.callers.length > 0) {
+    const total = b.callers.reduce((s, c2) => s + c2.count, 0);
+    lines.push(
+      `   called by (${total}): ` + b.callers.map((c2) => `${c2.callerNamePath ?? "<top-level>"} (${c2.relPath}:${c2.line}${c2.count > 1 ? ` \xD7${c2.count}` : ""})`).join(", ")
+    );
+  }
+  if (b.symbol) {
+    lines.push(
+      b.coverage.covered ? `   covered by: ` + b.coverage.tests.map((t) => `${t.callerNamePath ?? "<top-level>"} (${t.relPath}:${t.line})`).join(", ") : `   no covering tests found`
+    );
+  }
+  if (b.callees.length > 0) {
+    lines.push(
+      `   calls: ` + b.callees.map((c2) => c2.definition ? `${c2.name} (${c2.definition.relPath}:${c2.definition.startLine})` : `${c2.name} (external)`).join(", ")
+    );
+  }
+  if (b.definitions.length > 0) {
+    lines.push(
+      `   also defined: ${b.definitions.map((d) => `${d.namePath} (${d.relPath}:${d.startLine})`).join(", ")}`
+    );
+  }
+  return lines;
 }
 function fence(content, language) {
   return "```" + language + "\n" + content + "\n```";
@@ -6420,7 +6543,7 @@ program2.command("index").description("Index one or more repositories. Increment
     if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
   }
 });
-program2.command("search").description("Hybrid semantic search across the index.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--json", "output JSON (slim by default; add --full for full chunk bodies, --debug for raw objects)").option("--full", "include full chunk bodies in output (default: a snippet)").option("--debug", "emit raw result objects including internal ranking fields (implies --json)").action(async (queryParts, opts) => {
+program2.command("search").description("Graph-fused semantic search: symbol-complete bodies grouped by file, with callers, callees, and test coverage per hit.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--json", "output the fused bundle as JSON").option("--full", "no per-block line cap (default: bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
     const mode = opts.mode;
@@ -6439,37 +6562,22 @@ program2.command("search").description("Hybrid semantic search across the index.
     }
     const primaryQuery = queryParts.join(" ");
     const extraQueries = opts.query ?? [];
-    const useJson = opts.json || opts.debug;
-    const allQueries = [primaryQuery, ...extraQueries];
-    const multiQuery = extraQueries.length > 0;
-    const multiRepo = (opts.repo?.length ?? 0) > 1;
-    if (multiRepo) {
-      const grouped = multiQuery ? await seekr.searchMultiPerRepo(allQueries, { limit: opts.limit, repos: opts.repo, mode }) : await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
-      if (useJson) {
-        const out = grouped.map((g) => ({
-          repo: { name: g.repo.name, path: g.repo.path },
-          results: opts.debug ? g.results : g.results.map((r2) => toJsonResult(r2, { full: opts.full }))
-        }));
-        console.log(JSON.stringify(out, null, 2));
-      } else {
-        printPerRepoResults(primaryQuery, grouped, opts.full ?? false);
-      }
-    } else if (multiQuery) {
-      const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo, mode });
-      if (useJson) {
-        const out = opts.debug ? results : results.map((r2) => toJsonResult(r2, { full: opts.full }));
-        console.log(JSON.stringify(out, null, 2));
-      } else {
-        printResults(primaryQuery, results, opts.full ?? false);
-      }
+    if (opts.debug) {
+      const results = extraQueries.length ? await seekr.searchMulti([primaryQuery, ...extraQueries], { limit: opts.limit, repos: opts.repo, mode }) : await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
+      console.log(JSON.stringify(results, null, 2));
+      return;
+    }
+    const fused = await seekr.searchFused(primaryQuery, {
+      limit: opts.limit,
+      repos: opts.repo,
+      mode,
+      queries: extraQueries,
+      ...opts.full ? { maxBlockLines: 0 } : {}
+    });
+    if (opts.json) {
+      console.log(JSON.stringify(fused, (k, v) => k === "score" ? void 0 : v, 2));
     } else {
-      const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
-      if (useJson) {
-        const out = opts.debug ? results : results.map((r2) => toJsonResult(r2, { full: opts.full }));
-        console.log(JSON.stringify(out, null, 2));
-      } else {
-        printResults(primaryQuery, results, opts.full ?? false);
-      }
+      console.log(formatFused(fused));
     }
   } catch (err) {
     fail(err.message);
@@ -6673,32 +6781,6 @@ program2.command("outline").description("List all indexed chunks in a file \u201
     seekr.close();
   }
 });
-program2.command("symbols").description("List indexed symbol definitions (functions, classes, methods). Structural \u2014 no model load.").argument("[pattern]", "exact leaf/dotted name; include % for a SQL LIKE pattern (_ stays literal without %)").option("-r, --repo <names...>", "restrict to these repo names").option("--kind <kind>", "filter by AST kind (e.g. function_declaration, class_definition)").option("--path <glob>", "filter by rel-path glob (e.g. 'src/*')").option("--lang <language>", "filter by language (e.g. typescript, python)").option("-k, --limit <n>", "max symbols", (v) => parseInt(v, 10), 50).option("--json", "output JSON").action((pattern, opts) => {
-  const seekr = makeCodeseekr();
-  try {
-    if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
-    const rows = seekr.symbols(pattern, {
-      repos: opts.repo,
-      kind: opts.kind,
-      pathGlob: opts.path,
-      language: opts.lang,
-      limit: opts.limit
-    });
-    if (opts.json) {
-      console.log(JSON.stringify(rows.map(toJsonSymbol), null, 2));
-    } else if (rows.length === 0) {
-      console.log(pattern ? `No symbols matching "${pattern}".` : "No symbols.");
-    } else {
-      for (const s of rows) {
-        console.log(
-          `${String(s.startLine).padStart(5)}-${String(s.endLine).padEnd(5)}  ${s.kind}  ${s.namePath}  ${s.repoName}/${s.relPath}`
-        );
-      }
-    }
-  } finally {
-    seekr.close();
-  }
-});
 program2.command("callers").description("Who calls a symbol: its definitions plus grouped call sites. Structural \u2014 no model load.").argument("<name>", "callee name; dotted (Class.method) additionally filters the definitions shown").option("-r, --repo <names...>", "restrict to these repo names").option("--path <glob>", "only call sites in files matching this rel-path glob").option("-k, --limit <n>", "max caller groups", (v) => parseInt(v, 10), 20).option("--json", "output JSON").action((name, opts) => {
   const seekr = makeCodeseekr();
   try {
@@ -6745,51 +6827,9 @@ program2.command("callers").description("Who calls a symbol: its definitions plu
     seekr.close();
   }
 });
-program2.command("context").description("Semantic search + structural blast radius in one call: each hit with its definitions, callers, and callees.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "hits to enrich (max 10)", (v) => parseInt(v, 10), 3).option("-r, --repo <names...>", "restrict to these repo names").option("--callers <n>", "max caller groups per hit (0 disables)", (v) => parseInt(v, 10), 5).option("--callees <n>", "max callees per hit (0 disables)", (v) => parseInt(v, 10), 5).option("--full", "full chunk body for hits (refs stay one-line)").option("--json", "output JSON").action(async (queryParts, opts) => {
-  const seekr = makeCodeseekr();
-  try {
-    const r = seekr.searchReadiness();
-    if (r.code !== 0) {
-      process.exitCode = r.code;
-      if (opts.json) {
-        console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
-      } else {
-        console.log(r.next ? `${r.status} \u2014 run \`${r.next}\`` : r.status);
-      }
-      return;
-    }
-    if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
-    const bundle = await seekr.context(queryParts.join(" "), {
-      limit: opts.limit,
-      repos: opts.repo,
-      callers: opts.callers,
-      callees: opts.callees
-    });
-    if (opts.json) {
-      const out = {
-        query: bundle.query,
-        hits: bundle.hits.map((h) => ({
-          hit: { ...toJsonResult(h.hit, { full: opts.full }), repo: h.hit.repoName, score: h.hit.score },
-          definitions: h.definitions,
-          callers: h.callers,
-          callees: h.callees,
-          ...h.truncated ? { truncated: h.truncated } : {}
-        })),
-        ...bundle.degraded ? { degraded: bundle.degraded, hint: bundle.hint } : {}
-      };
-      console.log(JSON.stringify(out, null, 2));
-    } else {
-      console.log(formatContext(bundle, { full: opts.full }));
-    }
-  } catch (err) {
-    fail(err.message);
-  } finally {
-    seekr.close();
-  }
-});
 program2.command("link").description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.").action(() => {
   const launcher = path9.join(os2.homedir(), ".codeseekr/bin/codeseekr");
-  if (!fs7.existsSync(launcher)) {
+  if (!fs8.existsSync(launcher)) {
     console.error("Launcher not found at ~/.codeseekr/bin/codeseekr \u2014 reinstall the plugin or run the SessionStart hook first.");
     process.exitCode = 1;
     return;
@@ -6804,45 +6844,22 @@ program2.command("link").description("Symlink the codeseekr launcher into a writ
   for (const dir of candidates) {
     if (!pathDirs.includes(dir)) continue;
     try {
-      fs7.accessSync(dir, fs7.constants.W_OK);
+      fs8.accessSync(dir, fs8.constants.W_OK);
     } catch {
       continue;
     }
     const dest = path9.join(dir, "codeseekr");
     try {
-      fs7.unlinkSync(dest);
+      fs8.unlinkSync(dest);
     } catch {
     }
-    fs7.symlinkSync(launcher, dest);
+    fs8.symlinkSync(launcher, dest);
     console.log(`\u2713 linked ${dest} \u2192 ${launcher}`);
     return;
   }
   console.log(`\u2713 launcher at ${launcher} (add ~/.codeseekr/bin to PATH if \`codeseekr\` is still not found)`);
 });
 program2.parseAsync(process.argv);
-function printResults(query, results, full) {
-  if (results.length === 0) {
-    console.log(`No results for "${query}".`);
-    return;
-  }
-  console.log(`
-Top ${results.length} result(s) for "${query}":
-`);
-  console.log(formatResults(query, results, full ? { fullCount: results.length } : {}));
-  console.log("");
-}
-function printPerRepoResults(query, grouped, full) {
-  const total = grouped.reduce((s, g) => s + g.results.length, 0);
-  if (total === 0) {
-    console.log(`No results for "${query}".`);
-    return;
-  }
-  console.log(`
-Results for "${query}" across ${grouped.length} repo(s):
-`);
-  console.log(formatPerRepoResults(query, grouped, full));
-  console.log("");
-}
 function summaryLine(r) {
   const embed = r.chunksPending > 0 ? `embedded ${r.chunksEmbedded}, ${r.chunksPending} pending` : r.chunksEmbedded > 0 ? `embedded ${r.chunksEmbedded}${r.fromCache > 0 ? ` (${r.fromCache} cached)` : ""}` : "up to date";
   return `\u2713 ${r.repo.name}: ${r.chunks} chunks, ${r.symbols} symbols from ${r.filesChanged} changed file(s) (${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped) \u2014 ${embed}`;

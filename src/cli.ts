@@ -6,10 +6,10 @@ import os from "node:os";
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { Codeseekr } from "./index.js";
-import type { IndexResult, IndexProgress, SearchResult, RepoResults, SearchMode, StoredSymbol } from "./index.js";
+import type { IndexResult, IndexProgress, SearchMode, StoredSymbol } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
-import { formatResults, formatPerRepoResults, formatContext, toJsonResult } from "./format.js";
+import { formatFused } from "./format.js";
 
 const program = new Command();
 
@@ -161,15 +161,15 @@ program
 
 program
   .command("search")
-  .description("Hybrid semantic search across the index.")
+  .description("Graph-fused semantic search: symbol-complete bodies grouped by file, with callers, callees, and test coverage per hit.")
   .argument("<query...>", "natural-language or keyword query")
   .option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5)
   .option("-r, --repo <names...>", "restrict to these repo names")
   .option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev: string[]) => [...prev, v], [] as string[])
   .option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid")
-  .option("--json", "output JSON (slim by default; add --full for full chunk bodies, --debug for raw objects)")
-  .option("--full", "include full chunk bodies in output (default: a snippet)")
-  .option("--debug", "emit raw result objects including internal ranking fields (implies --json)")
+  .option("--json", "output the fused bundle as JSON")
+  .option("--full", "no per-block line cap (default: bodies truncate at the configured cap with a continuation hint)")
+  .option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)")
   .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; query: string[]; mode: string; json?: boolean; full?: boolean; debug?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
@@ -196,45 +196,29 @@ program
       }
       const primaryQuery = queryParts.join(" ");
       const extraQueries: string[] = opts.query ?? [];
-      const useJson = opts.json || opts.debug;
 
-      const allQueries = [primaryQuery, ...extraQueries];
-      const multiQuery = extraQueries.length > 0;
-      const multiRepo = (opts.repo?.length ?? 0) > 1;
+      if (opts.debug) {
+        // Raw ranked chunks with internal ranking fields — the eval/bench lens,
+        // not the agent surface.
+        const results = extraQueries.length
+          ? await seekr.searchMulti([primaryQuery, ...extraQueries], { limit: opts.limit, repos: opts.repo, mode })
+          : await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
+        console.log(JSON.stringify(results, null, 2));
+        return;
+      }
 
-      if (multiRepo) {
-        // Grouped per-repo output, balanced so a dominant repo can't starve the
-        // others. Multi-query (-q) flows through the per-repo path too, otherwise
-        // fusing phrasings would silently route around the balancing.
-        const grouped = multiQuery
-          ? await seekr.searchMultiPerRepo(allQueries, { limit: opts.limit, repos: opts.repo, mode })
-          : await seekr.searchPerRepo(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
-        if (useJson) {
-          const out = grouped.map((g) => ({
-            repo: { name: g.repo.name, path: g.repo.path },
-            results: opts.debug ? g.results : g.results.map((r) => toJsonResult(r, { full: opts.full })),
-          }));
-          console.log(JSON.stringify(out, null, 2));
-        } else {
-          printPerRepoResults(primaryQuery, grouped, opts.full ?? false);
-        }
-      } else if (multiQuery) {
-        // Single (or all-) repo: fuse all queries into one ranked, deduped list.
-        const results = await seekr.searchMulti(allQueries, { limit: opts.limit, repos: opts.repo, mode });
-        if (useJson) {
-          const out = opts.debug ? results : results.map((r) => toJsonResult(r, { full: opts.full }));
-          console.log(JSON.stringify(out, null, 2));
-        } else {
-          printResults(primaryQuery, results, opts.full ?? false);
-        }
+      const fused = await seekr.searchFused(primaryQuery, {
+        limit: opts.limit,
+        repos: opts.repo,
+        mode,
+        queries: extraQueries,
+        ...(opts.full ? { maxBlockLines: 0 } : {}),
+      });
+      if (opts.json) {
+        // Slim agent-facing JSON: internal ranking metadata stays library-only.
+        console.log(JSON.stringify(fused, (k, v) => (k === "score" ? undefined : v), 2));
       } else {
-        const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
-        if (useJson) {
-          const out = opts.debug ? results : results.map((r) => toJsonResult(r, { full: opts.full }));
-          console.log(JSON.stringify(out, null, 2));
-        } else {
-          printResults(primaryQuery, results, opts.full ?? false);
-        }
+        console.log(formatFused(fused));
       }
     } catch (err) {
       fail((err as Error).message);
@@ -488,42 +472,10 @@ program
     }
   });
 
-program
-  .command("symbols")
-  .description("List indexed symbol definitions (functions, classes, methods). Structural — no model load.")
-  .argument("[pattern]", "exact leaf/dotted name; include % for a SQL LIKE pattern (_ stays literal without %)")
-  .option("-r, --repo <names...>", "restrict to these repo names")
-  .option("--kind <kind>", "filter by AST kind (e.g. function_declaration, class_definition)")
-  .option("--path <glob>", "filter by rel-path glob (e.g. 'src/*')")
-  .option("--lang <language>", "filter by language (e.g. typescript, python)")
-  .option("-k, --limit <n>", "max symbols", (v) => parseInt(v, 10), 50)
-  .option("--json", "output JSON")
-  .action((pattern: string | undefined, opts: { repo?: string[]; kind?: string; path?: string; lang?: string; limit: number; json?: boolean }) => {
-    const seekr = makeCodeseekr();
-    try {
-      if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
-      const rows = seekr.symbols(pattern, {
-        repos: opts.repo,
-        kind: opts.kind,
-        pathGlob: opts.path,
-        language: opts.lang,
-        limit: opts.limit,
-      });
-      if (opts.json) {
-        console.log(JSON.stringify(rows.map(toJsonSymbol), null, 2));
-      } else if (rows.length === 0) {
-        console.log(pattern ? `No symbols matching "${pattern}".` : "No symbols.");
-      } else {
-        for (const s of rows) {
-          console.log(
-            `${String(s.startLine).padStart(5)}-${String(s.endLine).padEnd(5)}  ${s.kind}  ${s.namePath}  ${s.repoName}/${s.relPath}`,
-          );
-        }
-      }
-    } finally {
-      seekr.close();
-    }
-  });
+// The `symbols` and `context` public verbs were retired (PLAN Phase 1.4): the
+// eval transcript showed zero agent adoption, and the structural graph now
+// ships inside `search` itself. `callers` (distinct pre-refactor intent) and
+// `outline` (observed adoption) stay. The library APIs remain for the bench.
 
 program
   .command("callers")
@@ -581,63 +533,6 @@ program
   });
 
 program
-  .command("context")
-  .description("Semantic search + structural blast radius in one call: each hit with its definitions, callers, and callees.")
-  .argument("<query...>", "natural-language or keyword query")
-  .option("-k, --limit <n>", "hits to enrich (max 10)", (v) => parseInt(v, 10), 3)
-  .option("-r, --repo <names...>", "restrict to these repo names")
-  .option("--callers <n>", "max caller groups per hit (0 disables)", (v) => parseInt(v, 10), 5)
-  .option("--callees <n>", "max callees per hit (0 disables)", (v) => parseInt(v, 10), 5)
-  .option("--full", "full chunk body for hits (refs stay one-line)")
-  .option("--json", "output JSON")
-  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; callers: number; callees: number; full?: boolean; json?: boolean }) => {
-    const seekr = makeCodeseekr();
-    try {
-      // Same self-reported readiness contract as search…
-      const r = seekr.searchReadiness();
-      if (r.code !== 0) {
-        process.exitCode = r.code;
-        if (opts.json) {
-          console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
-        } else {
-          console.log(r.next ? `${r.status} — run \`${r.next}\`` : r.status);
-        }
-        return;
-      }
-      // …plus 30 when chunks exist but the structural tables predate this
-      // version (pre-upgrade index): reindex, don't re-add repos.
-      if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
-
-      const bundle = await seekr.context(queryParts.join(" "), {
-        limit: opts.limit,
-        repos: opts.repo,
-        callers: opts.callers,
-        callees: opts.callees,
-      });
-      if (opts.json) {
-        const out = {
-          query: bundle.query,
-          hits: bundle.hits.map((h) => ({
-            hit: { ...toJsonResult(h.hit, { full: opts.full }), repo: h.hit.repoName, score: h.hit.score },
-            definitions: h.definitions,
-            callers: h.callers,
-            callees: h.callees,
-            ...(h.truncated ? { truncated: h.truncated } : {}),
-          })),
-          ...(bundle.degraded ? { degraded: bundle.degraded, hint: bundle.hint } : {}),
-        };
-        console.log(JSON.stringify(out, null, 2));
-      } else {
-        console.log(formatContext(bundle, { full: opts.full }));
-      }
-    } catch (err) {
-      fail((err as Error).message);
-    } finally {
-      seekr.close();
-    }
-  });
-
-program
   .command("link")
   .description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.")
   .action(() => {
@@ -673,27 +568,6 @@ program
 program.parseAsync(process.argv);
 
 // ---- output helpers -------------------------------------------------------
-
-function printResults(query: string, results: SearchResult[], full: boolean): void {
-  if (results.length === 0) {
-    console.log(`No results for "${query}".`);
-    return;
-  }
-  console.log(`\nTop ${results.length} result(s) for "${query}":\n`);
-  console.log(formatResults(query, results, full ? { fullCount: results.length } : {}));
-  console.log("");
-}
-
-function printPerRepoResults(query: string, grouped: RepoResults[], full: boolean): void {
-  const total = grouped.reduce((s, g) => s + g.results.length, 0);
-  if (total === 0) {
-    console.log(`No results for "${query}".`);
-    return;
-  }
-  console.log(`\nResults for "${query}" across ${grouped.length} repo(s):\n`);
-  console.log(formatPerRepoResults(query, grouped, full));
-  console.log("");
-}
 
 function summaryLine(r: IndexResult): string {
   const embed =
