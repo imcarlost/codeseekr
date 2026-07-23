@@ -6151,6 +6151,92 @@ function resolveRepoIds2(store, names) {
   return ids;
 }
 
+// src/search/graph.ts
+var DEFAULT_DEPTH = 2;
+var MAX_DEPTH = 4;
+var DEFAULT_PER_NODE = 5;
+var DEFAULT_MAX_NODES = 50;
+var DEFAULT_AMBIGUITY_CAP = 3;
+var DEFINITIONS_SHOWN = 10;
+function buildCallerGraph(store, name, opts = {}) {
+  const depth = clamp(opts.depth ?? DEFAULT_DEPTH, 1, MAX_DEPTH);
+  const perNode = Math.max(opts.perNode ?? DEFAULT_PER_NODE, 1);
+  const maxNodes = Math.max(opts.maxNodes ?? DEFAULT_MAX_NODES, 1);
+  const ambiguityCap = Math.max(opts.ambiguityCap ?? DEFAULT_AMBIGUITY_CAP, 1);
+  const repoIds = opts.repoIds;
+  const leaf = name.split(".").pop();
+  let definitions = store.getSymbolsByName(leaf, repoIds, DEFINITIONS_SHOWN);
+  if (name.includes(".")) {
+    definitions = definitions.filter((d) => d.namePath === name || d.namePath.endsWith(`.${name}`));
+  }
+  const expandedLeafs = /* @__PURE__ */ new Set([leaf]);
+  let nodes = 0;
+  let budgetHit = false;
+  const expand = (calleeLeaf2, level) => {
+    const groups = store.getCallersOf(calleeLeaf2, repoIds, perNode + 1);
+    const truncated = groups.length > perNode;
+    const children = [];
+    for (const g of groups.slice(0, perNode)) {
+      if (nodes >= maxNodes) {
+        budgetHit = true;
+        break;
+      }
+      nodes++;
+      const node = {
+        callerNamePath: g.callerNamePath,
+        relPath: g.relPath,
+        absPath: g.absPath,
+        repoName: g.repoName,
+        line: g.line,
+        count: g.count,
+        depth: level,
+        children: []
+      };
+      children.push(node);
+      const callerLeaf = g.callerNamePath?.split(".").pop();
+      if (!callerLeaf) {
+        node.stop = "top-level";
+        continue;
+      }
+      if (expandedLeafs.has(callerLeaf)) {
+        node.stop = "repeat";
+        continue;
+      }
+      if (nodes >= maxNodes) {
+        node.stop = "budget";
+        budgetHit = true;
+        continue;
+      }
+      const defs = store.getSymbolsByName(callerLeaf, repoIds, ambiguityCap + 1);
+      node.definitions = defs.length;
+      if (defs.length > ambiguityCap) {
+        node.stop = "ambiguous";
+        continue;
+      }
+      if (level >= depth) {
+        if (store.getCallersOf(callerLeaf, repoIds, 1).length > 0) node.stop = "depth";
+        continue;
+      }
+      expandedLeafs.add(callerLeaf);
+      const r = expand(callerLeaf, level + 1);
+      node.children = r.children;
+      if (r.truncated) node.truncated = true;
+    }
+    return { children, truncated };
+  };
+  const root = expand(leaf, 1);
+  return {
+    callee: leaf,
+    definitions,
+    roots: root.children,
+    nodes,
+    truncated: budgetHit || root.truncated
+  };
+}
+function clamp(n, lo, hi) {
+  return Math.min(Math.max(n, lo), hi);
+}
+
 // src/index.ts
 function globToRegExp(glob) {
   const esc = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&");
@@ -6311,6 +6397,20 @@ var Codeseekr = class {
       callers = callers.filter((g) => re.test(g.relPath)).slice(0, limit);
     }
     return { callee: leaf, definitions, callers };
+  }
+  /**
+   * Transitive caller graph (no model load): `callers` applied recursively,
+   * with ambiguity/repeat/depth guards so name-global edges don't compound
+   * into confidently wrong paths. Dotted input filters the definitions shown;
+   * the traversal always runs on the leaf (edges are leaf-name-global).
+   */
+  graph(name, opts = {}) {
+    return buildCallerGraph(this.store, name, {
+      repoIds: this.repoIdsOrUndefined(opts.repos),
+      depth: opts.depth,
+      perNode: opts.perNode,
+      maxNodes: opts.maxNodes
+    });
   }
   /** Whether structural (symbols/call_edges) data exists for the given repos. */
   hasStructuralData(repos2) {
@@ -6702,7 +6802,7 @@ var IndexDashboard = class {
     const endpoint = this.opts.healthUrl ? `${this.opts.endpoint} ${this.healthDot()}` : this.opts.endpoint;
     const phaseLabel = embedding ? "phase 2 \xB7 embedding" : "phase 1 \xB7 structure";
     const header = `${spin} ${c.bold(p?.repo ?? "\u2026")}  ${c.dim("\xB7")}  ${c.yellow(phaseLabel)}  ${c.dim("\xB7")}  ${this.opts.provider} ${c.cyan(this.opts.model)}  ${c.dim("\xB7")}  ${endpoint}`;
-    const barW = clamp(cols - 34, 12, 32);
+    const barW = clamp2(cols - 34, 12, 32);
     const filled = Math.round(pct * barW);
     const bar = c.cyan(BAR_FILL.repeat(filled)) + c.dim(BAR_EMPTY.repeat(barW - filled));
     const barLine = `  ${bar} ${c.bold(`${Math.round(pct * 100)}%`)}  ${c.dim(`${fmtNum(done)}/${fmtNum(total)} ${unit}`)}`;
@@ -6735,7 +6835,7 @@ var IndexDashboard = class {
     );
   }
 };
-function clamp(n, lo, hi) {
+function clamp2(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
 }
 function fmtNum(n) {
@@ -7341,6 +7441,45 @@ program2.command("callers").description("Who calls a symbol: its definitions plu
     seekr.close();
   }
 });
+program2.command("graph").description("Transitive caller graph: who calls a symbol, and who calls those callers. Structural \u2014 no model load.").argument("<name>", "callee name; dotted (Class.method) additionally filters the definitions shown").option("-r, --repo <names...>", "restrict to these repo names").option("-d, --depth <n>", "caller hops to expand (1-4)", (v) => parseInt(v, 10), 2).option("--per-node <n>", "max caller groups expanded per node", (v) => parseInt(v, 10), 5).option("--max-nodes <n>", "whole-graph node budget", (v) => parseInt(v, 10), 50).option("--json", "output JSON").action((name, opts) => {
+  const seekr = makeCodeseekr();
+  try {
+    if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
+    const g = seekr.graph(name, { repos: opts.repo, depth: opts.depth, perNode: opts.perNode, maxNodes: opts.maxNodes });
+    if (opts.json) {
+      console.log(
+        JSON.stringify(
+          {
+            callee: g.callee,
+            definitions: g.definitions.map(toJsonSymbol),
+            roots: g.roots,
+            nodes: g.nodes,
+            truncated: g.truncated
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    if (g.definitions.length === 0 && g.roots.length === 0) {
+      console.log(`No definitions or call sites found for "${name}".`);
+      return;
+    }
+    if (g.definitions.length > 0) {
+      console.log(`Definitions of ${g.callee}:`);
+      for (const d of g.definitions) {
+        console.log(`  ${d.namePath}  ${d.repoName}/${d.relPath}:${d.startLine}${d.signature ? `  \u2014 ${d.signature}` : ""}`);
+      }
+    }
+    if (g.roots.length > 0) {
+      console.log(`Callers (depth ${opts.depth}, ${g.nodes} node(s)${g.truncated ? ", truncated" : ""}):`);
+      printGraphNodes(g.roots, 1);
+    }
+  } finally {
+    seekr.close();
+  }
+});
 program2.command("link").description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.").action(() => {
   const launcher = path10.join(os2.homedir(), ".codeseekr/bin/codeseekr");
   if (!fs9.existsSync(launcher)) {
@@ -7428,6 +7567,17 @@ function exitIfNoStructuralData(seekr, repoNames, json) {
   }
   console.error("No symbols indexed for the targeted repos (index predates structural extraction). Run `codeseekr reindex`.");
   return true;
+}
+function printGraphNodes(nodes, indent) {
+  const pad = "  ".repeat(indent);
+  for (const n of nodes) {
+    const marker = n.stop === "ambiguous" ? `  [ambiguous: ${n.definitions} defs, not expanded]` : n.stop === "repeat" ? "  [repeat]" : n.stop === "depth" ? "  [\u2026]" : n.stop === "budget" ? "  [budget]" : "";
+    console.log(
+      `${pad}${n.callerNamePath ?? "<top-level>"}  ${n.repoName}/${n.relPath}:${n.line}${n.count > 1 ? `  \xD7${n.count}` : ""}${marker}`
+    );
+    if (n.children.length > 0) printGraphNodes(n.children, indent + 1);
+    if (n.truncated) console.log(`${pad}  \u2026more caller groups (raise --per-node)`);
+  }
 }
 function toJsonSymbol(s) {
   return {

@@ -78,12 +78,15 @@ git diff main | codeseekr dupes --diff                # PR hook: added code that
 
 ## Structural queries
 
-`callers` and `outline` read the symbol/call tables written during phase 1. Neither loads the embedding model; both return instantly and work on a half-built index. `callers` exits `30` with `{ "error": "structural data missing", "next": "codeseekr reindex" }` when the index predates structural extraction — the fix is `reindex`, not re-adding repos.
+`callers`, `graph`, and `outline` read the symbol/call tables written during phase 1. None load the embedding model; all return instantly and work on a half-built index. `callers` and `graph` exit `30` with `{ "error": "structural data missing", "next": "codeseekr reindex" }` when the index predates structural extraction — the fix is `reindex`, not re-adding repos.
 
 ```bash
 codeseekr callers verifyJwt --json            # who calls it, grouped, heaviest first
+codeseekr graph verifyJwt -d 2 --json         # transitive: who calls the callers too
 codeseekr outline src/auth.ts --repo api      # chunk map of one file: kind, symbol, lines
 ```
+
+`graph` is `callers` applied recursively (`-d`/`--depth` hops, 1-4, default 2). Call edges are name-based, so ambiguity compounds per hop; the traversal guards against that instead of pretending precision: a caller whose leaf name has many definitions is marked `ambiguous` and not expanded, each symbol is expanded once (`repeat` elsewhere, which also terminates cycles), and `--per-node` (default 5) / `--max-nodes` (default 50) cap the output. A `depth` marker on a frontier node means verified-more-beyond, not maybe.
 
 (The former `symbols` and `context` verbs were retired: symbol lookup is a `search --mode keyword` away, and the 1-hop blast radius now ships inside every `search` result.)
 

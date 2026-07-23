@@ -5,7 +5,7 @@ description: Semantic code search across one or many local repositories. Use whe
 
 # codeseekr — semantic code search for agents
 
-AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval fused with a structural call graph — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `reset`, `search`, `similar`, `dupes`, `callers`, `outline`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
+AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval fused with a structural call graph — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `reset`, `search`, `similar`, `dupes`, `callers`, `graph`, `outline`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
 
 **Requires:** Apple Silicon + Node ≥ 24. If `codeseekr doctor` exits `10`, fall back to grep.
 
@@ -22,6 +22,7 @@ AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval fused with a structural
 | The other platform's counterpart of a class (Kotlin ↔ Swift) | **codeseekr similar** with `--repo <other>` |
 | Copy-paste debt / "does this diff re-implement something?" | **codeseekr dupes** (`--diff` for PR hunks) |
 | Who calls a known symbol (pre-refactor check) | **codeseekr callers** |
+| Transitive blast radius — who calls the callers | **codeseekr graph** |
 | Exact literal string (`MAX_RETRIES = 5`, an error message) | `grep` |
 | Single-file lookup or already know the path | `Read` or `grep` |
 
@@ -41,7 +42,7 @@ codeseekr search "your query" --repo "$REPO" --json    # $REPO = project folder 
 | `10` | not Apple Silicon / Node < 24 | fall back to grep |
 | `20` | nothing indexed AND runtime not provisioned | `codeseekr setup`, then index |
 | `30` | repo not indexed | `codeseekr index .`, then re-run search |
-| `30` (from `callers`) | **structural data missing** — chunks exist but the index predates symbol extraction | `codeseekr reindex` (do NOT re-add repos) |
+| `30` (from `callers`/`graph`) | **structural data missing** — chunks exist but the index predates symbol extraction | `codeseekr reindex` (do NOT re-add repos) |
 
 - **`20` → setup:** Downloads the MLX model (~several minutes, first time only). Run with 3-min timeout; background it if exceeded. Then re-search. Exit `20` only fires when there is *nothing indexed at all*; once anything is indexed, search works without the runtime (keyword-only) and exits `0`.
 - **`30` → index:** Embeds the repo (incremental; only changed files re-embed). For large repos with unwanted types, use `--skip-ext .swift .m .h`; to drop whole paths, use `--exclude docs 'spec/' '**/*.md'`. Both filters are **remembered per repo**, so later `index`/`reindex` runs reuse them without repeating the flags. Then re-search.
@@ -216,6 +217,28 @@ codeseekr callers verifyJwt --repo "$REPO" --json
 ```
 
 Dotted input (`AuthService.verifyJwt`) matches call sites by the leaf and filters the `definitions` list by the full path. Call edges are name-based (ctags-style): common names (`init`, `get`) will return noisy caller lists — the count-descending order puts the heaviest users first. No model load — instant, works mid-index.
+
+## Graph
+
+`callers` applied recursively: who calls a symbol, and who calls those callers. Use when one hop isn't enough — sizing the full blast radius before a deep refactor:
+
+```bash
+codeseekr graph verifyJwt --repo "$REPO" --json
+codeseekr graph verifyJwt -d 3 --json          # deeper (1-4, default 2)
+```
+
+JSON mirrors `callers` (`callee`, `definitions`) plus `roots[]` — a tree of caller nodes, each with `callerNamePath`, `relPath`/`absPath`, `line`, `count`, `depth`, and `children[]`. Because edges are name-based, the traversal refuses hops it can't trust; a node's `stop` field says why it wasn't expanded:
+
+| `stop` | Meaning |
+|---|---|
+| *(absent)* | genuine root — nothing calls it |
+| `depth` | more callers exist beyond the requested depth — re-run with `-d` higher |
+| `ambiguous` | the caller's name has too many definitions to trust another name-based hop (`definitions` carries the count) — switch to `callers` on the specific dotted path |
+| `repeat` | this symbol already appears expanded elsewhere in the graph (includes recursion) |
+| `top-level` | module-level call site, no enclosing symbol to recurse on |
+| `budget` | `--max-nodes` cap hit (`truncated: true` on the bundle) |
+
+Caps: `--per-node` caller groups per level (default 5), `--max-nodes` total (default 50). Trust drops with depth — treat depth-3 leaves as leads to verify, not facts. No model load — instant, works mid-index.
 
 ## Outline
 

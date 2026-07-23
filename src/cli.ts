@@ -6,7 +6,7 @@ import os from "node:os";
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { Codeseekr, loadConfig, dbPath } from "./index.js";
-import type { IndexResult, IndexProgress, SearchMode, StoredSymbol } from "./index.js";
+import type { IndexResult, IndexProgress, SearchMode, StoredSymbol, GraphNode } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
 import { formatFused } from "./format.js";
@@ -733,6 +733,55 @@ program
   });
 
 program
+  .command("graph")
+  .description("Transitive caller graph: who calls a symbol, and who calls those callers. Structural — no model load.")
+  .argument("<name>", "callee name; dotted (Class.method) additionally filters the definitions shown")
+  .option("-r, --repo <names...>", "restrict to these repo names")
+  .option("-d, --depth <n>", "caller hops to expand (1-4)", (v) => parseInt(v, 10), 2)
+  .option("--per-node <n>", "max caller groups expanded per node", (v) => parseInt(v, 10), 5)
+  .option("--max-nodes <n>", "whole-graph node budget", (v) => parseInt(v, 10), 50)
+  .option("--json", "output JSON")
+  .action((name: string, opts: { repo?: string[]; depth: number; perNode: number; maxNodes: number; json?: boolean }) => {
+    const seekr = makeCodeseekr();
+    try {
+      if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
+      const g = seekr.graph(name, { repos: opts.repo, depth: opts.depth, perNode: opts.perNode, maxNodes: opts.maxNodes });
+      if (opts.json) {
+        console.log(
+          JSON.stringify(
+            {
+              callee: g.callee,
+              definitions: g.definitions.map(toJsonSymbol),
+              roots: g.roots,
+              nodes: g.nodes,
+              truncated: g.truncated,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      if (g.definitions.length === 0 && g.roots.length === 0) {
+        console.log(`No definitions or call sites found for "${name}".`);
+        return;
+      }
+      if (g.definitions.length > 0) {
+        console.log(`Definitions of ${g.callee}:`);
+        for (const d of g.definitions) {
+          console.log(`  ${d.namePath}  ${d.repoName}/${d.relPath}:${d.startLine}${d.signature ? `  — ${d.signature}` : ""}`);
+        }
+      }
+      if (g.roots.length > 0) {
+        console.log(`Callers (depth ${opts.depth}, ${g.nodes} node(s)${g.truncated ? ", truncated" : ""}):`);
+        printGraphNodes(g.roots, 1);
+      }
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
   .command("link")
   .description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.")
   .action(() => {
@@ -855,6 +904,28 @@ function exitIfNoStructuralData(seekr: Codeseekr, repoNames: string[] | undefine
   }
   console.error("No symbols indexed for the targeted repos (index predates structural extraction). Run `codeseekr reindex`.");
   return true;
+}
+
+/** Indented caller tree for `graph`. Stop markers explain unexpanded nodes. */
+function printGraphNodes(nodes: GraphNode[], indent: number): void {
+  const pad = "  ".repeat(indent);
+  for (const n of nodes) {
+    const marker =
+      n.stop === "ambiguous"
+        ? `  [ambiguous: ${n.definitions} defs, not expanded]`
+        : n.stop === "repeat"
+          ? "  [repeat]"
+          : n.stop === "depth"
+            ? "  […]"
+            : n.stop === "budget"
+              ? "  [budget]"
+              : "";
+    console.log(
+      `${pad}${n.callerNamePath ?? "<top-level>"}  ${n.repoName}/${n.relPath}:${n.line}${n.count > 1 ? `  ×${n.count}` : ""}${marker}`,
+    );
+    if (n.children.length > 0) printGraphNodes(n.children, indent + 1);
+    if (n.truncated) console.log(`${pad}  …more caller groups (raise --per-node)`);
+  }
 }
 
 /** Project a StoredSymbol to the slim JSON shape (mirrors outline/search field names). */

@@ -15,7 +15,7 @@ On open, the store loads the [`sqlite-vec`](https://github.com/asg017/sqlite-vec
 | `files` | one row per indexed file (`rel_path`, content `hash`, `mtime`, `indexed_at`, `structural_version`): the basis for incremental indexing |
 | `chunks` | one row per chunk: `rel_path`, `language`, `start_line`/`end_line`, `symbol`, `kind`, `content` |
 | `symbols` | one row per definition extracted by the structural pass: `name`, dotted `name_path`, `kind`, line range, `signature` — backs `symbols` and enrichment in `context` |
-| `call_edges` | one row per call site: leaf `callee_name`, enclosing `caller_name_path`, `line` — backs `callers` and `context` |
+| `call_edges` | one row per call site: leaf `callee_name`, enclosing `caller_name_path`, `line` — backs `callers`, `graph`, and `context` |
 | `embed_cache` | global embedding cache keyed by `(model, sha256 of the exact embed text)` — makes `--force`, renames, and upgrades re-embed nothing |
 | `vec_chunks` | a `sqlite-vec` `vec0` virtual table holding each chunk's dense float32 vector |
 | `fts_chunks` | an `FTS5` virtual table over chunk `content` + `symbol`, tokenized with `unicode61` |
