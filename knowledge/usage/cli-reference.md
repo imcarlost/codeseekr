@@ -33,6 +33,9 @@ Indexing runs in **two phases**: a fast structural pass (parse + BM25 + symbol/c
 | `--ignore-gitignore` | index files that would normally be excluded by `.gitignore` |
 | `--skip-ext <exts...>` | exclude files with these extensions; already-indexed files of that type are pruned on `reindex` |
 | `--structural-only` | phase 1 only: parse + BM25 + symbols, skip embedding entirely (exit 0) |
+| `--no-cache` | skip embed-cache lookups for this run; fresh embeds overwrite suspect cache entries |
+
+Phase 2 drains pending chunks in priority order: `src` files first, then tests, then docs, so the highest-signal code becomes semantically searchable earliest. Interrupting and resuming keeps that order.
 
 ## Searching
 
@@ -91,3 +94,12 @@ codeseekr reindex --skip-ext .swift .m      # exclude extensions and prune any a
 `status`, `doctor`, and `reindex --dry-run` are the building blocks for automated callers; their JSON contracts and `doctor`'s exit codes are documented in [Scripting & Agents](scripting-and-agents.md). None of those three load the embedding model, so they're fast.
 
 `--skip-ext` on `reindex` does two things at once: it excludes matching files from the walk, and removes any files of that type that are already stored in the index — same mechanism as deleted-file pruning.
+
+### Embed cache maintenance
+
+```bash
+codeseekr purge --cache            # prune with the configured limits (age, then size), then VACUUM
+codeseekr purge --cache --all      # clear the cache entirely (asks first; -y to skip)
+```
+
+The cache also self-prunes after every index run, so manual pruning is rarely needed. `status` shows the current entry count and size.

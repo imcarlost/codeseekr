@@ -447,6 +447,23 @@ export class Store {
     return rows.map((r) => r.id);
   }
 
+  /**
+   * Pending chunk ids WITH their rel paths, for the prioritized backfill sort
+   * (src embeds before tests before docs; the test regex is not expressible in
+   * SQLite, so the sort itself happens in JS).
+   */
+  pendingChunkRefs(repoId?: number): { id: number; relPath: string }[] {
+    const antiJoin = this.vectorReady ? " AND id NOT IN (SELECT chunk_id FROM vec_chunks)" : "";
+    const rows = repoId != null
+      ? (this.db
+          .prepare(`SELECT id, rel_path AS relPath FROM chunks WHERE repo_id = ?${antiJoin}`)
+          .all(repoId) as { id: number; relPath: string }[])
+      : (this.db
+          .prepare(`SELECT id, rel_path AS relPath FROM chunks WHERE 1=1${antiJoin}`)
+          .all() as { id: number; relPath: string }[]);
+    return rows;
+  }
+
   /** Count of chunks not yet embedded. */
   pendingCount(repoId?: number): number {
     return this.pendingChunkIds(repoId).length;
@@ -512,18 +529,57 @@ export class Store {
     return out;
   }
 
-  /** Insert (or ignore existing) cache rows for freshly-embedded texts. */
-  putCachedEmbeddings(model: string, rows: { hash: string; dims: number; embedding: Buffer }[]): void {
+  /**
+   * Insert cache rows for freshly-embedded texts. Existing rows are kept by
+   * default; `replace: true` overwrites them (the `--no-cache` escape hatch
+   * repairs suspected-corrupt entries this way).
+   */
+  putCachedEmbeddings(
+    model: string,
+    rows: { hash: string; dims: number; embedding: Buffer }[],
+    opts: { replace?: boolean } = {},
+  ): void {
     if (rows.length === 0) return;
     const now = Date.now();
+    const verb = opts.replace ? "REPLACE" : "IGNORE";
     const ins = this.db.prepare(
-      `INSERT OR IGNORE INTO embed_cache(model, text_hash, dims, embedding, created_at, last_used_at)
+      `INSERT OR ${verb} INTO embed_cache(model, text_hash, dims, embedding, created_at, last_used_at)
        VALUES(?, ?, ?, ?, ?, ?)`,
     );
     const tx = this.db.transaction(() => {
       for (const r of rows) ins.run(model, r.hash, r.dims, r.embedding, now, now);
     });
     tx();
+  }
+
+  /**
+   * Prune the embed cache: first drop entries unused for more than
+   * `maxAgeDays`, then, if the cache still exceeds `maxBytes`, drop
+   * oldest-used entries until it fits. Returns rows removed by each pass.
+   */
+  pruneEmbedCache(opts: { maxAgeDays: number; maxBytes: number }): { byAge: number; bySize: number } {
+    const cutoff = Date.now() - opts.maxAgeDays * 86_400_000;
+    const byAge = this.db.prepare("DELETE FROM embed_cache WHERE last_used_at < ?").run(cutoff).changes;
+    // Size pass: keep the most-recently-used prefix that fits the budget. The
+    // running sum is computed newest-first, so any row whose running total
+    // crosses the budget is in the too-old tail.
+    const bySize = this.db
+      .prepare(
+        `DELETE FROM embed_cache WHERE (model, text_hash) IN (
+           SELECT model, text_hash FROM (
+             SELECT model, text_hash,
+                    SUM(LENGTH(embedding)) OVER (ORDER BY last_used_at DESC, text_hash) AS running
+             FROM embed_cache
+           ) WHERE running > ?
+         )`,
+      )
+      .run(opts.maxBytes).changes;
+    return { byAge, bySize };
+  }
+
+  /** Truncate the embed cache entirely (purge --cache --all). */
+  clearEmbedCache(): number {
+    return this.db.prepare("DELETE FROM embed_cache").run().changes;
   }
 
   /** Number of dims cached for the given model (any row), or undefined. */

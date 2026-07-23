@@ -5,6 +5,7 @@ import type { EmbeddingProvider, CodeseekrConfig, Repo } from "../types.js";
 import { STRUCTURAL_VERSION, type Store, type EmbeddingRow } from "../storage/store.js";
 import { chunkFile } from "../chunking/chunker.js";
 import { walkRepo } from "./walk.js";
+import { classRank } from "../search/pathClass.js";
 import { resolvePromptStyle, formatDocText, type PromptStyle } from "../embedding/promptStyle.js";
 
 export interface IndexProgress {
@@ -99,6 +100,8 @@ export class Indexer {
       excludes?: string[];
       /** false = phase 1 only (structural), leaving all chunks pending. */
       embed?: boolean;
+      /** Skip cache lookups in phase 2 (fresh embeds repair suspect entries). */
+      noCache?: boolean;
     } = {},
   ): Promise<IndexResult> {
     const root = path.resolve(repoPath);
@@ -124,7 +127,9 @@ export class Indexer {
     // D7: seed the embed cache from existing vec rows BEFORE any structural
     // write — the re-parse below deletes vec rows via replaceFileChunks, so
     // seeding later would find nothing to copy. Pure SQLite + hashing.
-    this.seedCache();
+    // Disabling the cache in config opts out (and accepts re-embeds on
+    // structural upgrades — that trade is the user's).
+    if (this.cfg.embedding.cache.enabled) this.seedCache();
 
     const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore, skipExts, excludes });
     const known = this.store.getFileState(repo.id);
@@ -205,7 +210,7 @@ export class Indexer {
     // ---- phase 2: embed pending (cache-first, resumable) ------------------
     let embedded: EmbedResult = { embedded: 0, fromCache: 0, pending: this.store.pendingCount(repo.id) };
     if (opts.embed !== false && embedded.pending > 0) {
-      embedded = await this.embedPending({ repoId: repo.id, repoName, onProgress });
+      embedded = await this.embedPending({ repoId: repo.id, repoName, noCache: opts.noCache, onProgress });
     }
 
     onProgress?.({
@@ -234,21 +239,40 @@ export class Indexer {
 
   /**
    * Phase 2: embed every pending chunk (optionally scoped to a repo), cache
-   * first. Batches across files at cfg.embedding.batchSize. A failed batch is
-   * retried once, then the drain aborts reporting the remaining pending count —
-   * the next run recomputes pending and resumes. Public so `codeseekr index`
-   * after a structural-only run, and the bench, can drive it directly.
+   * first. Pending is drained in priority order (src before tests before
+   * docs, then by path) so the highest-signal chunks become dense-searchable
+   * first; resume keeps that order automatically since pending is recomputed
+   * each run. Batches across files at cfg.embedding.batchSize. A failed batch
+   * is retried once, then the drain aborts reporting the remaining pending
+   * count — the next run recomputes pending and resumes. Public so
+   * `codeseekr index` after a structural-only run, and the bench, can drive
+   * it directly. `noCache` skips cache lookups (fresh embeds overwrite any
+   * suspect entries) — the escape hatch for corrupt vectors.
    */
   async embedPending(
-    opts: { repoId?: number; repoName?: string; onProgress?: ProgressFn } = {},
+    opts: { repoId?: number; repoName?: string; noCache?: boolean; onProgress?: ProgressFn } = {},
   ): Promise<EmbedResult> {
     const { repoId, onProgress } = opts;
     const repoName = opts.repoName ?? "index";
     const model = this.embedder.model;
-    this.seedCache();
+    const cacheCfg = this.cfg.embedding.cache;
+    const lookupCache = cacheCfg.enabled && !opts.noCache;
+    if (cacheCfg.enabled) this.seedCache();
 
-    const pendingIds = this.store.pendingChunkIds(repoId);
+    // Prioritized backfill: sort pending by (class, path). The JS sort is
+    // deliberate — the test regex is not expressible in SQLite.
+    const refs = this.store.pendingChunkRefs(repoId);
+    refs.sort((a, b) => classRank(a.relPath) - classRank(b.relPath) || (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+    const pendingIds = refs.map((r) => r.id);
     if (pendingIds.length === 0) return { embedded: 0, fromCache: 0, pending: 0 };
+
+    /** Prune on the way out of every exit path, so limits always apply. */
+    const finish = (result: EmbedResult): EmbedResult => {
+      if (cacheCfg.enabled) {
+        this.store.pruneEmbedCache({ maxAgeDays: cacheCfg.maxAgeDays, maxBytes: cacheCfg.maxBytes });
+      }
+      return result;
+    };
 
     // Vector-table setup, deferring model load when the dims are already known
     // (meta from a previous run, or any cache row for the configured model).
@@ -300,7 +324,11 @@ export class Indexer {
           cacheRows.push({ hash: batch[i].hash, dims, embedding: blob });
         }
         this.store.insertEmbeddings(rows);
-        this.store.putCachedEmbeddings(model, cacheRows);
+        // Fresh embeds always populate the cache (unless disabled outright);
+        // under --no-cache they REPLACE existing rows, repairing corruption.
+        if (cacheCfg.enabled) {
+          this.store.putCachedEmbeddings(model, cacheRows, { replace: opts.noCache });
+        }
         done += batch.length;
         misses = misses.slice(batchSize);
         progress(batch[batch.length - 1].relPath);
@@ -309,10 +337,13 @@ export class Indexer {
     };
 
     for (let i = 0; i < pendingIds.length; i += EMBED_WINDOW) {
-      const window = this.store.getPendingChunks(pendingIds.slice(i, i + EMBED_WINDOW));
+      const slice = pendingIds.slice(i, i + EMBED_WINDOW);
+      // Re-impose the priority order — SQL IN returns rows in table order.
+      const byId = new Map(this.store.getPendingChunks(slice).map((c) => [c.id, c]));
+      const window = slice.map((id) => byId.get(id)).filter((c): c is NonNullable<typeof c> => c !== undefined);
       const texts = window.map((c) => embedText(c, style));
       const hashes = texts.map(sha256);
-      const cached = this.store.getCachedEmbeddings(model, hashes);
+      const cached = lookupCache ? this.store.getCachedEmbeddings(model, hashes) : new Map<string, Buffer>();
 
       const hitRows: EmbeddingRow[] = [];
       for (let j = 0; j < window.length; j++) {
@@ -337,13 +368,13 @@ export class Indexer {
         progress(window[window.length - 1]?.relPath);
       }
       if (!(await drainMisses(false))) {
-        return { embedded: done, fromCache, pending: total - done };
+        return finish({ embedded: done, fromCache, pending: total - done });
       }
     }
     if (!(await drainMisses(true))) {
-      return { embedded: done, fromCache, pending: total - done };
+      return finish({ embedded: done, fromCache, pending: total - done });
     }
-    return { embedded: done, fromCache, pending: 0 };
+    return finish({ embedded: done, fromCache, pending: 0 });
   }
 
   /** Embed one batch, retrying once before giving up. */

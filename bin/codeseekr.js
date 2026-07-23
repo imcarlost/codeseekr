@@ -3088,7 +3088,13 @@ var DEFAULTS = {
     queryInstruction: "Given a code search query, retrieve relevant code chunks that satisfy it",
     promptStyle: "auto",
     warmServer: true,
-    idleTimeoutMs: 18e4
+    idleTimeoutMs: 18e4,
+    // ~650k chunks at 768 dims fit in 2 GB; prune keeps it bounded.
+    cache: {
+      enabled: true,
+      maxAgeDays: 90,
+      maxBytes: 2e9
+    }
   },
   chunking: {
     maxChars: 1800,
@@ -3461,6 +3467,16 @@ var Store = class {
     const rows = repoId != null ? this.db.prepare("SELECT id FROM chunks WHERE repo_id = ? AND id NOT IN (SELECT chunk_id FROM vec_chunks)").all(repoId) : this.db.prepare("SELECT id FROM chunks WHERE id NOT IN (SELECT chunk_id FROM vec_chunks)").all();
     return rows.map((r) => r.id);
   }
+  /**
+   * Pending chunk ids WITH their rel paths, for the prioritized backfill sort
+   * (src embeds before tests before docs; the test regex is not expressible in
+   * SQLite, so the sort itself happens in JS).
+   */
+  pendingChunkRefs(repoId) {
+    const antiJoin = this.vectorReady ? " AND id NOT IN (SELECT chunk_id FROM vec_chunks)" : "";
+    const rows = repoId != null ? this.db.prepare(`SELECT id, rel_path AS relPath FROM chunks WHERE repo_id = ?${antiJoin}`).all(repoId) : this.db.prepare(`SELECT id, rel_path AS relPath FROM chunks WHERE 1=1${antiJoin}`).all();
+    return rows;
+  }
   /** Count of chunks not yet embedded. */
   pendingCount(repoId) {
     return this.pendingChunkIds(repoId).length;
@@ -3514,18 +3530,46 @@ var Store = class {
     }
     return out;
   }
-  /** Insert (or ignore existing) cache rows for freshly-embedded texts. */
-  putCachedEmbeddings(model, rows) {
+  /**
+   * Insert cache rows for freshly-embedded texts. Existing rows are kept by
+   * default; `replace: true` overwrites them (the `--no-cache` escape hatch
+   * repairs suspected-corrupt entries this way).
+   */
+  putCachedEmbeddings(model, rows, opts = {}) {
     if (rows.length === 0) return;
     const now = Date.now();
+    const verb = opts.replace ? "REPLACE" : "IGNORE";
     const ins = this.db.prepare(
-      `INSERT OR IGNORE INTO embed_cache(model, text_hash, dims, embedding, created_at, last_used_at)
+      `INSERT OR ${verb} INTO embed_cache(model, text_hash, dims, embedding, created_at, last_used_at)
        VALUES(?, ?, ?, ?, ?, ?)`
     );
     const tx = this.db.transaction(() => {
       for (const r of rows) ins.run(model, r.hash, r.dims, r.embedding, now, now);
     });
     tx();
+  }
+  /**
+   * Prune the embed cache: first drop entries unused for more than
+   * `maxAgeDays`, then, if the cache still exceeds `maxBytes`, drop
+   * oldest-used entries until it fits. Returns rows removed by each pass.
+   */
+  pruneEmbedCache(opts) {
+    const cutoff = Date.now() - opts.maxAgeDays * 864e5;
+    const byAge = this.db.prepare("DELETE FROM embed_cache WHERE last_used_at < ?").run(cutoff).changes;
+    const bySize = this.db.prepare(
+      `DELETE FROM embed_cache WHERE (model, text_hash) IN (
+           SELECT model, text_hash FROM (
+             SELECT model, text_hash,
+                    SUM(LENGTH(embedding)) OVER (ORDER BY last_used_at DESC, text_hash) AS running
+             FROM embed_cache
+           ) WHERE running > ?
+         )`
+    ).run(opts.maxBytes).changes;
+    return { byAge, bySize };
+  }
+  /** Truncate the embed cache entirely (purge --cache --all). */
+  clearEmbedCache() {
+    return this.db.prepare("DELETE FROM embed_cache").run().changes;
   }
   /** Number of dims cached for the given model (any row), or undefined. */
   cacheDimsFor(model) {
@@ -4958,6 +5002,35 @@ function toPosix(p) {
   return p.split(path6.sep).join("/");
 }
 
+// src/search/pathClass.ts
+var DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
+var TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|\.(test|spec)\.[a-z]+$/i;
+function pathClass(relPath) {
+  if (DOC_RE.test(relPath)) return "doc";
+  if (TEST_RE.test(relPath)) return "test";
+  return "src";
+}
+function pathWeight(relPath, docPenalty, testPenalty) {
+  switch (pathClass(relPath)) {
+    case "doc":
+      return docPenalty;
+    case "test":
+      return testPenalty;
+    default:
+      return 1;
+  }
+}
+function classRank(relPath) {
+  switch (pathClass(relPath)) {
+    case "src":
+      return 0;
+    case "test":
+      return 1;
+    case "doc":
+      return 2;
+  }
+}
+
 // src/embedding/promptStyle.ts
 function resolvePromptStyle(model, configured) {
   if (configured && configured !== "auto") return configured;
@@ -5020,7 +5093,7 @@ var Indexer = class {
     });
     repo.skipExts = skipExts ? [...skipExts] : void 0;
     repo.excludes = excludes;
-    this.seedCache();
+    if (this.cfg.embedding.cache.enabled) this.seedCache();
     const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore, skipExts, excludes });
     const known = this.store.getFileState(repo.id);
     const seen = /* @__PURE__ */ new Set();
@@ -5088,7 +5161,7 @@ var Indexer = class {
     }
     let embedded = { embedded: 0, fromCache: 0, pending: this.store.pendingCount(repo.id) };
     if (opts.embed !== false && embedded.pending > 0) {
-      embedded = await this.embedPending({ repoId: repo.id, repoName, onProgress });
+      embedded = await this.embedPending({ repoId: repo.id, repoName, noCache: opts.noCache, onProgress });
     }
     onProgress?.({
       phase: "done",
@@ -5114,18 +5187,33 @@ var Indexer = class {
   }
   /**
    * Phase 2: embed every pending chunk (optionally scoped to a repo), cache
-   * first. Batches across files at cfg.embedding.batchSize. A failed batch is
-   * retried once, then the drain aborts reporting the remaining pending count —
-   * the next run recomputes pending and resumes. Public so `codeseekr index`
-   * after a structural-only run, and the bench, can drive it directly.
+   * first. Pending is drained in priority order (src before tests before
+   * docs, then by path) so the highest-signal chunks become dense-searchable
+   * first; resume keeps that order automatically since pending is recomputed
+   * each run. Batches across files at cfg.embedding.batchSize. A failed batch
+   * is retried once, then the drain aborts reporting the remaining pending
+   * count — the next run recomputes pending and resumes. Public so
+   * `codeseekr index` after a structural-only run, and the bench, can drive
+   * it directly. `noCache` skips cache lookups (fresh embeds overwrite any
+   * suspect entries) — the escape hatch for corrupt vectors.
    */
   async embedPending(opts = {}) {
     const { repoId, onProgress } = opts;
     const repoName = opts.repoName ?? "index";
     const model = this.embedder.model;
-    this.seedCache();
-    const pendingIds = this.store.pendingChunkIds(repoId);
+    const cacheCfg = this.cfg.embedding.cache;
+    const lookupCache = cacheCfg.enabled && !opts.noCache;
+    if (cacheCfg.enabled) this.seedCache();
+    const refs = this.store.pendingChunkRefs(repoId);
+    refs.sort((a, b) => classRank(a.relPath) - classRank(b.relPath) || (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+    const pendingIds = refs.map((r) => r.id);
     if (pendingIds.length === 0) return { embedded: 0, fromCache: 0, pending: 0 };
+    const finish = (result) => {
+      if (cacheCfg.enabled) {
+        this.store.pruneEmbedCache({ maxAgeDays: cacheCfg.maxAgeDays, maxBytes: cacheCfg.maxBytes });
+      }
+      return result;
+    };
     const knownDims = this.store.getMeta("embedding_dims");
     const dims = knownDims ? Number(knownDims) : this.store.cacheDimsFor(model) ?? await this.embedder.dimensions();
     this.store.ensureVectorTable(dims, model);
@@ -5163,7 +5251,9 @@ var Indexer = class {
           cacheRows.push({ hash: batch[i].hash, dims, embedding: blob });
         }
         this.store.insertEmbeddings(rows);
-        this.store.putCachedEmbeddings(model, cacheRows);
+        if (cacheCfg.enabled) {
+          this.store.putCachedEmbeddings(model, cacheRows, { replace: opts.noCache });
+        }
         done += batch.length;
         misses = misses.slice(batchSize);
         progress(batch[batch.length - 1].relPath);
@@ -5171,10 +5261,12 @@ var Indexer = class {
       return true;
     };
     for (let i = 0; i < pendingIds.length; i += EMBED_WINDOW) {
-      const window = this.store.getPendingChunks(pendingIds.slice(i, i + EMBED_WINDOW));
+      const slice = pendingIds.slice(i, i + EMBED_WINDOW);
+      const byId = new Map(this.store.getPendingChunks(slice).map((c2) => [c2.id, c2]));
+      const window = slice.map((id) => byId.get(id)).filter((c2) => c2 !== void 0);
       const texts = window.map((c2) => embedText(c2, style));
       const hashes = texts.map(sha256);
-      const cached = this.store.getCachedEmbeddings(model, hashes);
+      const cached = lookupCache ? this.store.getCachedEmbeddings(model, hashes) : /* @__PURE__ */ new Map();
       const hitRows = [];
       for (let j = 0; j < window.length; j++) {
         const blob = cached.get(hashes[j]);
@@ -5197,13 +5289,13 @@ var Indexer = class {
         progress(window[window.length - 1]?.relPath);
       }
       if (!await drainMisses(false)) {
-        return { embedded: done, fromCache, pending: total - done };
+        return finish({ embedded: done, fromCache, pending: total - done });
       }
     }
     if (!await drainMisses(true)) {
-      return { embedded: done, fromCache, pending: total - done };
+      return finish({ embedded: done, fromCache, pending: total - done });
     }
-    return { embedded: done, fromCache, pending: 0 };
+    return finish({ embedded: done, fromCache, pending: 0 });
   }
   /** Embed one batch, retrying once before giving up. */
   async embedBatchWithRetry(texts) {
@@ -5275,25 +5367,6 @@ function readText(absPath) {
     return buf.toString("utf8");
   } catch {
     return null;
-  }
-}
-
-// src/search/pathClass.ts
-var DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
-var TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|\.(test|spec)\.[a-z]+$/i;
-function pathClass(relPath) {
-  if (DOC_RE.test(relPath)) return "doc";
-  if (TEST_RE.test(relPath)) return "test";
-  return "src";
-}
-function pathWeight(relPath, docPenalty, testPenalty) {
-  switch (pathClass(relPath)) {
-    case "doc":
-      return docPenalty;
-    case "test":
-      return testPenalty;
-    default:
-      return 1;
   }
 }
 
@@ -5578,7 +5651,8 @@ var Codeseekr = class {
       ignoreGitignore: opts.ignoreGitignore,
       skipExts: opts.skipExts,
       excludes: opts.excludes,
-      embed: opts.embed
+      embed: opts.embed,
+      noCache: opts.noCache
     });
   }
   /** Re-index registered repos (incremental unless force); scope with `repos`. */
@@ -5589,7 +5663,8 @@ var Codeseekr = class {
         force: opts.force,
         skipExts: opts.skipExts,
         excludes: opts.excludes,
-        embed: opts.embed
+        embed: opts.embed,
+        noCache: opts.noCache
       }));
     }
     return results;
@@ -5597,7 +5672,16 @@ var Codeseekr = class {
   /** Phase 2 on demand: embed every pending chunk (cache-first, resumable). */
   embedPending(opts = {}) {
     const scoped = opts.repos && opts.repos.length === 1 ? this.resolveRepos(opts.repos)[0] : void 0;
-    return this.indexer.embedPending({ repoId: scoped?.id, repoName: scoped?.name, onProgress: opts.onProgress });
+    return this.indexer.embedPending({ repoId: scoped?.id, repoName: scoped?.name, noCache: opts.noCache, onProgress: opts.onProgress });
+  }
+  /** Prune the embed cache with the configured limits. Returns removed counts. */
+  pruneCache() {
+    const { maxAgeDays, maxBytes } = this.config.embedding.cache;
+    return this.store.pruneEmbedCache({ maxAgeDays, maxBytes });
+  }
+  /** Truncate the embed cache entirely. Returns rows removed. */
+  clearCache() {
+    return this.store.clearEmbedCache();
   }
   search(query, options) {
     return this.searcher.search(query, options);
@@ -6228,7 +6312,7 @@ program2.command("setup").description("Provision the Python embedding runtime an
     seekr.close();
   }
 });
-program2.command("index").description("Index one or more repositories. Incremental: only changed files are re-embedded, deleted files are pruned.").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "repo name (single path only; default: directory basename)").option("-f, --force", "re-chunk every file (embeddings reuse the embed cache)").option("--ignore-gitignore", "index files that would normally be excluded by .gitignore").option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); remembered for future index/reindex").option("--exclude <patterns...>", "exclude paths matching these gitignore-style patterns (e.g. docs 'spec/' '**/*.md'); remembered for future index/reindex").option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)").action(async (paths, opts) => {
+program2.command("index").description("Index one or more repositories. Incremental: only changed files are re-embedded, deleted files are pruned.").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "repo name (single path only; default: directory basename)").option("-f, --force", "re-chunk every file (embeddings reuse the embed cache)").option("--ignore-gitignore", "index files that would normally be excluded by .gitignore").option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); remembered for future index/reindex").option("--exclude <patterns...>", "exclude paths matching these gitignore-style patterns (e.g. docs 'spec/' '**/*.md'); remembered for future index/reindex").option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)").option("--no-cache", "skip embed-cache lookups; fresh embeds overwrite suspect cache entries").action(async (paths, opts) => {
   const seekr = makeCodeseekr();
   const r = seekr.searchReadiness();
   if (r.code === 10) {
@@ -6260,6 +6344,7 @@ program2.command("index").description("Index one or more repositories. Increment
         skipExts: normalizeExts(opts.skipExt),
         excludes: opts.exclude,
         embed: !structuralOnly,
+        noCache: opts.cache === false,
         onProgress: phaseAwareProgress(dash)
       });
       dash.log(summaryLine(r2));
@@ -6330,7 +6415,7 @@ program2.command("search").description("Hybrid semantic search across the index.
     seekr.close();
   }
 });
-program2.command("reindex").description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.").option("-f, --force", "re-chunk every file (embeddings reuse the embed cache)").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)").option("--json", "output JSON (for --dry-run)").option("--skip-ext <exts...>", "replace remembered extension filters; prunes any already-indexed files of those types (dot optional, e.g. .swift m)").option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded").option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)").action(async (opts) => {
+program2.command("reindex").description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.").option("-f, --force", "re-chunk every file (embeddings reuse the embed cache)").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)").option("--json", "output JSON (for --dry-run)").option("--skip-ext <exts...>", "replace remembered extension filters; prunes any already-indexed files of those types (dot optional, e.g. .swift m)").option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded").option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)").option("--no-cache", "skip embed-cache lookups; fresh embeds overwrite suspect cache entries").action(async (opts) => {
   const seekr = makeCodeseekr();
   const dash = makeDashboard(seekr);
   const runtimeMissing = !seekr.runtimeReady();
@@ -6373,6 +6458,7 @@ program2.command("reindex").description("Refresh all registered repositories. In
       skipExts: normalizeExts(opts.skipExt),
       excludes: opts.exclude,
       embed: !structuralOnly,
+      noCache: opts.cache === false,
       onProgress: phaseAwareProgress(dash)
     });
     for (const r of results) dash.log(summaryLine(r));
@@ -6407,9 +6493,32 @@ repos.command("remove").description("Remove a repository and its chunks from the
     seekr.close();
   }
 });
-program2.command("purge").description("Completely remove a repository and all its data from the index, then reclaim disk space.").argument("<nameOrPath>", "repo name or path").option("-y, --yes", "skip confirmation prompt").action(async (nameOrPath, opts) => {
+program2.command("purge").description("Remove a repository and its data, or prune/clear the embed cache; reclaims disk space either way.").argument("[nameOrPath]", "repo name or path (omit with --cache)").option("--cache", "prune the embed cache with the configured limits instead of purging a repo").option("--all", "with --cache: clear the cache entirely instead of pruning").option("-y, --yes", "skip confirmation prompt").action(async (nameOrPath, opts) => {
   const seekr = makeCodeseekr();
   try {
+    if (opts.all && !opts.cache) fail("--all requires --cache");
+    if (opts.cache) {
+      if (nameOrPath) fail("--cache does not take a repo argument");
+      if (opts.all) {
+        if (!opts.yes) {
+          const ok = await confirm("Clear the entire embed cache? The next re-embed of anything pays full model cost. [y/N] ");
+          if (!ok) {
+            console.log("Aborted.");
+            return;
+          }
+        }
+        const removed = seekr.clearCache();
+        seekr.store.vacuum();
+        console.log(`\u2713 cleared embed cache (${removed.toLocaleString("en-US")} entries)`);
+      } else {
+        const { byAge, bySize } = seekr.pruneCache();
+        seekr.store.vacuum();
+        const { maxAgeDays } = seekr.config.embedding.cache;
+        console.log(`\u2713 pruned embed cache: ${byAge} entries older than ${maxAgeDays}d, ${bySize} over the size budget`);
+      }
+      return;
+    }
+    if (!nameOrPath) fail("pass a repo name/path, or --cache to prune the embed cache");
     const repo = seekr.listRepos().find((r) => r.name === nameOrPath || r.path === nameOrPath);
     if (!repo) {
       console.error(`not found: ${nameOrPath}`);
@@ -6417,13 +6526,8 @@ program2.command("purge").description("Completely remove a repository and all it
       return;
     }
     if (!opts.yes) {
-      const { createInterface: createInterface3 } = await import("node:readline");
-      const rl = createInterface3({ input: process.stdin, output: process.stdout });
-      const answer = await new Promise(
-        (resolve) => rl.question(`Permanently remove "${repo.name}" (${repo.path}) from the index? [y/N] `, resolve)
-      );
-      rl.close();
-      if (answer.trim().toLowerCase() !== "y") {
+      const ok = await confirm(`Permanently remove "${repo.name}" (${repo.path}) from the index? [y/N] `);
+      if (!ok) {
         console.log("Aborted.");
         return;
       }
@@ -6727,6 +6831,13 @@ function toJsonSymbol(s) {
 function fail(message) {
   console.error(`Error: ${message}`);
   process.exit(1);
+}
+async function confirm(question) {
+  const { createInterface: createInterface3 } = await import("node:readline");
+  const rl = createInterface3({ input: process.stdin, output: process.stdout });
+  const answer = await new Promise((resolve) => rl.question(question, resolve));
+  rl.close();
+  return answer.trim().toLowerCase() === "y";
 }
 function normalizeExts(raw) {
   if (!raw || raw.length === 0) return void 0;

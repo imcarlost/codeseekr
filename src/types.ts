@@ -166,6 +166,18 @@ export interface CodeseekrConfig {
     warmServer: boolean;
     /** Unload the warm daemon's model this many ms after the last request. */
     idleTimeoutMs: number;
+    /**
+     * Global embedding cache, keyed by (model, sha256 of the exact embed
+     * text). Makes `--force`, structural upgrades, and repo re-adds re-embed
+     * nothing already embedded under the current model. Pruned after each
+     * index run: entries unused for `maxAgeDays` first, then oldest-used
+     * entries until the cache fits `maxBytes`.
+     */
+    cache: {
+      enabled: boolean;
+      maxAgeDays: number;
+      maxBytes: number;
+    };
   };
   chunking: {
     /** Soft max characters per chunk before a large AST node is split. */

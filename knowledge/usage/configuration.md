@@ -28,7 +28,12 @@ Merging is deep, so a config file can override a single nested key (e.g. just `s
     "maxLength": 1024,
     "queryInstruction": "Given a code search query, retrieve relevant code chunks that satisfy it",
     "warmServer": true,           // reuse a shared, auto-managed embedding daemon
-    "idleTimeoutMs": 180000       // unload the model 3 min after the last request
+    "idleTimeoutMs": 180000,      // unload the model 3 min after the last request
+    "cache": {
+      "enabled": true,            // global embed cache: --force, upgrades, and re-adds re-embed nothing
+      "maxAgeDays": 90,           // prune entries unused this long (after each index run)
+      "maxBytes": 2000000000      // then prune oldest-used entries until the cache fits
+    }
   },
   "chunking": { "maxChars": 1800, "minChars": 24 },
   "search": {
@@ -44,7 +49,7 @@ Merging is deep, so a config file can override a single nested key (e.g. just `s
 ### What each group does
 
 - **`dataDir`**: where the SQLite index and managed venv live. See [Storage & Indexing](../architecture/storage-and-indexing.md).
-- **`embedding`**: the model, the Python interpreter and auto-setup behavior, batching, and the warm-server controls. See [Embeddings & MLX](../architecture/embeddings-and-mlx.md). `queryInstruction` is prepended to queries (not documents) in Qwen3-Embedding's `Instruct: … \nQuery: …` format; set it to `""` to disable.
+- **`embedding`**: the model, the Python interpreter and auto-setup behavior, batching, the warm-server controls, and the embed cache. See [Embeddings & MLX](../architecture/embeddings-and-mlx.md). `queryInstruction` is prepended to queries (not documents) in Qwen3-Embedding's `Instruct: … \nQuery: …` format; set it to `""` to disable. `cache` is keyed by the exact embed text under the current model and pruned after each index run; `codeseekr purge --cache` prunes on demand and `purge --cache --all` clears it. `--no-cache` on `index`/`reindex` skips lookups for one run (fresh embeds overwrite suspect entries).
 - **`chunking`**: chunk size bounds. See [Chunking](../architecture/chunking.md).
 - **`search`**: candidate counts, RRF damping, per-file cap, and the doc/test penalties. See [Retrieval](../architecture/retrieval.md).
 

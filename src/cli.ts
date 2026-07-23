@@ -102,7 +102,8 @@ program
   .option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); remembered for future index/reindex")
   .option("--exclude <patterns...>", "exclude paths matching these gitignore-style patterns (e.g. docs 'spec/' '**/*.md'); remembered for future index/reindex")
   .option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)")
-  .action(async (paths: string[], opts: { name?: string; force?: boolean; ignoreGitignore?: boolean; skipExt?: string[]; exclude?: string[]; structuralOnly?: boolean }) => {
+  .option("--no-cache", "skip embed-cache lookups; fresh embeds overwrite suspect cache entries")
+  .action(async (paths: string[], opts: { name?: string; force?: boolean; ignoreGitignore?: boolean; skipExt?: string[]; exclude?: string[]; structuralOnly?: boolean; cache?: boolean }) => {
     const seekr = makeCodeseekr();
     // Platform failure stays fatal. A missing runtime no longer is: phase 1
     // (structural + BM25) needs no model, so we run it, warn, and exit 20 —
@@ -141,6 +142,7 @@ program
           skipExts: normalizeExts(opts.skipExt),
           excludes: opts.exclude,
           embed: !structuralOnly,
+          noCache: opts.cache === false,
           onProgress: phaseAwareProgress(dash),
         });
         dash.log(summaryLine(r));
@@ -251,7 +253,8 @@ program
   .option("--skip-ext <exts...>", "replace remembered extension filters; prunes any already-indexed files of those types (dot optional, e.g. .swift m)")
   .option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded")
   .option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)")
-  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[]; exclude?: string[]; structuralOnly?: boolean }) => {
+  .option("--no-cache", "skip embed-cache lookups; fresh embeds overwrite suspect cache entries")
+  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[]; exclude?: string[]; structuralOnly?: boolean; cache?: boolean }) => {
     const seekr = makeCodeseekr();
     const dash = makeDashboard(seekr);
     // Same relaxed contract as `index`: proceed phase-1-only on a missing
@@ -299,6 +302,7 @@ program
         skipExts: normalizeExts(opts.skipExt),
         excludes: opts.exclude,
         embed: !structuralOnly,
+        noCache: opts.cache === false,
         onProgress: phaseAwareProgress(dash),
       });
       for (const r of results) dash.log(summaryLine(r));
@@ -344,12 +348,37 @@ repos
 
 program
   .command("purge")
-  .description("Completely remove a repository and all its data from the index, then reclaim disk space.")
-  .argument("<nameOrPath>", "repo name or path")
+  .description("Remove a repository and its data, or prune/clear the embed cache; reclaims disk space either way.")
+  .argument("[nameOrPath]", "repo name or path (omit with --cache)")
+  .option("--cache", "prune the embed cache with the configured limits instead of purging a repo")
+  .option("--all", "with --cache: clear the cache entirely instead of pruning")
   .option("-y, --yes", "skip confirmation prompt")
-  .action(async (nameOrPath: string, opts: { yes?: boolean }) => {
+  .action(async (nameOrPath: string | undefined, opts: { cache?: boolean; all?: boolean; yes?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
+      if (opts.all && !opts.cache) fail("--all requires --cache");
+      if (opts.cache) {
+        if (nameOrPath) fail("--cache does not take a repo argument");
+        if (opts.all) {
+          if (!opts.yes) {
+            const ok = await confirm("Clear the entire embed cache? The next re-embed of anything pays full model cost. [y/N] ");
+            if (!ok) {
+              console.log("Aborted.");
+              return;
+            }
+          }
+          const removed = seekr.clearCache();
+          seekr.store.vacuum();
+          console.log(`✓ cleared embed cache (${removed.toLocaleString("en-US")} entries)`);
+        } else {
+          const { byAge, bySize } = seekr.pruneCache();
+          seekr.store.vacuum();
+          const { maxAgeDays } = seekr.config.embedding.cache;
+          console.log(`✓ pruned embed cache: ${byAge} entries older than ${maxAgeDays}d, ${bySize} over the size budget`);
+        }
+        return;
+      }
+      if (!nameOrPath) fail("pass a repo name/path, or --cache to prune the embed cache");
       const repo = seekr.listRepos().find((r) => r.name === nameOrPath || r.path === nameOrPath);
       if (!repo) {
         console.error(`not found: ${nameOrPath}`);
@@ -357,13 +386,8 @@ program
         return;
       }
       if (!opts.yes) {
-        const { createInterface } = await import("node:readline");
-        const rl = createInterface({ input: process.stdin, output: process.stdout });
-        const answer = await new Promise<string>((resolve) =>
-          rl.question(`Permanently remove "${repo.name}" (${repo.path}) from the index? [y/N] `, resolve),
-        );
-        rl.close();
-        if (answer.trim().toLowerCase() !== "y") {
+        const ok = await confirm(`Permanently remove "${repo.name}" (${repo.path}) from the index? [y/N] `);
+        if (!ok) {
           console.log("Aborted.");
           return;
         }
@@ -744,6 +768,15 @@ function toJsonSymbol(s: StoredSymbol) {
 function fail(message: string): never {
   console.error(`Error: ${message}`);
   process.exit(1);
+}
+
+/** y/N prompt on stdin; anything but y/Y declines. */
+async function confirm(question: string): Promise<boolean> {
+  const { createInterface } = await import("node:readline");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await new Promise<string>((resolve) => rl.question(question, resolve));
+  rl.close();
+  return answer.trim().toLowerCase() === "y";
 }
 
 /** Normalize raw ext strings to a Set of lowercased dot-prefixed extensions. */

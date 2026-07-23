@@ -20,6 +20,12 @@ const DEFAULTS: CodeseekrConfig = {
     promptStyle: "auto",
     warmServer: true,
     idleTimeoutMs: 180_000,
+    // ~650k chunks at 768 dims fit in 2 GB; prune keeps it bounded.
+    cache: {
+      enabled: true,
+      maxAgeDays: 90,
+      maxBytes: 2_000_000_000,
+    },
   },
   chunking: {
     maxChars: 1800,
