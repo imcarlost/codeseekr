@@ -20,3 +20,8 @@ PLAN.md
 # NOTE: the plugin's runnable CLI lives in committed bin/ (scripts/sync-bin.mjs),
 # NOT here — dist/ is just intermediate build output.
 dist/
+
+# Bench: cloned repos + throwaway data dirs + per-run results (baseline.json,
+# repos.json, queries/, golden/ ARE committed — they're the shared artifact).
+bench/.cache/
+bench/results/

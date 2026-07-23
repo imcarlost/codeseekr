@@ -31,7 +31,7 @@ def emit(obj):
 
 
 def main():
-    model_name = sys.argv[1] if len(sys.argv) > 1 else "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ"
+    model_name = sys.argv[1] if len(sys.argv) > 1 else "mlx-community/embeddinggemma-300m-6bit"
 
     try:
         import mlx.core as mx

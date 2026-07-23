@@ -1,6 +1,7 @@
 import type { EmbeddingProvider, CodeseekrConfig, SearchResult, Repo, RepoResults } from "../types.js";
 import type { Store } from "../storage/store.js";
 import { resolvePromptStyle, formatQueryText } from "../embedding/promptStyle.js";
+import { pathWeight } from "./pathClass.js";
 
 /**
  * Which retrievers to run. `hybrid` (default) fuses both arms via RRF;
@@ -109,7 +110,9 @@ export class HybridSearch {
     const k = Math.max(this.cfg.search.candidates, limit);
     const rrfK = this.cfg.search.rrfK;
     const useDense = mode !== "keyword";
-    const useSparse = mode !== "semantic";
+    // `semantic` normally suppresses the sparse arm — but when the dense leg is
+    // unavailable (degraded to keyword-only), BM25 is all there is.
+    const useSparse = mode !== "semantic" || queries.every((q) => !q.vec);
 
     const fused = new Map<number, { score: number; denseRank?: number; bm25Rank?: number }>();
 
@@ -160,14 +163,45 @@ export class HybridSearch {
   }
 
   /**
+   * Whether a search at `mode` would run without its dense arm: the index has
+   * no vectors yet (structural-only phase 1, or nothing embedded). The one
+   * degrade token everywhere is "keyword-only" — search stderr,
+   * `status.searchMode`, and the context bundle's `degraded` field all use it.
+   */
+  isDegraded(mode: SearchMode = "hybrid"): boolean {
+    return mode !== "keyword" && !this.store.hasVectors;
+  }
+
+  /**
    * Embed the queries for the dense arm, honoring the search mode. In
    * `keyword` mode no vectors are needed, so we skip the embedder entirely —
    * that avoids loading the MLX model at all, making keyword search fast and
    * usable even when the runtime is cold. Returns undefined vectors in that case.
+   *
+   * Degradation: when the index has no vectors yet (phase 1 only), or the query
+   * embedding itself fails, the dense leg is dropped and the search runs
+   * BM25-only with a one-line `mode: keyword-only` notice on stderr (stdout
+   * stays clean for --json consumers).
    */
   private async embedQueries(queries: string[], mode: SearchMode): Promise<(number[] | undefined)[]> {
     if (mode === "keyword") return queries.map(() => undefined);
-    return this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+    if (!this.store.hasVectors) {
+      this.warnKeywordOnly("index has no embeddings yet — run `codeseekr index` to finish phase 2");
+      return queries.map(() => undefined);
+    }
+    try {
+      return await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+    } catch {
+      this.warnKeywordOnly("query embedding failed");
+      return queries.map(() => undefined);
+    }
+  }
+
+  private warnedKeywordOnly = false;
+  private warnKeywordOnly(why: string): void {
+    if (this.warnedKeywordOnly) return;
+    this.warnedKeywordOnly = true;
+    console.error(`mode: keyword-only (${why})`);
   }
 
   private formatQuery(query: string): string {
@@ -191,13 +225,4 @@ export class HybridSearch {
     }
     return repos;
   }
-}
-
-const DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
-const TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|\.(test|spec)\.[a-z]+$/i;
-
-function pathWeight(relPath: string, docPenalty: number, testPenalty: number): number {
-  if (DOC_RE.test(relPath)) return docPenalty;
-  if (TEST_RE.test(relPath)) return testPenalty;
-  return 1;
 }

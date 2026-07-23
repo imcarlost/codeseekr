@@ -1,0 +1,208 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { chunkFile } from "../src/chunking/chunker.js";
+
+// The structural pass shares one AST walk with chunking: every named def must
+// yield a symbol row (even nested inside an emitted chunk), and every call site
+// an edge with its enclosing caller. These fixtures also pin the grammar node
+// names per language — if a shipped grammar renames a def/call node, extraction
+// fails soft (no rows), and these assertions catch the drift.
+
+const OPTS = { maxChars: 1800, minChars: 8 };
+
+const chunk = (name: string, source: string) => chunkFile(`/repo/${name}`, name, source, OPTS);
+
+test("typescript: nested method inside a small emitted class still yields symbol rows", async () => {
+  const src = `class AuthService {
+  private embedder = { embed: (t: string) => t };
+
+  async verifyJwt(token: string): Promise<boolean> {
+    const decoded = this.embedder.embed(token);
+    return decoded.length > 0;
+  }
+}
+`;
+  const { chunks, symbols, callEdges } = await chunk("auth.ts", src);
+  // The class is small enough to emit whole — the old visit stopped there.
+  assert.ok(chunks.some((c) => c.symbol === "AuthService"), "class chunk emitted");
+  assert.ok(!chunks.some((c) => c.symbol === "AuthService.verifyJwt"), "no duplicate nested chunk");
+  const method = symbols.find((s) => s.namePath === "AuthService.verifyJwt");
+  assert.ok(method, "nested method must get a symbol row despite the emitted class chunk");
+  assert.equal(method.name, "verifyJwt");
+  assert.ok(method.signature && method.signature.includes("verifyJwt"), "signature captured");
+  assert.ok(method.signature!.length <= 200, "signature capped");
+
+  // Member-call chain resolves to its rightmost leaf, with the enclosing caller.
+  const edge = callEdges.find((e) => e.calleeName === "embed");
+  assert.ok(edge, "this.embedder.embed(...) must record an `embed` edge");
+  assert.equal(edge.callerNamePath, "AuthService.verifyJwt");
+});
+
+test("typescript: top-level calls carry no callerNamePath; short names are dropped", async () => {
+  const src = `import { setup } from "./setup.js";
+setup();
+q();
+`;
+  const { callEdges } = await chunk("main.ts", src);
+  const edge = callEdges.find((e) => e.calleeName === "setup");
+  assert.ok(edge, "top-level call recorded");
+  assert.equal(edge.callerNamePath, undefined, "top level = no caller");
+  assert.ok(!callEdges.some((e) => e.calleeName === "q"), "sub-2-char callee names are filtered");
+});
+
+test("python: decorated defs are unwrapped to their real name", async () => {
+  const src = `import functools
+
+@functools.cache
+def fibonacci(n):
+    if n < 2:
+        return n
+    return fibonacci(n - 1) + fibonacci(n - 2)
+`;
+  const { symbols, callEdges } = await chunk("fib.py", src);
+  const sym = symbols.find((s) => s.name === "fibonacci");
+  assert.ok(sym, "decorated_definition must unwrap to the inner function name");
+  assert.ok(
+    callEdges.some((e) => e.calleeName === "fibonacci" && e.callerNamePath === "fibonacci"),
+    "recursive call edge inside the decorated def",
+  );
+});
+
+test("go: type declarations are unwrapped to their type_spec name; calls recorded", async () => {
+  const src = `package main
+
+type Config struct {
+	Name string
+}
+
+func load() Config {
+	cfg := parseFile("config.json")
+	return cfg
+}
+`;
+  const { symbols, callEdges } = await chunk("main.go", src);
+  assert.ok(symbols.some((s) => s.name === "Config"), "type_declaration unwraps to Config");
+  assert.ok(symbols.some((s) => s.name === "load"), "function symbol");
+  assert.ok(
+    callEdges.some((e) => e.calleeName === "parseFile" && e.callerNamePath === "load"),
+    "call_expression edge with enclosing func",
+  );
+});
+
+test("rust: macro invocations and calls both produce edges", async () => {
+  const src = `fn greet(name: &str) -> String {
+    let upper = name.to_uppercase();
+    println!("{}", upper);
+    upper
+}
+`;
+  const { symbols, callEdges } = await chunk("lib.rs", src);
+  assert.ok(symbols.some((s) => s.name === "greet"));
+  assert.ok(callEdges.some((e) => e.calleeName === "to_uppercase"), "method call edge");
+  assert.ok(callEdges.some((e) => e.calleeName === "println"), "macro_invocation edge");
+});
+
+test("java: method invocations and constructor calls produce edges", async () => {
+  const src = `class Greeter {
+    String greet(String name) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(name);
+        return sb.toString();
+    }
+}
+`;
+  const { symbols, callEdges } = await chunk("Greeter.java", src);
+  assert.ok(symbols.some((s) => s.namePath === "Greeter.greet"));
+  assert.ok(callEdges.some((e) => e.calleeName === "append" && e.callerNamePath === "Greeter.greet"));
+  assert.ok(callEdges.some((e) => e.calleeName === "StringBuilder"), "object_creation edge");
+});
+
+test("kotlin: fieldless grammar falls back to bare identifier children", async () => {
+  const src = `class PINKeyboardCV(context: Context) {
+    private val keys = mutableListOf<Int>()
+
+    fun setUpKeys(view: View) {
+        val btn = view.findViewById(R.id.key)
+        keys.add(btn.id)
+        render()
+    }
+}
+
+object Session {
+    fun ping() = pong()
+}
+
+fun topLevel(x: Int) = process(x)
+`;
+  const { symbols, callEdges } = await chunk("Pin.kt", src);
+  // The fwcd grammar exposes NO fields; names come from bare identifier children.
+  assert.ok(symbols.some((s) => s.name === "PINKeyboardCV" && s.kind === "class_declaration"), "class named via type_identifier");
+  assert.ok(symbols.some((s) => s.namePath === "PINKeyboardCV.setUpKeys"), "method named via simple_identifier, nested path");
+  assert.ok(symbols.some((s) => s.name === "Session" && s.kind === "object_declaration"), "object declaration named");
+  assert.ok(symbols.some((s) => s.namePath === "Session.ping"));
+  assert.ok(symbols.some((s) => s.name === "topLevel"));
+
+  // Callee leaves via navigation_expression suffix descent.
+  assert.ok(
+    callEdges.some((e) => e.calleeName === "findViewById" && e.callerNamePath === "PINKeyboardCV.setUpKeys"),
+    "member call resolves to its rightmost identifier",
+  );
+  assert.ok(callEdges.some((e) => e.calleeName === "add" && e.callerNamePath === "PINKeyboardCV.setUpKeys"), "this-style member call");
+  assert.ok(callEdges.some((e) => e.calleeName === "render"), "bare call");
+  assert.ok(callEdges.some((e) => e.calleeName === "pong" && e.callerNamePath === "Session.ping"));
+  assert.ok(callEdges.some((e) => e.calleeName === "process" && e.callerNamePath === "topLevel"));
+});
+
+test("ruby: `call` nodes produce edges and methods get symbols", async () => {
+  const src = `class Greeter
+  def greet(name)
+    puts format_name(name)
+  end
+end
+`;
+  const { symbols, callEdges } = await chunk("greeter.rb", src);
+  assert.ok(symbols.some((s) => s.namePath === "Greeter.greet"));
+  assert.ok(callEdges.some((e) => e.calleeName === "format_name"));
+});
+
+test("c: function definitions and call_expression edges", async () => {
+  const src = `#include <stdio.h>
+
+int add(int a, int b) {
+    return a + b;
+}
+
+int main(void) {
+    printf("%d\\n", add(1, 2));
+    return 0;
+}
+`;
+  const { symbols, callEdges } = await chunk("main.c", src);
+  assert.ok(symbols.some((s) => s.name === "add"));
+  assert.ok(callEdges.some((e) => e.calleeName === "add" && e.callerNamePath === "main"));
+  assert.ok(callEdges.some((e) => e.calleeName === "printf"));
+});
+
+test("plaintext and unsupported files yield no structure, only line chunks", async () => {
+  const { chunks, symbols, callEdges } = await chunk("notes.txt", "just some plain notes\nwith two lines\n");
+  assert.ok(chunks.length > 0, "line chunks still emitted");
+  assert.equal(symbols.length, 0);
+  assert.equal(callEdges.length, 0);
+});
+
+test("gap chunks (top-level statements) produce no symbols", async () => {
+  const src = `const LIMIT = 42;
+const NAME = "codeseekr";
+
+export function useLimit(): number {
+  return LIMIT;
+}
+`;
+  const { chunks, symbols } = await chunk("consts.ts", src);
+  assert.ok(chunks.some((c) => c.kind === "block"), "gap chunk for the top-level consts");
+  assert.deepEqual(
+    symbols.map((s) => s.name),
+    ["useLimit"],
+    "only the function is a symbol; gap content is not",
+  );
+});

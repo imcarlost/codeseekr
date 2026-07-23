@@ -1,4 +1,5 @@
 import type { SearchResult, RepoResults } from "./index.js";
+import type { ContextBundle } from "./search/context.js";
 
 export interface FormatOptions {
   /** How many top hits to render with their full source body. Rest get a preview. */
@@ -78,6 +79,51 @@ export function formatPerRepoResults(
       return `${header}\n\n${formatResults(query, results, opts)}`;
     })
     .join("\n\n---\n\n");
+}
+
+/**
+ * Render a `codeseekr context` bundle as text: each hit's snippet (or full
+ * body), then one `called by (n):` line and one `calls:` line. Bounded by
+ * construction — refs are one line each and never carry bodies.
+ */
+export function formatContext(bundle: ContextBundle, opts: { full?: boolean; snippetLines?: number } = {}): string {
+  if (bundle.hits.length === 0) return `No results for "${bundle.query}".`;
+  const snippetLines = opts.snippetLines ?? 4;
+  const sections = bundle.hits.map(({ hit, definitions, callers, callees, truncated }, i) => {
+    const head =
+      `${i + 1}. ${hit.repoName}/${hit.relPath}:${hit.startLine}-${hit.endLine}` +
+      (hit.symbol ? ` — ${hit.symbol}` : "") +
+      ` [${hit.language} ${hit.kind}]`;
+    const body = fence(opts.full ? hit.content : preview(hit.content, snippetLines), hit.language);
+    const lines: string[] = [head, body];
+    if (definitions.length > 0) {
+      const more = truncated?.definitions !== undefined ? ", …" : "";
+      lines.push(
+        `   also defined: ${definitions.map((d) => `${d.namePath} (${d.relPath}:${d.startLine})`).join(", ")}${more}`,
+      );
+    }
+    if (callers.length > 0) {
+      const total = callers.reduce((s, c) => s + c.count, 0);
+      const more = truncated?.callers !== undefined ? ", …" : "";
+      lines.push(
+        `   called by (${total}${truncated?.callers !== undefined ? "+" : ""}): ` +
+          callers
+            .map((c) => `${c.callerNamePath ?? "<top-level>"} (${c.relPath}:${c.line}${c.count > 1 ? ` ×${c.count}` : ""})`)
+            .join(", ") + more,
+      );
+    }
+    if (callees.length > 0) {
+      lines.push(
+        `   calls: ` +
+          callees
+            .map((c) => (c.definition ? `${c.name} (${c.definition.relPath}:${c.definition.startLine})` : `${c.name} (external)`))
+            .join(", "),
+      );
+    }
+    return lines.join("\n");
+  });
+  const header = bundle.degraded ? `[degraded: ${bundle.degraded}] ${bundle.hint ?? ""}\n\n` : "";
+  return header + sections.join("\n\n");
 }
 
 /** First `n` lines of content, with an elision marker when truncated. */

@@ -1,0 +1,122 @@
+[
+  {
+    "id": "gin-01",
+    "category": "semantic",
+    "query": "how are panics recovered in middleware",
+    "expected": ["recovery.go"],
+    "k": 5,
+    "rationale": "recovery.go implements Recovery()/CustomRecoveryWithWriter which defer-recover panics in the handler chain"
+  },
+  {
+    "id": "gin-02",
+    "category": "semantic",
+    "query": "how is the routing radix tree structured and searched",
+    "expected": ["tree.go"],
+    "k": 5,
+    "rationale": "tree.go defines node/methodTree and addRoute/getValue implementing the radix routing tree"
+  },
+  {
+    "id": "gin-03",
+    "category": "semantic",
+    "query": "where is JSON response rendering implemented",
+    "expected": ["render/json.go"],
+    "k": 5,
+    "rationale": "render/json.go defines JSON render type and WriteJSON writing JSON responses"
+  },
+  {
+    "id": "gin-04",
+    "category": "semantic",
+    "query": "how does the context bind request bodies to structs",
+    "expected": ["context.go", "binding/binding.go"],
+    "k": 5,
+    "rationale": "context.go Bind/ShouldBind dispatch to binding.Default in binding/binding.go"
+  },
+  {
+    "id": "gin-05",
+    "category": "semantic",
+    "query": "how is the access log request logging middleware built",
+    "expected": ["logger.go"],
+    "k": 5,
+    "rationale": "logger.go implements Logger()/LoggerWithConfig producing the request log middleware"
+  },
+  {
+    "id": "gin-06",
+    "category": "semantic",
+    "query": "how does the handler chain advance to the next middleware",
+    "expected": ["context.go:Next"],
+    "k": 5,
+    "rationale": "context.go Next() iterates c.index over the HandlersChain to advance middleware"
+  },
+  {
+    "id": "gin-07",
+    "category": "semantic",
+    "query": "how are collected request errors stored and serialized",
+    "expected": ["errors.go"],
+    "k": 5,
+    "rationale": "errors.go defines Error/errorMsgs with JSON/MarshalJSON serialization"
+  },
+  {
+    "id": "gin-08",
+    "category": "semantic",
+    "query": "how are middleware handlers merged when registering a route",
+    "expected": ["routergroup.go:combineHandlers"],
+    "k": 5,
+    "rationale": "routergroup.go combineHandlers merges group middleware with route handlers into one chain"
+  },
+  {
+    "id": "gin-09",
+    "category": "exact",
+    "query": "CustomRecoveryWithWriter",
+    "expected": ["recovery.go:CustomRecoveryWithWriter"],
+    "k": 5,
+    "rationale": "func CustomRecoveryWithWriter defined at recovery.go:51"
+  },
+  {
+    "id": "gin-10",
+    "category": "exact",
+    "query": "longestCommonPrefix",
+    "expected": ["tree.go:longestCommonPrefix"],
+    "k": 5,
+    "rationale": "func longestCommonPrefix defined at tree.go:75"
+  },
+  {
+    "id": "gin-11",
+    "category": "exact",
+    "query": "LoggerWithConfig",
+    "expected": ["logger.go:LoggerWithConfig"],
+    "k": 5,
+    "rationale": "func LoggerWithConfig defined at logger.go:203"
+  },
+  {
+    "id": "gin-12",
+    "category": "exact",
+    "query": "SecureJsonPrefix",
+    "expected": ["gin.go:SecureJsonPrefix"],
+    "k": 5,
+    "rationale": "func (engine *Engine) SecureJsonPrefix defined at gin.go:245"
+  },
+  {
+    "id": "gin-13",
+    "category": "structural-adjacent",
+    "query": "where is the router engine type defined",
+    "expected": ["gin.go:Engine"],
+    "k": 5,
+    "rationale": "type Engine struct defined at gin.go:84"
+  },
+  {
+    "id": "gin-14",
+    "category": "structural-adjacent",
+    "query": "what defines and handles route groups",
+    "expected": ["routergroup.go:RouterGroup"],
+    "k": 5,
+    "rationale": "type RouterGroup struct at routergroup.go:55 with Group/Handle methods for route grouping"
+  },
+  {
+    "id": "gin-15",
+    "category": "structural-adjacent",
+    "query": "where is the per-request Context type defined",
+    "expected": ["context.go:Context"],
+    "k": 5,
+    "rationale": "type Context struct defined at context.go:51"
+  }
+]

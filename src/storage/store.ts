@@ -2,12 +2,23 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
-import type { Chunk, Repo, StoredChunk } from "../types.js";
+import type { Chunk, Repo, StoredChunk, StoredSymbol, SymbolDef, CallSite } from "../types.js";
 
 /** Serialize a vector to the float32 BLOB layout sqlite-vec expects. */
 function vecToBlob(v: number[]): Buffer {
   return Buffer.from(new Float32Array(v).buffer);
 }
+
+/**
+ * Current structural-extraction version. Bump when the chunker's symbol/call
+ * extraction changes in a way that requires re-parsing existing files. A file
+ * whose stored `structural_version` is below this (or NULL, pre-upgrade) counts
+ * as changed and is re-parsed on the next run without any user action (D5).
+ *
+ * History: 1 = initial extraction · 2 = fieldless-grammar fallbacks (kotlin
+ * previously produced zero symbols/call edges).
+ */
+export const STRUCTURAL_VERSION = 2;
 
 export interface DenseHit {
   chunkId: number;
@@ -19,9 +30,39 @@ export interface SparseHit {
   score: number;
 }
 
+/** A chunk body needed to (re)build its embed text during phase 2. */
+export interface PendingChunk {
+  id: number;
+  repoId: number;
+  relPath: string;
+  symbol?: string;
+  content: string;
+}
+
+/** One embedding to persist into the vec table (blob = float32 LE layout). */
+export interface EmbeddingRow {
+  chunkId: number;
+  repoId: number;
+  embedding: Buffer;
+}
+
+/** A grouped caller of some callee (for the `callers`/`context` verbs). */
+export interface CallerGroup {
+  repoId: number;
+  repoName: string;
+  callerNamePath: string | null;
+  relPath: string;
+  absPath: string;
+  /** First call line within the group. */
+  line: number;
+  /** Number of call sites in this (caller, file) group. */
+  count: number;
+}
+
 /**
  * Persistence for Codeseekr: repos, files (for incremental indexing),
- * code chunks, a vec0 dense-vector index, and an FTS5 BM25 index.
+ * code chunks, structural symbol/call tables, a vec0 dense-vector index, an
+ * FTS5 BM25 index, and a global embedding cache.
  */
 export class Store {
   readonly db: Database.Database;
@@ -76,6 +117,47 @@ export class Store {
       CREATE INDEX IF NOT EXISTS idx_chunks_file ON chunks(file_id);
       CREATE INDEX IF NOT EXISTS idx_chunks_repo ON chunks(repo_id);
 
+      CREATE TABLE IF NOT EXISTS symbols (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+        file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        name TEXT NOT NULL,
+        name_path TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        language TEXT NOT NULL,
+        start_line INTEGER NOT NULL,
+        end_line INTEGER NOT NULL,
+        signature TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(repo_id, name);
+      CREATE INDEX IF NOT EXISTS idx_symbols_repo ON symbols(repo_id);
+      CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file_id);
+
+      CREATE TABLE IF NOT EXISTS call_edges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+        file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        callee_name TEXT NOT NULL,
+        caller_name_path TEXT,
+        line INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_calls_callee ON call_edges(repo_id, callee_name);
+      CREATE INDEX IF NOT EXISTS idx_calls_loc ON call_edges(repo_id, rel_path, line);
+      CREATE INDEX IF NOT EXISTS idx_calls_file ON call_edges(file_id);
+
+      CREATE TABLE IF NOT EXISTS embed_cache (
+        model        TEXT NOT NULL,
+        text_hash    TEXT NOT NULL,
+        dims         INTEGER NOT NULL,
+        embedding    BLOB NOT NULL,
+        created_at   INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL,
+        PRIMARY KEY (model, text_hash)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS idx_embed_cache_lru ON embed_cache(last_used_at);
+
       CREATE VIRTUAL TABLE IF NOT EXISTS fts_chunks USING fts5(
         content,
         symbol,
@@ -92,11 +174,25 @@ export class Store {
     if (!repoCols.has("skip_exts")) this.db.exec("ALTER TABLE repos ADD COLUMN skip_exts TEXT");
     if (!repoCols.has("excludes")) this.db.exec("ALTER TABLE repos ADD COLUMN excludes TEXT");
 
+    // Structural-version column on files (nullable; pre-upgrade rows are NULL
+    // and the COALESCE in the changed-file predicate re-parses them once).
+    const fileCols = new Set(
+      (this.db.prepare("PRAGMA table_info(files)").all() as { name: string }[]).map((c) => c.name),
+    );
+    if (!fileCols.has("structural_version")) {
+      this.db.exec("ALTER TABLE files ADD COLUMN structural_version INTEGER");
+    }
+
     const storedDims = this.getMeta("embedding_dims");
     if (storedDims) {
       this.dims = Number(storedDims);
       this.ensureVectorTable(this.dims);
     }
+
+    // D7: seed the embed cache from existing vec rows exactly once, so the
+    // structural re-parse (which mints new chunk ids and deletes vec rows)
+    // reuses the already-computed embeddings instead of forcing a full re-embed.
+    this.seedEmbedCacheOnce();
   }
 
   // ---- meta ---------------------------------------------------------------
@@ -141,6 +237,11 @@ export class Store {
     if (model) this.setMeta("embedding_model", model);
   }
 
+  /** Whether the dense-vector table exists (a full index has been embedded). */
+  get hasVectors(): boolean {
+    return this.vectorReady;
+  }
+
   // ---- repos --------------------------------------------------------------
 
   upsertRepo(name: string, repoPath: string): Repo {
@@ -182,7 +283,9 @@ export class Store {
   }
 
   removeRepo(id: number): void {
-    // vec0 has no FK cascade; clear its rows explicitly first.
+    // vec0 has no FK cascade; clear its rows explicitly first. symbols/
+    // call_edges are plain tables with ON DELETE CASCADE, so they clear
+    // automatically when the repo row is deleted.
     if (this.vectorReady) this.db.prepare("DELETE FROM vec_chunks WHERE repo_id = ?").run(BigInt(id));
     const ftsDelete = this.db.prepare("DELETE FROM fts_chunks WHERE rowid = ?");
     const ids = this.db.prepare("SELECT id FROM chunks WHERE repo_id = ?").all(id) as {
@@ -218,8 +321,23 @@ export class Store {
   }
 
   /**
-   * Replace all chunks for one file: delete old chunk/vec/fts rows, then insert
-   * the freshly chunked + embedded set. Runs in a single transaction.
+   * Map of relPath -> { hash, structuralVersion } for a repo. Feeds the
+   * changed-file predicate: a file changed when the hash differs OR its
+   * structural_version is below CURRENT (NULL/undefined counts as below).
+   */
+  getFileState(repoId: number): Map<string, { hash: string; structuralVersion: number | null }> {
+    const rows = this.db
+      .prepare("SELECT rel_path, hash, structural_version FROM files WHERE repo_id = ?")
+      .all(repoId) as { rel_path: string; hash: string; structural_version: number | null }[];
+    return new Map(rows.map((r) => [r.rel_path, { hash: r.hash, structuralVersion: r.structural_version }]));
+  }
+
+  /**
+   * Replace all rows for one file: delete old chunk/vec/fts/symbol/call rows,
+   * then insert the freshly chunked structural set (chunks + FTS + symbols +
+   * call_edges). Embeddings are NOT written here — phase 2 fills vec_chunks via
+   * insertEmbeddings. Runs in a single transaction. Stamps the current
+   * structural_version so the file is not re-parsed until the version bumps.
    */
   replaceFileChunks(
     repoId: number,
@@ -227,34 +345,27 @@ export class Store {
     hash: string,
     mtime: number,
     chunks: Chunk[],
-    embeddings: number[][],
+    structural: { symbols: SymbolDef[]; callEdges: CallSite[] } = { symbols: [], callEdges: [] },
   ): void {
-    if (chunks.length !== embeddings.length) {
-      throw new Error("chunk/embedding count mismatch");
-    }
     const tx = this.db.transaction(() => {
       this.deleteFileRows(repoId, relPath);
       const fileInfo = this.db
         .prepare(
-          `INSERT INTO files(repo_id, rel_path, hash, mtime, indexed_at)
-           VALUES(?, ?, ?, ?, ?)`,
+          `INSERT INTO files(repo_id, rel_path, hash, mtime, indexed_at, structural_version)
+           VALUES(?, ?, ?, ?, ?, ?)`,
         )
-        .run(repoId, relPath, hash, mtime, Date.now());
+        .run(repoId, relPath, hash, mtime, Date.now(), STRUCTURAL_VERSION);
       const fileId = Number(fileInfo.lastInsertRowid);
 
       const insChunk = this.db.prepare(
         `INSERT INTO chunks(repo_id, file_id, rel_path, language, start_line, end_line, symbol, kind, content)
          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      const insVec = this.db.prepare(
-        "INSERT INTO vec_chunks(chunk_id, repo_id, embedding) VALUES(?, ?, ?)",
-      );
       const insFts = this.db.prepare(
         "INSERT INTO fts_chunks(rowid, content, symbol) VALUES(?, ?, ?)",
       );
 
-      for (let i = 0; i < chunks.length; i++) {
-        const c = chunks[i];
+      for (const c of chunks) {
         const info = insChunk.run(
           repoId,
           fileId,
@@ -267,16 +378,29 @@ export class Store {
           c.content,
         );
         const chunkId = Number(info.lastInsertRowid);
-        // vec0 requires INTEGER-typed values for PK/partition keys; better-sqlite3
-        // binds plain JS numbers as doubles, so pass BigInt to bind as int64.
-        insVec.run(BigInt(chunkId), BigInt(repoId), vecToBlob(embeddings[i]));
         insFts.run(chunkId, c.content, c.symbol ?? "");
+      }
+
+      const insSym = this.db.prepare(
+        `INSERT INTO symbols(repo_id, file_id, rel_path, name, name_path, kind, language, start_line, end_line, signature)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const s of structural.symbols) {
+        insSym.run(repoId, fileId, s.relPath, s.name, s.namePath, s.kind, s.language, s.startLine, s.endLine, s.signature ?? null);
+      }
+
+      const insEdge = this.db.prepare(
+        `INSERT INTO call_edges(repo_id, file_id, rel_path, callee_name, caller_name_path, line)
+         VALUES(?, ?, ?, ?, ?, ?)`,
+      );
+      for (const e of structural.callEdges) {
+        insEdge.run(repoId, fileId, e.relPath, e.calleeName, e.callerNamePath ?? null, e.line);
       }
     });
     tx();
   }
 
-  /** Remove a file and its chunks (e.g. when deleted from disk). */
+  /** Remove a file and all its rows (e.g. when deleted from disk). */
   deleteFile(repoId: number, relPath: string): void {
     const tx = this.db.transaction(() => this.deleteFileRows(repoId, relPath));
     tx();
@@ -294,7 +418,322 @@ export class Store {
       delVec?.run(BigInt(id));
       delFts.run(id);
     }
+    // symbols/call_edges/chunks cascade off the files row delete (ON DELETE
+    // CASCADE); deleting the file row clears them all.
     this.db.prepare("DELETE FROM files WHERE repo_id = ? AND rel_path = ?").run(repoId, relPath);
+  }
+
+  // ---- phase 2: pending embeds --------------------------------------------
+
+  /**
+   * Chunk ids not yet in vec_chunks (derived pending set, D1). When the vec
+   * table doesn't exist yet, every chunk is pending by definition. Optionally
+   * scoped to a repo.
+   */
+  pendingChunkIds(repoId?: number): number[] {
+    if (!this.vectorReady) {
+      const rows = repoId != null
+        ? (this.db.prepare("SELECT id FROM chunks WHERE repo_id = ?").all(repoId) as { id: number }[])
+        : (this.db.prepare("SELECT id FROM chunks").all() as { id: number }[]);
+      return rows.map((r) => r.id);
+    }
+    const rows = repoId != null
+      ? (this.db
+          .prepare("SELECT id FROM chunks WHERE repo_id = ? AND id NOT IN (SELECT chunk_id FROM vec_chunks)")
+          .all(repoId) as { id: number }[])
+      : (this.db
+          .prepare("SELECT id FROM chunks WHERE id NOT IN (SELECT chunk_id FROM vec_chunks)")
+          .all() as { id: number }[]);
+    return rows.map((r) => r.id);
+  }
+
+  /** Count of chunks not yet embedded. */
+  pendingCount(repoId?: number): number {
+    return this.pendingChunkIds(repoId).length;
+  }
+
+  /** Fetch chunk bodies (for rebuilding embed text) for a set of ids. */
+  getPendingChunks(ids: number[]): PendingChunk[] {
+    if (ids.length === 0) return [];
+    const out: PendingChunk[] = [];
+    for (const batch of chunked(ids, 500)) {
+      const placeholders = batch.map(() => "?").join(",");
+      const rows = this.db
+        .prepare(`SELECT id, repo_id, rel_path, symbol, content FROM chunks WHERE id IN (${placeholders})`)
+        .all(...batch) as any[];
+      for (const r of rows) {
+        out.push({ id: r.id, repoId: r.repo_id, relPath: r.rel_path, symbol: r.symbol ?? undefined, content: r.content });
+      }
+    }
+    return out;
+  }
+
+  /** Insert a batch of embeddings into vec_chunks (one transaction). */
+  insertEmbeddings(rows: EmbeddingRow[]): void {
+    if (rows.length === 0) return;
+    if (!this.vectorReady) throw new Error("insertEmbeddings called before ensureVectorTable");
+    const insVec = this.db.prepare("INSERT INTO vec_chunks(chunk_id, repo_id, embedding) VALUES(?, ?, ?)");
+    const tx = this.db.transaction(() => {
+      for (const r of rows) {
+        // vec0 requires int64-bound PK/partition keys; pass BigInt.
+        insVec.run(BigInt(r.chunkId), BigInt(r.repoId), r.embedding);
+      }
+    });
+    tx();
+  }
+
+  // ---- embed cache (schema owned here; completed in proposition 2) --------
+
+  /** Lookup cached embeddings for the given text hashes; bumps last_used_at. */
+  getCachedEmbeddings(model: string, hashes: string[]): Map<string, Buffer> {
+    const out = new Map<string, Buffer>();
+    if (hashes.length === 0) return out;
+    const now = Date.now();
+    // A variable IN-list can't be a fixed prepared statement, so build per batch.
+    for (const batch of chunked(hashes, 500)) {
+      const placeholders = batch.map(() => "?").join(",");
+      const rows = this.db
+        .prepare(`SELECT text_hash, dims, embedding FROM embed_cache WHERE model = ? AND text_hash IN (${placeholders})`)
+        .all(model, ...batch) as { text_hash: string; dims: number; embedding: Buffer }[];
+      const hit: string[] = [];
+      for (const r of rows) {
+        // A dims mismatch (leftover from a retired model) is a defensive miss.
+        if (this.dims && r.dims !== this.dims) continue;
+        out.set(r.text_hash, r.embedding);
+        hit.push(r.text_hash);
+      }
+      if (hit.length) {
+        const bump = this.db.prepare(
+          `UPDATE embed_cache SET last_used_at = ? WHERE model = ? AND text_hash IN (${hit.map(() => "?").join(",")})`,
+        );
+        bump.run(now, model, ...hit);
+      }
+    }
+    return out;
+  }
+
+  /** Insert (or ignore existing) cache rows for freshly-embedded texts. */
+  putCachedEmbeddings(model: string, rows: { hash: string; dims: number; embedding: Buffer }[]): void {
+    if (rows.length === 0) return;
+    const now = Date.now();
+    const ins = this.db.prepare(
+      `INSERT OR IGNORE INTO embed_cache(model, text_hash, dims, embedding, created_at, last_used_at)
+       VALUES(?, ?, ?, ?, ?, ?)`,
+    );
+    const tx = this.db.transaction(() => {
+      for (const r of rows) ins.run(model, r.hash, r.dims, r.embedding, now, now);
+    });
+    tx();
+  }
+
+  /** Number of dims cached for the given model (any row), or undefined. */
+  cacheDimsFor(model: string): number | undefined {
+    const row = this.db.prepare("SELECT dims FROM embed_cache WHERE model = ? LIMIT 1").get(model) as
+      | { dims: number }
+      | undefined;
+    return row?.dims;
+  }
+
+  /**
+   * D7 one-time seeding: for an already-embedded index, copy every existing
+   * vec_chunks blob into embed_cache keyed by sha256 of the exact embed text,
+   * so the structural re-parse reuses them. Guarded by a meta flag; pure SQLite
+   * + hashing, no Python worker. The embed-text rebuild is injected by the
+   * caller (indexer owns embedText + prompt style), keeping this store-agnostic.
+   *
+   * Run the one-time seeding if it hasn't happened yet and there are vectors to
+   * seed from. MUST be called by the indexer at the START of an index run,
+   * before any phase-1 structural writes: the re-parse goes through
+   * replaceFileChunks -> deleteFileRows, which deletes the very vec rows this
+   * seeds from. Idempotent (meta flag + INSERT OR IGNORE).
+   */
+  seedEmbedCacheFrom(
+    model: string,
+    rebuild: (relPath: string, symbol: string | undefined, content: string) => string,
+    sha256: (s: string) => string,
+  ): number {
+    if (this.getMeta("embed_cache_seeded_v1") === "1") return 0;
+    if (!this.vectorReady) {
+      // Nothing embedded yet — mark seeded so we don't recheck each run.
+      this.setMeta("embed_cache_seeded_v1", "1");
+      return 0;
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT c.rel_path AS relPath, c.symbol AS symbol, c.content AS content, v.embedding AS embedding
+         FROM chunks c JOIN vec_chunks v ON v.chunk_id = c.id`,
+      )
+      .all() as { relPath: string; symbol: string | null; content: string; embedding: Buffer }[];
+    let seeded = 0;
+    const ins = this.db.prepare(
+      `INSERT OR IGNORE INTO embed_cache(model, text_hash, dims, embedding, created_at, last_used_at)
+       VALUES(?, ?, ?, ?, ?, ?)`,
+    );
+    const now = Date.now();
+    const tx = this.db.transaction(() => {
+      for (const r of rows) {
+        const text = rebuild(r.relPath, r.symbol ?? undefined, r.content);
+        const hash = sha256(text);
+        // Blob is byte-identical to what vecToBlob produced (verified layout).
+        const info = ins.run(model, hash, this.dims, r.embedding, now, now);
+        if (info.changes > 0) seeded++;
+      }
+      this.setMeta("embed_cache_seeded_v1", "1");
+    });
+    tx();
+    return seeded;
+  }
+
+  /** Called from initSchema — the actual seeding is deferred to the indexer
+   *  (which owns embedText); here we only ensure the meta flag exists lazily. */
+  private seedEmbedCacheOnce(): void {
+    // No-op placeholder: seeding needs the prompt style + embedText, owned by
+    // the indexer, so it calls seedEmbedCacheFrom() at the start of an index
+    // run (before phase-1 deletes the vec rows it seeds from). Kept as a hook
+    // so the flag semantics live in one place.
+  }
+
+  cacheStats(): { entries: number; bytes: number } {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(embedding)), 0) AS bytes FROM embed_cache")
+      .get() as { n: number; bytes: number };
+    return { entries: row.n, bytes: row.bytes };
+  }
+
+  // ---- structural queries (symbols / callers / context) -------------------
+
+  /** Symbols matching an optional name pattern (SQL LIKE if it has %/_, else exact leaf). */
+  querySymbols(opts: {
+    repoIds?: number[];
+    pattern?: string;
+    kind?: string;
+    pathGlob?: string;
+    language?: string;
+    limit: number;
+  }): StoredSymbol[] {
+    const where: string[] = [];
+    const params: any[] = [];
+    if (opts.repoIds && opts.repoIds.length) {
+      where.push(`s.repo_id IN (${opts.repoIds.map(() => "?").join(",")})`);
+      params.push(...opts.repoIds);
+    }
+    if (opts.pattern) {
+      // Only `%` switches to LIKE mode. `_` is a wildcard in SQL LIKE, but it
+      // is also ubiquitous in real identifiers (snake_case): treating its mere
+      // presence as "this is a pattern" made every exact lookup of a
+      // snake_case name fuzzy (get_user LIKE-matched getXuser), poisoning
+      // context/callers enrichment. Inside a %-pattern, `_` keeps its SQL
+      // single-char meaning.
+      if (opts.pattern.includes("%")) {
+        where.push("(s.name LIKE ? OR s.name_path LIKE ?)");
+        params.push(opts.pattern, opts.pattern);
+      } else {
+        where.push("(s.name = ? OR s.name_path = ?)");
+        params.push(opts.pattern, opts.pattern);
+      }
+    }
+    if (opts.kind) {
+      where.push("s.kind = ?");
+      params.push(opts.kind);
+    }
+    if (opts.language) {
+      where.push("s.language = ?");
+      params.push(opts.language);
+    }
+    if (opts.pathGlob) {
+      where.push("s.rel_path GLOB ?");
+      params.push(opts.pathGlob);
+    }
+    const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(
+        `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
+         JOIN repos r ON r.id = s.repo_id
+         ${clause}
+         ORDER BY s.rel_path, s.start_line
+         LIMIT ?`,
+      )
+      .all(...params, opts.limit) as any[];
+    return rows.map((row) => this.rowToStoredSymbol(row));
+  }
+
+  /** Definitions of an exact leaf name within a repo set (context/callers). */
+  getSymbolsByName(name: string, repoIds: number[] | undefined, limit: number): StoredSymbol[] {
+    return this.querySymbols({ repoIds, pattern: name, limit });
+  }
+
+  /**
+   * Grouped callers of a callee leaf name, most-frequent group first. `limit`
+   * caps the number of (caller, file) groups returned.
+   */
+  getCallersOf(callee: string, repoIds: number[] | undefined, limit: number): CallerGroup[] {
+    const where = ["e.callee_name = ?"];
+    const params: any[] = [callee];
+    if (repoIds && repoIds.length) {
+      where.push(`e.repo_id IN (${repoIds.map(() => "?").join(",")})`);
+      params.push(...repoIds);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT e.repo_id AS repoId, r.name AS repoName, r.path AS repoPath,
+                e.caller_name_path AS callerNamePath, e.rel_path AS relPath,
+                MIN(e.line) AS line, COUNT(*) AS count
+         FROM call_edges e JOIN repos r ON r.id = e.repo_id
+         WHERE ${where.join(" AND ")}
+         GROUP BY e.repo_id, e.caller_name_path, e.rel_path
+         ORDER BY count DESC, relPath
+         LIMIT ?`,
+      )
+      .all(...params, limit) as (Omit<CallerGroup, "absPath"> & { repoPath: string })[];
+    return rows.map(({ repoPath, ...g }) => ({ ...g, absPath: path.join(repoPath, g.relPath) }));
+  }
+
+  /** Distinct callee edges within a file's line range (context callees). */
+  getCallEdgesInRange(
+    repoId: number,
+    relPath: string,
+    startLine: number,
+    endLine: number,
+    limit: number,
+  ): { calleeName: string; line: number }[] {
+    return this.db
+      .prepare(
+        `SELECT callee_name AS calleeName, MIN(line) AS line
+         FROM call_edges
+         WHERE repo_id = ? AND rel_path = ? AND line >= ? AND line <= ?
+         GROUP BY callee_name
+         ORDER BY line
+         LIMIT ?`,
+      )
+      .all(repoId, relPath, startLine, endLine, limit) as { calleeName: string; line: number }[];
+  }
+
+  /** Whether any symbols rows exist for the given repos (else pre-upgrade). */
+  hasStructuralData(repoIds?: number[]): boolean {
+    if (repoIds && repoIds.length) {
+      const row = this.db
+        .prepare(`SELECT 1 FROM symbols WHERE repo_id IN (${repoIds.map(() => "?").join(",")}) LIMIT 1`)
+        .get(...repoIds);
+      return Boolean(row);
+    }
+    return Boolean(this.db.prepare("SELECT 1 FROM symbols LIMIT 1").get());
+  }
+
+  private rowToStoredSymbol(row: any): StoredSymbol {
+    return {
+      id: row.id,
+      repoId: row.repo_id,
+      repoName: row.repo_name,
+      relPath: row.rel_path,
+      absPath: path.join(row.repo_path, row.rel_path),
+      name: row.name,
+      namePath: row.name_path,
+      kind: row.kind,
+      language: row.language,
+      startLine: row.start_line,
+      endLine: row.end_line,
+      signature: row.signature ?? undefined,
+    };
   }
 
   // ---- retrieval ----------------------------------------------------------
@@ -398,15 +837,27 @@ export class Store {
     };
   }
 
-  stats(): { repos: number; files: number; chunks: number; model?: string; dims?: number } {
+  stats(): {
+    repos: number;
+    files: number;
+    chunks: number;
+    symbols: number;
+    pending: number;
+    model?: string;
+    dims?: number;
+    cache: { entries: number; bytes: number };
+  } {
     const count = (t: string) =>
       (this.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
     return {
       repos: count("repos"),
       files: count("files"),
       chunks: count("chunks"),
+      symbols: count("symbols"),
+      pending: this.pendingCount(),
       model: this.getMeta("embedding_model"),
       dims: this.dims || undefined,
+      cache: this.cacheStats(),
     };
   }
 
@@ -443,11 +894,11 @@ export class Store {
   }
 }
 
-/**
- * Turn a free-text query into a safe FTS5 MATCH expression: split on
- * non-word characters and OR the terms as prefix matches. Avoids injection
- * of FTS operators from user/agent input.
- */
+/** Yield successive slices of `arr` of at most `size`. */
+function* chunked<T>(arr: T[], size: number): Generator<T[]> {
+  for (let i = 0; i < arr.length; i += size) yield arr.slice(i, i + size);
+}
+
 /** Decode a JSON string-array column into string[], or undefined when empty/invalid. */
 function parseJsonArray(raw: unknown): string[] | undefined {
   if (typeof raw !== "string" || raw.length === 0) return undefined;
@@ -459,6 +910,11 @@ function parseJsonArray(raw: unknown): string[] | undefined {
   }
 }
 
+/**
+ * Turn a free-text query into a safe FTS5 MATCH expression: split on
+ * non-word characters and OR the terms as prefix matches. Avoids injection
+ * of FTS operators from user/agent input.
+ */
 function toFtsQuery(query: string): string | null {
   const terms = query
     .toLowerCase()

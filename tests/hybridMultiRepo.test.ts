@@ -51,6 +51,7 @@ function makeSearcher(): HybridSearch {
     return [...a, ...i]; // android ranked first → dominates a shared pool
   };
   const fakeStore = {
+    hasVectors: true, // dense arm available — no keyword-only degrade
     denseSearch: (_vec: number[], k: number, repoIds?: number[]) =>
       idsForRepos(repoIds)
         .slice(0, k)
@@ -118,6 +119,7 @@ test("searchMultiPerRepo returns empty for unknown repos rather than searching a
 function makeModeSearcher() {
   const calls = { dense: 0, bm25: 0, embed: 0 };
   const fakeStore = {
+    hasVectors: true, // dense arm available — no keyword-only degrade
     denseSearch: (_vec: number[], k: number) => {
       calls.dense++;
       return ANDROID_IDS.slice(0, k).map((chunkId) => ({ chunkId, distance: 0.1 }));

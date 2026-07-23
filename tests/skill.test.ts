@@ -59,6 +59,20 @@ test("SKILL.md: new commands (outline, link) and flags (-q, --debug) are in cli.
   assert.ok(cliSrc.includes('"-m, --mode'), 'cli.ts missing -m/--mode flag');
 });
 
+test("SKILL.md: structural verbs (context, symbols, callers) and --structural-only are in cli.ts", () => {
+  const cliSrc = fs.readFileSync(path.join(root, "src/cli.ts"), "utf8");
+  for (const cmd of ["context", "symbols", "callers"]) {
+    assert.ok(cliSrc.includes(`.command("${cmd}"`), `cli.ts missing "${cmd}" command`);
+    assert.ok(SKILL.includes(`codeseekr ${cmd}`), `SKILL.md should document "codeseekr ${cmd}"`);
+  }
+  assert.ok(cliSrc.includes("--structural-only"), "cli.ts missing --structural-only flag");
+  assert.ok(cliSrc.includes('"--callers <n>"'), "context missing --callers cap flag");
+  assert.ok(cliSrc.includes('"--callees <n>"'), "context missing --callees cap flag");
+  // The one degrade token, everywhere (never "bm25-only").
+  assert.ok(SKILL.includes("keyword-only"), "SKILL should use the keyword-only token");
+  assert.ok(!SKILL.includes("bm25-only"), "the degrade token is keyword-only, never bm25-only");
+});
+
 test("SKILL.md: documents --mode and the CLI accepts the three modes it advertises", () => {
   assert.ok(/--mode/.test(SKILL), "SKILL should document --mode");
   const cliSrc = fs.readFileSync(path.join(root, "src/cli.ts"), "utf8");
@@ -95,12 +109,28 @@ test("search --json self-reports readiness with a structured error + matching ex
   assert.ok("error" in j, "structured search error should carry an `error` field");
 });
 
-test("index fails fast with exit 20 when the runtime isn't provisioned (no silent download hang)", { skip: !nativeOK }, () => {
+test("index without a runtime runs phase 1, exits 20, and leaves a keyword-searchable index", { skip: !nativeOK }, () => {
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), "cs-proj-"));
-  fs.writeFileSync(path.join(proj, "a.txt"), "hello\n");
-  const r = cli(["index", proj], freshDataDir());
+  fs.writeFileSync(path.join(proj, "a.ts"), "export function alphaOmega(x: number) {\n  return x * 2;\n}\n");
+  const dataDir = freshDataDir();
+  const r = cli(["index", proj], dataDir);
   assert.equal(r.status, 20, `index on an unprovisioned runtime should exit 20, got ${r.status}`);
   assert.match(r.stderr, /codeseekr setup/, "index should point the user at `codeseekr setup`");
+  // The relaxed contract: phase 1 ran, so keyword search and symbols work NOW.
+  const search = cli(["search", "alphaOmega", "--mode", "keyword", "--json"], dataDir);
+  assert.equal(search.status, 0, `keyword search should work on the structural index: ${search.stdout}${search.stderr}`);
+  assert.ok(JSON.parse(search.stdout).length > 0, "keyword search returns the indexed function");
+  const symbols = cli(["symbols", "alphaOmega", "--json"], dataDir);
+  assert.equal(symbols.status, 0, `symbols should exit 0: ${symbols.stdout}${symbols.stderr}`);
+  assert.equal(JSON.parse(symbols.stdout)[0]?.name, "alphaOmega");
+});
+
+test("structural verbs exit 30 with the reindex hint when no symbols are indexed", { skip: !nativeOK }, () => {
+  const r = cli(["symbols", "--json"], freshDataDir());
+  assert.equal(r.status, 30, `expected 30 on an empty index, got ${r.status}`);
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.error, "structural data missing");
+  assert.equal(j.next, "codeseekr reindex");
 });
 
 test("SKILL.md: status --json exposes the fields it tells agents to parse", { skip: !nativeOK }, () => {

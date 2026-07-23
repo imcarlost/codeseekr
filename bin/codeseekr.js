@@ -3157,6 +3157,7 @@ import * as sqliteVec from "sqlite-vec";
 function vecToBlob(v) {
   return Buffer.from(new Float32Array(v).buffer);
 }
+var STRUCTURAL_VERSION = 2;
 var Store = class {
   db;
   vectorReady = false;
@@ -3208,6 +3209,47 @@ var Store = class {
       CREATE INDEX IF NOT EXISTS idx_chunks_file ON chunks(file_id);
       CREATE INDEX IF NOT EXISTS idx_chunks_repo ON chunks(repo_id);
 
+      CREATE TABLE IF NOT EXISTS symbols (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+        file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        name TEXT NOT NULL,
+        name_path TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        language TEXT NOT NULL,
+        start_line INTEGER NOT NULL,
+        end_line INTEGER NOT NULL,
+        signature TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(repo_id, name);
+      CREATE INDEX IF NOT EXISTS idx_symbols_repo ON symbols(repo_id);
+      CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file_id);
+
+      CREATE TABLE IF NOT EXISTS call_edges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+        file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        callee_name TEXT NOT NULL,
+        caller_name_path TEXT,
+        line INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_calls_callee ON call_edges(repo_id, callee_name);
+      CREATE INDEX IF NOT EXISTS idx_calls_loc ON call_edges(repo_id, rel_path, line);
+      CREATE INDEX IF NOT EXISTS idx_calls_file ON call_edges(file_id);
+
+      CREATE TABLE IF NOT EXISTS embed_cache (
+        model        TEXT NOT NULL,
+        text_hash    TEXT NOT NULL,
+        dims         INTEGER NOT NULL,
+        embedding    BLOB NOT NULL,
+        created_at   INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL,
+        PRIMARY KEY (model, text_hash)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS idx_embed_cache_lru ON embed_cache(last_used_at);
+
       CREATE VIRTUAL TABLE IF NOT EXISTS fts_chunks USING fts5(
         content,
         symbol,
@@ -3219,11 +3261,18 @@ var Store = class {
     );
     if (!repoCols.has("skip_exts")) this.db.exec("ALTER TABLE repos ADD COLUMN skip_exts TEXT");
     if (!repoCols.has("excludes")) this.db.exec("ALTER TABLE repos ADD COLUMN excludes TEXT");
+    const fileCols = new Set(
+      this.db.prepare("PRAGMA table_info(files)").all().map((c2) => c2.name)
+    );
+    if (!fileCols.has("structural_version")) {
+      this.db.exec("ALTER TABLE files ADD COLUMN structural_version INTEGER");
+    }
     const storedDims = this.getMeta("embedding_dims");
     if (storedDims) {
       this.dims = Number(storedDims);
       this.ensureVectorTable(this.dims);
     }
+    this.seedEmbedCacheOnce();
   }
   // ---- meta ---------------------------------------------------------------
   getMeta(key) {
@@ -3258,6 +3307,10 @@ var Store = class {
     this.vectorReady = true;
     this.setMeta("embedding_dims", String(dims));
     if (model) this.setMeta("embedding_model", model);
+  }
+  /** Whether the dense-vector table exists (a full index has been embedded). */
+  get hasVectors() {
+    return this.vectorReady;
   }
   // ---- repos --------------------------------------------------------------
   upsertRepo(name, repoPath) {
@@ -3317,32 +3370,37 @@ var Store = class {
     return new Map(rows.map((r) => [r.rel_path, r.hash]));
   }
   /**
-   * Replace all chunks for one file: delete old chunk/vec/fts rows, then insert
-   * the freshly chunked + embedded set. Runs in a single transaction.
+   * Map of relPath -> { hash, structuralVersion } for a repo. Feeds the
+   * changed-file predicate: a file changed when the hash differs OR its
+   * structural_version is below CURRENT (NULL/undefined counts as below).
    */
-  replaceFileChunks(repoId, relPath, hash, mtime, chunks, embeddings) {
-    if (chunks.length !== embeddings.length) {
-      throw new Error("chunk/embedding count mismatch");
-    }
+  getFileState(repoId) {
+    const rows = this.db.prepare("SELECT rel_path, hash, structural_version FROM files WHERE repo_id = ?").all(repoId);
+    return new Map(rows.map((r) => [r.rel_path, { hash: r.hash, structuralVersion: r.structural_version }]));
+  }
+  /**
+   * Replace all rows for one file: delete old chunk/vec/fts/symbol/call rows,
+   * then insert the freshly chunked structural set (chunks + FTS + symbols +
+   * call_edges). Embeddings are NOT written here — phase 2 fills vec_chunks via
+   * insertEmbeddings. Runs in a single transaction. Stamps the current
+   * structural_version so the file is not re-parsed until the version bumps.
+   */
+  replaceFileChunks(repoId, relPath, hash, mtime, chunks, structural = { symbols: [], callEdges: [] }) {
     const tx = this.db.transaction(() => {
       this.deleteFileRows(repoId, relPath);
       const fileInfo = this.db.prepare(
-        `INSERT INTO files(repo_id, rel_path, hash, mtime, indexed_at)
-           VALUES(?, ?, ?, ?, ?)`
-      ).run(repoId, relPath, hash, mtime, Date.now());
+        `INSERT INTO files(repo_id, rel_path, hash, mtime, indexed_at, structural_version)
+           VALUES(?, ?, ?, ?, ?, ?)`
+      ).run(repoId, relPath, hash, mtime, Date.now(), STRUCTURAL_VERSION);
       const fileId = Number(fileInfo.lastInsertRowid);
       const insChunk = this.db.prepare(
         `INSERT INTO chunks(repo_id, file_id, rel_path, language, start_line, end_line, symbol, kind, content)
          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
-      const insVec = this.db.prepare(
-        "INSERT INTO vec_chunks(chunk_id, repo_id, embedding) VALUES(?, ?, ?)"
-      );
       const insFts = this.db.prepare(
         "INSERT INTO fts_chunks(rowid, content, symbol) VALUES(?, ?, ?)"
       );
-      for (let i = 0; i < chunks.length; i++) {
-        const c2 = chunks[i];
+      for (const c2 of chunks) {
         const info = insChunk.run(
           repoId,
           fileId,
@@ -3355,13 +3413,26 @@ var Store = class {
           c2.content
         );
         const chunkId = Number(info.lastInsertRowid);
-        insVec.run(BigInt(chunkId), BigInt(repoId), vecToBlob(embeddings[i]));
         insFts.run(chunkId, c2.content, c2.symbol ?? "");
+      }
+      const insSym = this.db.prepare(
+        `INSERT INTO symbols(repo_id, file_id, rel_path, name, name_path, kind, language, start_line, end_line, signature)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const s of structural.symbols) {
+        insSym.run(repoId, fileId, s.relPath, s.name, s.namePath, s.kind, s.language, s.startLine, s.endLine, s.signature ?? null);
+      }
+      const insEdge = this.db.prepare(
+        `INSERT INTO call_edges(repo_id, file_id, rel_path, callee_name, caller_name_path, line)
+         VALUES(?, ?, ?, ?, ?, ?)`
+      );
+      for (const e of structural.callEdges) {
+        insEdge.run(repoId, fileId, e.relPath, e.calleeName, e.callerNamePath ?? null, e.line);
       }
     });
     tx();
   }
-  /** Remove a file and its chunks (e.g. when deleted from disk). */
+  /** Remove a file and all its rows (e.g. when deleted from disk). */
   deleteFile(repoId, relPath) {
     const tx = this.db.transaction(() => this.deleteFileRows(repoId, relPath));
     tx();
@@ -3375,6 +3446,242 @@ var Store = class {
       delFts.run(id);
     }
     this.db.prepare("DELETE FROM files WHERE repo_id = ? AND rel_path = ?").run(repoId, relPath);
+  }
+  // ---- phase 2: pending embeds --------------------------------------------
+  /**
+   * Chunk ids not yet in vec_chunks (derived pending set, D1). When the vec
+   * table doesn't exist yet, every chunk is pending by definition. Optionally
+   * scoped to a repo.
+   */
+  pendingChunkIds(repoId) {
+    if (!this.vectorReady) {
+      const rows2 = repoId != null ? this.db.prepare("SELECT id FROM chunks WHERE repo_id = ?").all(repoId) : this.db.prepare("SELECT id FROM chunks").all();
+      return rows2.map((r) => r.id);
+    }
+    const rows = repoId != null ? this.db.prepare("SELECT id FROM chunks WHERE repo_id = ? AND id NOT IN (SELECT chunk_id FROM vec_chunks)").all(repoId) : this.db.prepare("SELECT id FROM chunks WHERE id NOT IN (SELECT chunk_id FROM vec_chunks)").all();
+    return rows.map((r) => r.id);
+  }
+  /** Count of chunks not yet embedded. */
+  pendingCount(repoId) {
+    return this.pendingChunkIds(repoId).length;
+  }
+  /** Fetch chunk bodies (for rebuilding embed text) for a set of ids. */
+  getPendingChunks(ids) {
+    if (ids.length === 0) return [];
+    const out = [];
+    for (const batch of chunked(ids, 500)) {
+      const placeholders = batch.map(() => "?").join(",");
+      const rows = this.db.prepare(`SELECT id, repo_id, rel_path, symbol, content FROM chunks WHERE id IN (${placeholders})`).all(...batch);
+      for (const r of rows) {
+        out.push({ id: r.id, repoId: r.repo_id, relPath: r.rel_path, symbol: r.symbol ?? void 0, content: r.content });
+      }
+    }
+    return out;
+  }
+  /** Insert a batch of embeddings into vec_chunks (one transaction). */
+  insertEmbeddings(rows) {
+    if (rows.length === 0) return;
+    if (!this.vectorReady) throw new Error("insertEmbeddings called before ensureVectorTable");
+    const insVec = this.db.prepare("INSERT INTO vec_chunks(chunk_id, repo_id, embedding) VALUES(?, ?, ?)");
+    const tx = this.db.transaction(() => {
+      for (const r of rows) {
+        insVec.run(BigInt(r.chunkId), BigInt(r.repoId), r.embedding);
+      }
+    });
+    tx();
+  }
+  // ---- embed cache (schema owned here; completed in proposition 2) --------
+  /** Lookup cached embeddings for the given text hashes; bumps last_used_at. */
+  getCachedEmbeddings(model, hashes) {
+    const out = /* @__PURE__ */ new Map();
+    if (hashes.length === 0) return out;
+    const now = Date.now();
+    for (const batch of chunked(hashes, 500)) {
+      const placeholders = batch.map(() => "?").join(",");
+      const rows = this.db.prepare(`SELECT text_hash, dims, embedding FROM embed_cache WHERE model = ? AND text_hash IN (${placeholders})`).all(model, ...batch);
+      const hit = [];
+      for (const r of rows) {
+        if (this.dims && r.dims !== this.dims) continue;
+        out.set(r.text_hash, r.embedding);
+        hit.push(r.text_hash);
+      }
+      if (hit.length) {
+        const bump = this.db.prepare(
+          `UPDATE embed_cache SET last_used_at = ? WHERE model = ? AND text_hash IN (${hit.map(() => "?").join(",")})`
+        );
+        bump.run(now, model, ...hit);
+      }
+    }
+    return out;
+  }
+  /** Insert (or ignore existing) cache rows for freshly-embedded texts. */
+  putCachedEmbeddings(model, rows) {
+    if (rows.length === 0) return;
+    const now = Date.now();
+    const ins = this.db.prepare(
+      `INSERT OR IGNORE INTO embed_cache(model, text_hash, dims, embedding, created_at, last_used_at)
+       VALUES(?, ?, ?, ?, ?, ?)`
+    );
+    const tx = this.db.transaction(() => {
+      for (const r of rows) ins.run(model, r.hash, r.dims, r.embedding, now, now);
+    });
+    tx();
+  }
+  /** Number of dims cached for the given model (any row), or undefined. */
+  cacheDimsFor(model) {
+    const row = this.db.prepare("SELECT dims FROM embed_cache WHERE model = ? LIMIT 1").get(model);
+    return row?.dims;
+  }
+  /**
+   * D7 one-time seeding: for an already-embedded index, copy every existing
+   * vec_chunks blob into embed_cache keyed by sha256 of the exact embed text,
+   * so the structural re-parse reuses them. Guarded by a meta flag; pure SQLite
+   * + hashing, no Python worker. The embed-text rebuild is injected by the
+   * caller (indexer owns embedText + prompt style), keeping this store-agnostic.
+   *
+   * Run the one-time seeding if it hasn't happened yet and there are vectors to
+   * seed from. MUST be called by the indexer at the START of an index run,
+   * before any phase-1 structural writes: the re-parse goes through
+   * replaceFileChunks -> deleteFileRows, which deletes the very vec rows this
+   * seeds from. Idempotent (meta flag + INSERT OR IGNORE).
+   */
+  seedEmbedCacheFrom(model, rebuild, sha2562) {
+    if (this.getMeta("embed_cache_seeded_v1") === "1") return 0;
+    if (!this.vectorReady) {
+      this.setMeta("embed_cache_seeded_v1", "1");
+      return 0;
+    }
+    const rows = this.db.prepare(
+      `SELECT c.rel_path AS relPath, c.symbol AS symbol, c.content AS content, v.embedding AS embedding
+         FROM chunks c JOIN vec_chunks v ON v.chunk_id = c.id`
+    ).all();
+    let seeded = 0;
+    const ins = this.db.prepare(
+      `INSERT OR IGNORE INTO embed_cache(model, text_hash, dims, embedding, created_at, last_used_at)
+       VALUES(?, ?, ?, ?, ?, ?)`
+    );
+    const now = Date.now();
+    const tx = this.db.transaction(() => {
+      for (const r of rows) {
+        const text = rebuild(r.relPath, r.symbol ?? void 0, r.content);
+        const hash = sha2562(text);
+        const info = ins.run(model, hash, this.dims, r.embedding, now, now);
+        if (info.changes > 0) seeded++;
+      }
+      this.setMeta("embed_cache_seeded_v1", "1");
+    });
+    tx();
+    return seeded;
+  }
+  /** Called from initSchema — the actual seeding is deferred to the indexer
+   *  (which owns embedText); here we only ensure the meta flag exists lazily. */
+  seedEmbedCacheOnce() {
+  }
+  cacheStats() {
+    const row = this.db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(embedding)), 0) AS bytes FROM embed_cache").get();
+    return { entries: row.n, bytes: row.bytes };
+  }
+  // ---- structural queries (symbols / callers / context) -------------------
+  /** Symbols matching an optional name pattern (SQL LIKE if it has %/_, else exact leaf). */
+  querySymbols(opts) {
+    const where = [];
+    const params = [];
+    if (opts.repoIds && opts.repoIds.length) {
+      where.push(`s.repo_id IN (${opts.repoIds.map(() => "?").join(",")})`);
+      params.push(...opts.repoIds);
+    }
+    if (opts.pattern) {
+      if (opts.pattern.includes("%")) {
+        where.push("(s.name LIKE ? OR s.name_path LIKE ?)");
+        params.push(opts.pattern, opts.pattern);
+      } else {
+        where.push("(s.name = ? OR s.name_path = ?)");
+        params.push(opts.pattern, opts.pattern);
+      }
+    }
+    if (opts.kind) {
+      where.push("s.kind = ?");
+      params.push(opts.kind);
+    }
+    if (opts.language) {
+      where.push("s.language = ?");
+      params.push(opts.language);
+    }
+    if (opts.pathGlob) {
+      where.push("s.rel_path GLOB ?");
+      params.push(opts.pathGlob);
+    }
+    const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const rows = this.db.prepare(
+      `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
+         JOIN repos r ON r.id = s.repo_id
+         ${clause}
+         ORDER BY s.rel_path, s.start_line
+         LIMIT ?`
+    ).all(...params, opts.limit);
+    return rows.map((row) => this.rowToStoredSymbol(row));
+  }
+  /** Definitions of an exact leaf name within a repo set (context/callers). */
+  getSymbolsByName(name, repoIds, limit) {
+    return this.querySymbols({ repoIds, pattern: name, limit });
+  }
+  /**
+   * Grouped callers of a callee leaf name, most-frequent group first. `limit`
+   * caps the number of (caller, file) groups returned.
+   */
+  getCallersOf(callee, repoIds, limit) {
+    const where = ["e.callee_name = ?"];
+    const params = [callee];
+    if (repoIds && repoIds.length) {
+      where.push(`e.repo_id IN (${repoIds.map(() => "?").join(",")})`);
+      params.push(...repoIds);
+    }
+    const rows = this.db.prepare(
+      `SELECT e.repo_id AS repoId, r.name AS repoName, r.path AS repoPath,
+                e.caller_name_path AS callerNamePath, e.rel_path AS relPath,
+                MIN(e.line) AS line, COUNT(*) AS count
+         FROM call_edges e JOIN repos r ON r.id = e.repo_id
+         WHERE ${where.join(" AND ")}
+         GROUP BY e.repo_id, e.caller_name_path, e.rel_path
+         ORDER BY count DESC, relPath
+         LIMIT ?`
+    ).all(...params, limit);
+    return rows.map(({ repoPath, ...g }) => ({ ...g, absPath: path2.join(repoPath, g.relPath) }));
+  }
+  /** Distinct callee edges within a file's line range (context callees). */
+  getCallEdgesInRange(repoId, relPath, startLine, endLine, limit) {
+    return this.db.prepare(
+      `SELECT callee_name AS calleeName, MIN(line) AS line
+         FROM call_edges
+         WHERE repo_id = ? AND rel_path = ? AND line >= ? AND line <= ?
+         GROUP BY callee_name
+         ORDER BY line
+         LIMIT ?`
+    ).all(repoId, relPath, startLine, endLine, limit);
+  }
+  /** Whether any symbols rows exist for the given repos (else pre-upgrade). */
+  hasStructuralData(repoIds) {
+    if (repoIds && repoIds.length) {
+      const row = this.db.prepare(`SELECT 1 FROM symbols WHERE repo_id IN (${repoIds.map(() => "?").join(",")}) LIMIT 1`).get(...repoIds);
+      return Boolean(row);
+    }
+    return Boolean(this.db.prepare("SELECT 1 FROM symbols LIMIT 1").get());
+  }
+  rowToStoredSymbol(row) {
+    return {
+      id: row.id,
+      repoId: row.repo_id,
+      repoName: row.repo_name,
+      relPath: row.rel_path,
+      absPath: path2.join(row.repo_path, row.rel_path),
+      name: row.name,
+      namePath: row.name_path,
+      kind: row.kind,
+      language: row.language,
+      startLine: row.start_line,
+      endLine: row.end_line,
+      signature: row.signature ?? void 0
+    };
   }
   // ---- retrieval ----------------------------------------------------------
   /** K nearest dense neighbors, optionally restricted to a set of repos. */
@@ -3465,8 +3772,11 @@ var Store = class {
       repos: count("repos"),
       files: count("files"),
       chunks: count("chunks"),
+      symbols: count("symbols"),
+      pending: this.pendingCount(),
       model: this.getMeta("embedding_model"),
-      dims: this.dims || void 0
+      dims: this.dims || void 0,
+      cache: this.cacheStats()
     };
   }
   /** Per-repo inventory: file count, chunk count, and last-indexed timestamp. */
@@ -3495,6 +3805,9 @@ var Store = class {
     this.db.close();
   }
 };
+function* chunked(arr, size) {
+  for (let i = 0; i < arr.length; i += size) yield arr.slice(i, i + size);
+}
 function parseJsonArray(raw) {
   if (typeof raw !== "string" || raw.length === 0) return void 0;
   try {
@@ -4064,14 +4377,16 @@ var JS_TS_DEFS = /* @__PURE__ */ new Set([
   "module"
   // namespace X {}
 ]);
+var JS_TS_CALLS = /* @__PURE__ */ new Set(["call_expression", "new_expression"]);
 var SPECS = {
-  typescript: { name: "typescript", grammar: "tree-sitter-typescript", defTypes: JS_TS_DEFS },
-  tsx: { name: "tsx", grammar: "tree-sitter-tsx", defTypes: JS_TS_DEFS },
-  javascript: { name: "javascript", grammar: "tree-sitter-javascript", defTypes: JS_TS_DEFS },
+  typescript: { name: "typescript", grammar: "tree-sitter-typescript", defTypes: JS_TS_DEFS, callTypes: JS_TS_CALLS },
+  tsx: { name: "tsx", grammar: "tree-sitter-tsx", defTypes: JS_TS_DEFS, callTypes: JS_TS_CALLS },
+  javascript: { name: "javascript", grammar: "tree-sitter-javascript", defTypes: JS_TS_DEFS, callTypes: JS_TS_CALLS },
   python: {
     name: "python",
     grammar: "tree-sitter-python",
-    defTypes: /* @__PURE__ */ new Set(["function_definition", "class_definition", "decorated_definition"])
+    defTypes: /* @__PURE__ */ new Set(["function_definition", "class_definition", "decorated_definition"]),
+    callTypes: /* @__PURE__ */ new Set(["call"])
   },
   go: {
     name: "go",
@@ -4080,7 +4395,8 @@ var SPECS = {
       "function_declaration",
       "method_declaration",
       "type_declaration"
-    ])
+    ]),
+    callTypes: /* @__PURE__ */ new Set(["call_expression"])
   },
   rust: {
     name: "rust",
@@ -4093,7 +4409,8 @@ var SPECS = {
       "trait_item",
       "mod_item",
       "macro_definition"
-    ])
+    ]),
+    callTypes: /* @__PURE__ */ new Set(["call_expression", "macro_invocation"])
   },
   java: {
     name: "java",
@@ -4105,22 +4422,26 @@ var SPECS = {
       "record_declaration",
       "method_declaration",
       "constructor_declaration"
-    ])
+    ]),
+    callTypes: /* @__PURE__ */ new Set(["method_invocation", "object_creation_expression"])
   },
   kotlin: {
     name: "kotlin",
     grammar: "tree-sitter-kotlin",
-    defTypes: /* @__PURE__ */ new Set(["class_declaration", "function_declaration", "object_declaration"])
+    defTypes: /* @__PURE__ */ new Set(["class_declaration", "function_declaration", "object_declaration"]),
+    callTypes: /* @__PURE__ */ new Set(["call_expression"])
   },
   ruby: {
     name: "ruby",
     grammar: "tree-sitter-ruby",
-    defTypes: /* @__PURE__ */ new Set(["method", "class", "module", "singleton_method"])
+    defTypes: /* @__PURE__ */ new Set(["method", "class", "module", "singleton_method"]),
+    callTypes: /* @__PURE__ */ new Set(["call"])
   },
   c: {
     name: "c",
     grammar: "tree-sitter-c",
-    defTypes: /* @__PURE__ */ new Set(["function_definition", "struct_specifier", "enum_specifier"])
+    defTypes: /* @__PURE__ */ new Set(["function_definition", "struct_specifier", "enum_specifier"]),
+    callTypes: /* @__PURE__ */ new Set(["call_expression"])
   },
   cpp: {
     name: "cpp",
@@ -4131,7 +4452,8 @@ var SPECS = {
       "struct_specifier",
       "enum_specifier",
       "namespace_definition"
-    ])
+    ]),
+    callTypes: /* @__PURE__ */ new Set(["call_expression"])
   },
   csharp: {
     name: "csharp",
@@ -4144,7 +4466,8 @@ var SPECS = {
       "method_declaration",
       "constructor_declaration",
       "record_declaration"
-    ])
+    ]),
+    callTypes: /* @__PURE__ */ new Set(["invocation_expression", "object_creation_expression"])
   },
   php: {
     name: "php",
@@ -4155,6 +4478,14 @@ var SPECS = {
       "class_declaration",
       "interface_declaration",
       "trait_declaration"
+    ]),
+    // The php grammar has no method_call_expression; member/scoped calls are
+    // separate node types.
+    callTypes: /* @__PURE__ */ new Set([
+      "function_call_expression",
+      "member_call_expression",
+      "scoped_call_expression",
+      "object_creation_expression"
     ])
   },
   scala: {
@@ -4165,7 +4496,8 @@ var SPECS = {
       "class_definition",
       "object_definition",
       "trait_definition"
-    ])
+    ]),
+    callTypes: /* @__PURE__ */ new Set(["call_expression"])
   },
   swift: {
     name: "swift",
@@ -4175,7 +4507,8 @@ var SPECS = {
       "class_declaration",
       "protocol_declaration",
       "property_declaration"
-    ])
+    ]),
+    callTypes: /* @__PURE__ */ new Set(["call_expression"])
   }
 };
 var EXT_TO_LANG = {
@@ -4268,6 +4601,9 @@ var ParserPool = class {
 };
 var pool = new ParserPool();
 var PARSE_TIMEOUT_MICROS = 5e6;
+var SIGNATURE_MAX = 200;
+var EMPTY_STRUCTURE = { symbols: [], callEdges: [] };
+var TRANSPARENT_WRAPPERS = /* @__PURE__ */ new Set(["decorated_definition"]);
 async function chunkFile(absPath, relPath, source, opts) {
   const ext = path5.extname(absPath);
   const spec = specForExt(ext);
@@ -4281,7 +4617,10 @@ async function chunkFile(absPath, relPath, source, opts) {
     }
   }
   const langTag = spec?.name ?? plaintextLang(ext) ?? "text";
-  return lineChunks(source, relPath, absPath, langTag, 0, countLines(source), opts);
+  return {
+    chunks: lineChunks(source, relPath, absPath, langTag, 0, countLines(source), opts),
+    ...EMPTY_STRUCTURE
+  };
 }
 function astChunks(source, relPath, absPath, spec, lang, opts) {
   const parser = new Parser();
@@ -4293,14 +4632,30 @@ function astChunks(source, relPath, absPath, spec, lang, opts) {
     throw new Error(`tree-sitter parse timed out on ${relPath}`);
   }
   const chunks = [];
+  const symbols = [];
+  const callEdges = [];
   const covered = [];
-  const visit = (node, namePath) => {
+  const visit = (node, namePath, chunkEmitted) => {
     for (const child of node.namedChildren) {
       if (spec.defTypes.has(child.type)) {
-        const len = child.endIndex - child.startIndex;
         const name = nodeName(child);
         const symbolPath = name ? [...namePath, name] : namePath;
-        if (len <= opts.maxChars) {
+        const wrapper = TRANSPARENT_WRAPPERS.has(child.type);
+        const recursePath = wrapper ? namePath : symbolPath;
+        if (name && !wrapper) {
+          symbols.push({
+            relPath,
+            name,
+            namePath: symbolPath.join("."),
+            kind: child.type,
+            language: spec.name,
+            startLine: child.startPosition.row + 1,
+            endLine: child.endPosition.row + 1,
+            signature: signatureOf(child)
+          });
+        }
+        const len = child.endIndex - child.startIndex;
+        if (!chunkEmitted && len <= opts.maxChars) {
           pushChunk(
             chunks,
             {
@@ -4316,29 +4671,106 @@ function astChunks(source, relPath, absPath, spec, lang, opts) {
             opts
           );
           covered.push([child.startPosition.row, child.endPosition.row]);
+          visit(child, recursePath, true);
         } else {
-          visit(child, symbolPath);
+          visit(child, recursePath, chunkEmitted);
         }
       } else {
-        visit(child, namePath);
+        if (spec.callTypes.has(child.type)) {
+          const callee = calleeLeaf(child);
+          if (callee && callee.length >= 2) {
+            callEdges.push({
+              relPath,
+              calleeName: callee,
+              callerNamePath: namePath.join(".") || void 0,
+              line: child.startPosition.row + 1
+            });
+          }
+        }
+        visit(child, namePath, chunkEmitted);
       }
     }
   };
-  visit(tree.rootNode, []);
+  visit(tree.rootNode, [], false);
   tree.delete();
   parser.delete();
   addGapChunks(source, relPath, absPath, spec.name, covered, opts, chunks);
   chunks.sort((a, b) => a.startLine - b.startLine);
-  return chunks;
+  return { chunks, symbols, callEdges };
 }
+var IDENTIFIER_TYPES = /* @__PURE__ */ new Set(["simple_identifier", "type_identifier", "identifier"]);
 function nodeName(node) {
+  if (node.type === "decorated_definition") {
+    const inner = node.childForFieldName("definition") ?? firstNamedChild(node, ["function_definition", "class_definition"]);
+    if (inner) return nodeName(inner);
+  }
+  if (node.type === "type_declaration") {
+    const spec = firstNamedChild(node, ["type_spec"]);
+    if (spec) return nodeName(spec);
+  }
   const direct = node.childForFieldName("name");
   if (direct) return direct.text;
-  for (const field of ["type", "declarator", "pattern"]) {
+  for (const field of ["declarator", "type", "pattern"]) {
     const n = node.childForFieldName(field);
     if (n) return n.text.split(/\s|\(/)[0];
   }
+  for (const c2 of node.namedChildren) {
+    if (IDENTIFIER_TYPES.has(c2.type)) return c2.text;
+  }
   return void 0;
+}
+function firstNamedChild(node, types) {
+  for (const c2 of node.namedChildren) if (types.includes(c2.type)) return c2;
+  return void 0;
+}
+function calleeLeaf(callNode) {
+  const callee = firstField(callNode, ["function", "name", "method", "constructor", "type", "macro"]);
+  if (callee) return descendToLeaf(callee);
+  const first = callNode.namedChildren[0];
+  if (first) return rightmostIdentifier(first, 0) ?? descendToLeaf(callNode);
+  return descendToLeaf(callNode);
+}
+function rightmostIdentifier(node, depth) {
+  if (depth > 8) return void 0;
+  if (IDENTIFIER_TYPES.has(node.type)) return leafText(node.text);
+  if (node.type.endsWith("call_expression")) {
+    const inner = node.namedChildren[0];
+    return inner ? rightmostIdentifier(inner, depth + 1) : void 0;
+  }
+  for (let i = node.namedChildren.length - 1; i >= 0; i--) {
+    const found = rightmostIdentifier(node.namedChildren[i], depth + 1);
+    if (found) return found;
+  }
+  return void 0;
+}
+function descendToLeaf(node) {
+  let cur = node;
+  for (let i = 0; i < 32; i++) {
+    const next = firstField(cur, ["property", "field", "attribute", "name", "method"]);
+    if (!next || next.id === cur.id) break;
+    cur = next;
+  }
+  return leafText(cur.text);
+}
+function firstField(node, fields) {
+  for (const f of fields) {
+    const n = node.childForFieldName(f);
+    if (n) return n;
+  }
+  return null;
+}
+function leafText(text) {
+  if (!text) return void 0;
+  const segs = text.split(/[.:]/).filter(Boolean);
+  const leaf = segs.length ? segs[segs.length - 1] : text;
+  return /^[A-Za-z_$][\w$]*$/.test(leaf) ? leaf : void 0;
+}
+function signatureOf(node) {
+  const body = node.childForFieldName("body");
+  const end = body ? body.startIndex : node.endIndex;
+  let sig = node.text.slice(0, Math.max(0, end - node.startIndex)).replace(/\s+/g, " ").trim();
+  if (sig.length > SIGNATURE_MAX) sig = sig.slice(0, SIGNATURE_MAX);
+  return sig || void 0;
 }
 function addGapChunks(source, relPath, absPath, language, covered, opts, out) {
   const lines = source.split("\n");
@@ -4562,6 +4994,7 @@ function formatDocText(text, style) {
 }
 
 // src/indexer/indexer.ts
+var EMBED_WINDOW = 512;
 var Indexer = class {
   constructor(store, embedder, cfg) {
     this.store = store;
@@ -4587,18 +5020,17 @@ var Indexer = class {
     });
     repo.skipExts = skipExts ? [...skipExts] : void 0;
     repo.excludes = excludes;
-    const dims = await this.embedder.dimensions();
-    this.store.ensureVectorTable(dims, this.embedder.model);
-    const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
+    this.seedCache();
     const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore, skipExts, excludes });
-    const known = this.store.getFileHashes(repo.id);
+    const known = this.store.getFileState(repo.id);
     const seen = /* @__PURE__ */ new Set();
     const changed = [];
     for (const f of files) {
       seen.add(f.relPath);
       const hash = hashFile(f.absPath);
       if (!hash) continue;
-      if (opts.force || known.get(f.relPath) !== hash) {
+      const prev = known.get(f.relPath);
+      if (opts.force || !prev || prev.hash !== hash || (prev.structuralVersion ?? 0) < STRUCTURAL_VERSION) {
         changed.push({ absPath: f.absPath, relPath: f.relPath, hash, mtime: Math.floor(f.mtimeMs) });
       }
     }
@@ -4617,6 +5049,8 @@ var Indexer = class {
       chunks: 0
     });
     let totalChunks = 0;
+    let totalSymbols = 0;
+    let totalEdges = 0;
     let skipped = 0;
     for (let i = 0; i < changed.length; i++) {
       const file = changed[i];
@@ -4626,32 +5060,43 @@ var Indexer = class {
           skipped++;
           continue;
         }
-        const chunks = await chunkFile(file.absPath, file.relPath, source, this.cfg.chunking);
-        if (chunks.length === 0) {
-          this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, [], []);
-        } else {
-          const embeddings = await this.embedder.embed(chunks.map((c2) => embedText(c2, style)));
-          this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, embeddings);
-          totalChunks += chunks.length;
-        }
+        const { chunks, symbols, callEdges } = await chunkFile(
+          file.absPath,
+          file.relPath,
+          source,
+          this.cfg.chunking
+        );
+        this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, {
+          symbols,
+          callEdges
+        });
+        totalChunks += chunks.length;
+        totalSymbols += symbols.length;
+        totalEdges += callEdges.length;
       } catch {
         skipped++;
       }
       onProgress?.({
-        phase: "embed",
+        phase: "structure",
         repo: repoName,
         filesDone: i + 1,
         filesTotal: changed.length,
         chunks: totalChunks,
+        symbols: totalSymbols,
         currentFile: file.relPath
       });
+    }
+    let embedded = { embedded: 0, fromCache: 0, pending: this.store.pendingCount(repo.id) };
+    if (opts.embed !== false && embedded.pending > 0) {
+      embedded = await this.embedPending({ repoId: repo.id, repoName, onProgress });
     }
     onProgress?.({
       phase: "done",
       repo: repoName,
       filesDone: changed.length,
       filesTotal: changed.length,
-      chunks: totalChunks
+      chunks: totalChunks,
+      symbols: totalSymbols
     });
     return {
       repo,
@@ -4659,8 +5104,123 @@ var Indexer = class {
       filesChanged: changed.length,
       filesDeleted: deleted,
       chunks: totalChunks,
-      skipped
+      skipped,
+      symbols: totalSymbols,
+      callEdges: totalEdges,
+      chunksEmbedded: embedded.embedded,
+      chunksPending: embedded.pending,
+      fromCache: embedded.fromCache
     };
+  }
+  /**
+   * Phase 2: embed every pending chunk (optionally scoped to a repo), cache
+   * first. Batches across files at cfg.embedding.batchSize. A failed batch is
+   * retried once, then the drain aborts reporting the remaining pending count —
+   * the next run recomputes pending and resumes. Public so `codeseekr index`
+   * after a structural-only run, and the bench, can drive it directly.
+   */
+  async embedPending(opts = {}) {
+    const { repoId, onProgress } = opts;
+    const repoName = opts.repoName ?? "index";
+    const model = this.embedder.model;
+    this.seedCache();
+    const pendingIds = this.store.pendingChunkIds(repoId);
+    if (pendingIds.length === 0) return { embedded: 0, fromCache: 0, pending: 0 };
+    const knownDims = this.store.getMeta("embedding_dims");
+    const dims = knownDims ? Number(knownDims) : this.store.cacheDimsFor(model) ?? await this.embedder.dimensions();
+    this.store.ensureVectorTable(dims, model);
+    const style = resolvePromptStyle(model, this.cfg.embedding.promptStyle);
+    const batchSize = this.cfg.embedding.batchSize;
+    const total = pendingIds.length;
+    let done = 0;
+    let fromCache = 0;
+    const progress = (currentFile) => onProgress?.({
+      phase: "embed",
+      repo: repoName,
+      filesDone: 0,
+      filesTotal: 0,
+      chunks: total,
+      chunksDone: done,
+      chunksTotal: total,
+      currentFile
+    });
+    progress();
+    let misses = [];
+    const drainMisses = async (flushAll) => {
+      while (misses.length >= batchSize || flushAll && misses.length > 0) {
+        const batch = misses.slice(0, batchSize);
+        let vectors;
+        try {
+          vectors = await this.embedBatchWithRetry(batch.map((m) => m.text));
+        } catch {
+          return false;
+        }
+        const rows = [];
+        const cacheRows = [];
+        for (let i = 0; i < batch.length; i++) {
+          const blob = Buffer.from(new Float32Array(vectors[i]).buffer);
+          rows.push({ chunkId: batch[i].chunkId, repoId: batch[i].repoId, embedding: blob });
+          cacheRows.push({ hash: batch[i].hash, dims, embedding: blob });
+        }
+        this.store.insertEmbeddings(rows);
+        this.store.putCachedEmbeddings(model, cacheRows);
+        done += batch.length;
+        misses = misses.slice(batchSize);
+        progress(batch[batch.length - 1].relPath);
+      }
+      return true;
+    };
+    for (let i = 0; i < pendingIds.length; i += EMBED_WINDOW) {
+      const window = this.store.getPendingChunks(pendingIds.slice(i, i + EMBED_WINDOW));
+      const texts = window.map((c2) => embedText(c2, style));
+      const hashes = texts.map(sha256);
+      const cached = this.store.getCachedEmbeddings(model, hashes);
+      const hitRows = [];
+      for (let j = 0; j < window.length; j++) {
+        const blob = cached.get(hashes[j]);
+        if (blob) {
+          hitRows.push({ chunkId: window[j].id, repoId: window[j].repoId, embedding: blob });
+        } else {
+          misses.push({
+            chunkId: window[j].id,
+            repoId: window[j].repoId,
+            relPath: window[j].relPath,
+            text: texts[j],
+            hash: hashes[j]
+          });
+        }
+      }
+      if (hitRows.length) {
+        this.store.insertEmbeddings(hitRows);
+        fromCache += hitRows.length;
+        done += hitRows.length;
+        progress(window[window.length - 1]?.relPath);
+      }
+      if (!await drainMisses(false)) {
+        return { embedded: done, fromCache, pending: total - done };
+      }
+    }
+    if (!await drainMisses(true)) {
+      return { embedded: done, fromCache, pending: total - done };
+    }
+    return { embedded: done, fromCache, pending: 0 };
+  }
+  /** Embed one batch, retrying once before giving up. */
+  async embedBatchWithRetry(texts) {
+    try {
+      return await this.embedder.embed(texts);
+    } catch {
+      return await this.embedder.embed(texts);
+    }
+  }
+  /** Idempotent D7 seeding (meta-flag-guarded inside the store). */
+  seedCache() {
+    const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
+    this.store.seedEmbedCacheFrom(
+      this.embedder.model,
+      (relPath, symbol, content) => embedText({ relPath, symbol, content }, style),
+      sha256
+    );
   }
   /**
    * Compute index drift for an already-registered repo without embedding:
@@ -4696,6 +5256,9 @@ function embedText(c2, style) {
   return formatDocText(`${header}
 ${c2.content}`, style);
 }
+function sha256(s) {
+  return crypto2.createHash("sha256").update(s).digest("hex");
+}
 function hashFile(absPath) {
   try {
     const buf = fs5.readFileSync(absPath);
@@ -4712,6 +5275,25 @@ function readText(absPath) {
     return buf.toString("utf8");
   } catch {
     return null;
+  }
+}
+
+// src/search/pathClass.ts
+var DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
+var TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|\.(test|spec)\.[a-z]+$/i;
+function pathClass(relPath) {
+  if (DOC_RE.test(relPath)) return "doc";
+  if (TEST_RE.test(relPath)) return "test";
+  return "src";
+}
+function pathWeight(relPath, docPenalty, testPenalty) {
+  switch (pathClass(relPath)) {
+    case "doc":
+      return docPenalty;
+    case "test":
+      return testPenalty;
+    default:
+      return 1;
   }
 }
 
@@ -4792,7 +5374,7 @@ var HybridSearch = class {
     const k = Math.max(this.cfg.search.candidates, limit);
     const rrfK = this.cfg.search.rrfK;
     const useDense = mode !== "keyword";
-    const useSparse = mode !== "semantic";
+    const useSparse = mode !== "semantic" || queries.every((q) => !q.vec);
     const fused = /* @__PURE__ */ new Map();
     for (const { text, vec } of queries) {
       const dense = useDense && vec ? this.store.denseSearch(vec, k, repoIds) : [];
@@ -4833,14 +5415,43 @@ var HybridSearch = class {
     return results;
   }
   /**
+   * Whether a search at `mode` would run without its dense arm: the index has
+   * no vectors yet (structural-only phase 1, or nothing embedded). The one
+   * degrade token everywhere is "keyword-only" — search stderr,
+   * `status.searchMode`, and the context bundle's `degraded` field all use it.
+   */
+  isDegraded(mode = "hybrid") {
+    return mode !== "keyword" && !this.store.hasVectors;
+  }
+  /**
    * Embed the queries for the dense arm, honoring the search mode. In
    * `keyword` mode no vectors are needed, so we skip the embedder entirely —
    * that avoids loading the MLX model at all, making keyword search fast and
    * usable even when the runtime is cold. Returns undefined vectors in that case.
+   *
+   * Degradation: when the index has no vectors yet (phase 1 only), or the query
+   * embedding itself fails, the dense leg is dropped and the search runs
+   * BM25-only with a one-line `mode: keyword-only` notice on stderr (stdout
+   * stays clean for --json consumers).
    */
   async embedQueries(queries, mode) {
     if (mode === "keyword") return queries.map(() => void 0);
-    return this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+    if (!this.store.hasVectors) {
+      this.warnKeywordOnly("index has no embeddings yet \u2014 run `codeseekr index` to finish phase 2");
+      return queries.map(() => void 0);
+    }
+    try {
+      return await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+    } catch {
+      this.warnKeywordOnly("query embedding failed");
+      return queries.map(() => void 0);
+    }
+  }
+  warnedKeywordOnly = false;
+  warnKeywordOnly(why) {
+    if (this.warnedKeywordOnly) return;
+    this.warnedKeywordOnly = true;
+    console.error(`mode: keyword-only (${why})`);
   }
   formatQuery(query) {
     const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
@@ -4862,15 +5473,91 @@ var HybridSearch = class {
     return repos2;
   }
 };
-var DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
-var TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|\.(test|spec)\.[a-z]+$/i;
-function pathWeight(relPath, docPenalty, testPenalty) {
-  if (DOC_RE.test(relPath)) return docPenalty;
-  if (TEST_RE.test(relPath)) return testPenalty;
-  return 1;
+
+// src/search/context.ts
+var DEFAULT_HITS = 3;
+var MAX_HITS = 10;
+var DEFAULT_CALLERS = 5;
+var DEFAULT_CALLEES = 5;
+var DEFINITIONS_CAP = 5;
+async function buildContext(store, searcher, query, opts = {}) {
+  const limit = Math.min(Math.max(opts.limit ?? DEFAULT_HITS, 1), MAX_HITS);
+  const callerCap = opts.callers ?? DEFAULT_CALLERS;
+  const calleeCap = opts.callees ?? DEFAULT_CALLEES;
+  const degraded = searcher.isDegraded("hybrid");
+  const results = await searcher.search(query, { limit, repos: opts.repos });
+  const hits = results.map((hit) => enrichHit(store, hit, callerCap, calleeCap));
+  const bundle = { query, hits };
+  if (degraded) {
+    bundle.degraded = "keyword-only";
+    bundle.hint = "index has no embeddings yet \u2014 ranking is BM25-only; run `codeseekr index` to finish phase 2 (structural enrichment is unaffected)";
+  }
+  return bundle;
+}
+function enrichHit(store, hit, callerCap, calleeCap) {
+  const out = { hit, definitions: [], callers: [], callees: [] };
+  if (!hit.symbol) return out;
+  const leaf = hit.symbol.split(".").pop();
+  const repoIds = [hit.repoId];
+  const truncated = {};
+  const defs = store.getSymbolsByName(leaf, repoIds, DEFINITIONS_CAP + 2).filter((s) => !isSelf(s, hit));
+  if (defs.length > DEFINITIONS_CAP) truncated.definitions = DEFINITIONS_CAP;
+  out.definitions = defs.slice(0, DEFINITIONS_CAP).map(toSymbolRef);
+  if (callerCap > 0) {
+    const groups = store.getCallersOf(leaf, repoIds, callerCap + 1);
+    if (groups.length > callerCap) truncated.callers = callerCap;
+    out.callers = groups.slice(0, callerCap).map((g) => ({
+      callerNamePath: g.callerNamePath,
+      relPath: g.relPath,
+      absPath: g.absPath,
+      line: g.line,
+      count: g.count
+    }));
+  }
+  if (calleeCap > 0) {
+    const edges = store.getCallEdgesInRange(
+      hit.repoId,
+      hit.relPath,
+      hit.startLine,
+      hit.endLine,
+      calleeCap
+    );
+    out.callees = edges.map((e) => {
+      const ref = { name: e.calleeName, line: e.line };
+      const defs2 = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP);
+      const local = defs2.find((d) => d.relPath === hit.relPath) ?? defs2[0];
+      if (local) ref.definition = toSymbolRef(local);
+      return ref;
+    });
+  }
+  if (truncated.callers !== void 0 || truncated.definitions !== void 0) {
+    out.truncated = truncated;
+  }
+  return out;
+}
+function isSelf(s, hit) {
+  return s.relPath === hit.relPath && s.startLine >= hit.startLine && s.endLine <= hit.endLine && (s.namePath === hit.symbol || s.name === hit.symbol);
+}
+function toSymbolRef(s) {
+  return {
+    name: s.name,
+    namePath: s.namePath,
+    relPath: s.relPath,
+    absPath: s.absPath,
+    startLine: s.startLine,
+    endLine: s.endLine,
+    kind: s.kind,
+    ...s.signature ? { signature: s.signature } : {},
+    repo: s.repoName
+  };
 }
 
 // src/index.ts
+function globToRegExp(glob) {
+  const esc = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  const body = esc.replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/ /g, ".*");
+  return new RegExp(`^${body}$`);
+}
 var Codeseekr = class {
   config;
   store;
@@ -4884,13 +5571,14 @@ var Codeseekr = class {
     this.indexer = new Indexer(this.store, this.embedder, this.config);
     this.searcher = new HybridSearch(this.store, this.embedder, this.config);
   }
-  /** Index or re-index a single repository path. */
+  /** Index or re-index a single repository path. `embed: false` runs phase 1 only. */
   indexRepo(repoPath, opts = {}) {
     return this.indexer.indexRepo(repoPath, opts.name, opts.onProgress, {
       force: opts.force,
       ignoreGitignore: opts.ignoreGitignore,
       skipExts: opts.skipExts,
-      excludes: opts.excludes
+      excludes: opts.excludes,
+      embed: opts.embed
     });
   }
   /** Re-index registered repos (incremental unless force); scope with `repos`. */
@@ -4900,10 +5588,16 @@ var Codeseekr = class {
       results.push(await this.indexer.indexRepo(repo.path, repo.name, opts.onProgress, {
         force: opts.force,
         skipExts: opts.skipExts,
-        excludes: opts.excludes
+        excludes: opts.excludes,
+        embed: opts.embed
       }));
     }
     return results;
+  }
+  /** Phase 2 on demand: embed every pending chunk (cache-first, resumable). */
+  embedPending(opts = {}) {
+    const scoped = opts.repos && opts.repos.length === 1 ? this.resolveRepos(opts.repos)[0] : void 0;
+    return this.indexer.embedPending({ repoId: scoped?.id, repoName: scoped?.name, onProgress: opts.onProgress });
   }
   search(query, options) {
     return this.searcher.search(query, options);
@@ -4918,6 +5612,51 @@ var Codeseekr = class {
   /** Multi-query search with per-repo balancing (one RRF pass per named repo). */
   searchMultiPerRepo(queries, options) {
     return this.searcher.searchMultiPerRepo(queries, options);
+  }
+  /**
+   * `codeseekr context`: semantic hits enriched with each symbol's 1-hop
+   * structural blast radius (other definitions, grouped callers, callees).
+   */
+  context(query, options) {
+    return buildContext(this.store, this.searcher, query, options);
+  }
+  /** Structural symbol listing (no model load). Pattern: exact leaf/namePath; contains % = SQL LIKE. */
+  symbols(pattern, opts = {}) {
+    return this.store.querySymbols({
+      repoIds: this.repoIdsOrUndefined(opts.repos),
+      pattern,
+      kind: opts.kind,
+      pathGlob: opts.pathGlob,
+      language: opts.language,
+      limit: opts.limit ?? 50
+    });
+  }
+  /**
+   * Grouped callers of a symbol (no model load). Dotted input: the leaf matches
+   * call edges; the full path additionally filters which definitions are shown.
+   */
+  callers(name, opts = {}) {
+    const limit = opts.limit ?? 20;
+    const leaf = name.split(".").pop();
+    const repoIds = this.repoIdsOrUndefined(opts.repos);
+    let definitions = this.store.getSymbolsByName(leaf, repoIds, limit);
+    if (name.includes(".")) {
+      definitions = definitions.filter((d) => d.namePath === name || d.namePath.endsWith(`.${name}`));
+    }
+    let callers = this.store.getCallersOf(leaf, repoIds, opts.pathGlob ? limit * 4 : limit);
+    if (opts.pathGlob) {
+      const re = globToRegExp(opts.pathGlob);
+      callers = callers.filter((g) => re.test(g.relPath)).slice(0, limit);
+    }
+    return { callee: leaf, definitions, callers };
+  }
+  /** Whether structural (symbols/call_edges) data exists for the given repos. */
+  hasStructuralData(repos2) {
+    return this.store.hasStructuralData(this.repoIdsOrUndefined(repos2));
+  }
+  repoIdsOrUndefined(names) {
+    if (!names || names.length === 0) return void 0;
+    return this.resolveRepos(names).map((r) => r.id);
   }
   /** Fetch full chunks by id (for expanding previewed search hits). */
   getChunks(ids) {
@@ -4973,8 +5712,10 @@ var Codeseekr = class {
         next: appleSilicon ? void 0 : "use an Apple Silicon Mac"
       };
     }
-    if (!this.runtimeReady()) return { code: 20, status: "runtime not provisioned", next: "codeseekr setup" };
-    if (!this.isIndexed()) return { code: 30, status: "nothing indexed", next: "codeseekr index <path>" };
+    if (!this.isIndexed()) {
+      if (!this.runtimeReady()) return { code: 20, status: "runtime not provisioned", next: "codeseekr setup" };
+      return { code: 30, status: "nothing indexed", next: "codeseekr index <path>" };
+    }
     return { code: 0, status: "ready" };
   }
   /** Resolve repo names/paths to Repo records; empty/undefined → all repos. */
@@ -5002,7 +5743,11 @@ var Codeseekr = class {
       })),
       model: s.model,
       dims: s.dims,
-      dataDir: this.config.dataDir
+      dataDir: this.config.dataDir,
+      symbols: s.symbols,
+      pendingEmbeds: s.pending,
+      searchMode: this.store.hasVectors ? "hybrid" : "keyword-only",
+      cache: s.cache
     };
   }
   /**
@@ -5071,16 +5816,16 @@ var Codeseekr = class {
       ok: pyVer !== null,
       detail: pyVer ? `${this.config.embedding.python} (${pyVer[0]}.${pyVer[1]})` : `${this.config.embedding.python} not runnable`
     };
+    const s = this.store.stats();
+    const indexed = s.chunks > 0;
     const runtimeReady = this.runtimeReady();
     const runtime = {
       ok: runtimeReady,
-      detail: runtimeReady ? "mlx_embeddings importable" : "embedding runtime not provisioned \u2014 run `codeseekr setup`"
+      detail: runtimeReady ? "mlx_embeddings importable" : indexed ? "embedding runtime not provisioned \u2014 keyword-only search already works; run `codeseekr setup` to enable semantic search" : "embedding runtime not provisioned \u2014 run `codeseekr setup`"
     };
-    const s = this.store.stats();
-    const indexed = s.chunks > 0;
     const index = {
       ok: indexed,
-      detail: indexed ? `${s.repos} repo(s), ${s.files} file(s), ${s.chunks} chunk(s)` : "nothing indexed \u2014 run `codeseekr index <path>`"
+      detail: indexed ? `${s.repos} repo(s), ${s.files} file(s), ${s.chunks} chunk(s), ${s.symbols} symbol(s)` + (s.pending > 0 ? `, ${s.pending} chunk(s) pending embed` : "") : "nothing indexed \u2014 run `codeseekr index <path>`"
     };
     let stale = { ok: true, detail: indexed ? "index up to date" : "n/a (nothing indexed)" };
     if (indexed) {
@@ -5110,7 +5855,7 @@ var Codeseekr = class {
       next = platform.ok ? void 0 : "use an Apple Silicon Mac";
     } else if (!runtime.ok) {
       code = 20;
-      status = "runtime not provisioned";
+      status = indexed ? "runtime not provisioned (keyword-only search available)" : "runtime not provisioned";
       next = "codeseekr setup";
     } else if (!index.ok) {
       code = 30;
@@ -5160,8 +5905,11 @@ var IndexDashboard = class {
   peakRss = 0;
   rss = 0;
   // Throughput from a sliding window of real progress samples (only recorded
-  // when filesDone actually advances, so idle ticks never skew the rate).
+  // when the unit count actually advances, so idle ticks never skew the rate).
+  // Units are files during phase 1 (structure) and chunks during phase 2
+  // (embed); the window resets on a phase change so units never mix.
   samples = [];
+  lastPhase = null;
   // Optional endpoint health, refreshed on a slow cadence (unused for local MLX).
   health = "checking";
   healthMs = 0;
@@ -5216,11 +5964,16 @@ var IndexDashboard = class {
     this.rss = process.memoryUsage.rss();
     if (this.rss > this.peakRss) this.peakRss = this.rss;
   }
-  /** Record a sample only when files actually advanced; keep a recent window. */
+  /** Record a sample only when the unit count advanced; keep a recent window. */
   recordSample(p) {
+    if (p.phase !== this.lastPhase) {
+      this.samples = [];
+      this.lastPhase = p.phase;
+    }
+    const cur = p.phase === "embed" ? p.chunksDone ?? 0 : p.filesDone;
     const last = this.samples[this.samples.length - 1];
-    if (last && p.filesDone === last.files) return;
-    this.samples.push({ t: Date.now(), files: p.filesDone });
+    if (last && cur === last.files) return;
+    this.samples.push({ t: Date.now(), files: cur });
     const cutoff = Date.now() - RATE_WINDOW_MS;
     while (this.samples.length > 2 && this.samples[0].t < cutoff) this.samples.shift();
   }
@@ -5263,8 +6016,10 @@ var IndexDashboard = class {
   build() {
     const cols = this.out.columns || 80;
     const p = this.prog;
-    const done = p?.filesDone ?? 0;
-    const total = p?.filesTotal ?? 0;
+    const embedding = p?.phase === "embed";
+    const unit = embedding ? "chunks" : "files";
+    const done = (embedding ? p?.chunksDone : p?.filesDone) ?? 0;
+    const total = (embedding ? p?.chunksTotal : p?.filesTotal) ?? 0;
     const pct = total ? done / total : 0;
     const elapsed = (Date.now() - this.startedAt) / 1e3;
     const remaining = total - done;
@@ -5272,12 +6027,13 @@ var IndexDashboard = class {
     const eta = rate > 0 && remaining > 0 ? remaining / rate : NaN;
     const spin = c.cyan(SPINNER[this.frame]);
     const endpoint = this.opts.healthUrl ? `${this.opts.endpoint} ${this.healthDot()}` : this.opts.endpoint;
-    const header = `${spin} ${c.bold(p?.repo ?? "\u2026")}  ${c.dim("\xB7")}  ${this.opts.provider} ${c.cyan(this.opts.model)}  ${c.dim("\xB7")}  ${endpoint}`;
+    const phaseLabel = embedding ? "phase 2 \xB7 embedding" : "phase 1 \xB7 structure";
+    const header = `${spin} ${c.bold(p?.repo ?? "\u2026")}  ${c.dim("\xB7")}  ${c.yellow(phaseLabel)}  ${c.dim("\xB7")}  ${this.opts.provider} ${c.cyan(this.opts.model)}  ${c.dim("\xB7")}  ${endpoint}`;
     const barW = clamp(cols - 34, 12, 32);
     const filled = Math.round(pct * barW);
     const bar = c.cyan(BAR_FILL.repeat(filled)) + c.dim(BAR_EMPTY.repeat(barW - filled));
-    const barLine = `  ${bar} ${c.bold(`${Math.round(pct * 100)}%`)}  ${c.dim(`${fmtNum(done)}/${fmtNum(total)} files`)}`;
-    const rateLabel = rate > 0 ? `${fmtNum(Math.round(rate * 60))} files/min` : "\u2014 files/min";
+    const barLine = `  ${bar} ${c.bold(`${Math.round(pct * 100)}%`)}  ${c.dim(`${fmtNum(done)}/${fmtNum(total)} ${unit}`)}`;
+    const rateLabel = rate > 0 ? `${fmtNum(Math.round(rate * 60))} ${unit}/min` : `\u2014 ${unit}/min`;
     const stats = `  ${c.bold(fmtNum(p?.chunks ?? 0))} chunks  ${c.dim("\xB7")}  ${rateLabel}  ${c.dim("\xB7")}  ETA ${fmtDur(eta)}  ${c.dim("\xB7")}  elapsed ${fmtDur(elapsed)}`;
     const res = `  ${c.dim("rss")} ${rssColor(this.rss)}  ${c.dim(`(peak ${fmtBytes(this.peakRss)})`)}  ${c.dim("\xB7")}  ${c.dim("heap")} ${fmtBytes(process.memoryUsage().heapUsed)}`;
     const file = clip(`  ${c.dim("\u203A")} ${p?.currentFile ?? ""}`, cols);
@@ -5295,9 +6051,13 @@ var IndexDashboard = class {
     if (now - this.lastPlainAt < 2e3) return;
     this.lastPlainAt = now;
     const p = this.prog;
-    const pct = p.filesTotal ? Math.round(p.filesDone / p.filesTotal * 100) : 100;
+    const embedding = p.phase === "embed";
+    const done = (embedding ? p.chunksDone : p.filesDone) ?? 0;
+    const total = (embedding ? p.chunksTotal : p.filesTotal) ?? 0;
+    const unit = embedding ? "chunks" : "files";
+    const pct = total ? Math.round(done / total * 100) : 100;
     this.out.write(
-      `  [${p.repo}] ${pct}% \u2014 ${p.filesDone}/${p.filesTotal} files, ${p.chunks} chunks, rss ${fmtBytes(process.memoryUsage.rss())} \xB7 ${p.currentFile ?? ""}
+      `  [${p.repo} \xB7 ${p.phase}] ${pct}% \u2014 ${done}/${total} ${unit}, ${p.chunks} chunks, rss ${fmtBytes(process.memoryUsage.rss())} \xB7 ${p.currentFile ?? ""}
 `
     );
   }
@@ -5371,6 +6131,38 @@ No results.`;
 ${formatResults(query, results, opts)}`;
   }).join("\n\n---\n\n");
 }
+function formatContext(bundle, opts = {}) {
+  if (bundle.hits.length === 0) return `No results for "${bundle.query}".`;
+  const snippetLines = opts.snippetLines ?? 4;
+  const sections = bundle.hits.map(({ hit, definitions, callers, callees, truncated }, i) => {
+    const head = `${i + 1}. ${hit.repoName}/${hit.relPath}:${hit.startLine}-${hit.endLine}` + (hit.symbol ? ` \u2014 ${hit.symbol}` : "") + ` [${hit.language} ${hit.kind}]`;
+    const body = fence(opts.full ? hit.content : preview(hit.content, snippetLines), hit.language);
+    const lines = [head, body];
+    if (definitions.length > 0) {
+      const more = truncated?.definitions !== void 0 ? ", \u2026" : "";
+      lines.push(
+        `   also defined: ${definitions.map((d) => `${d.namePath} (${d.relPath}:${d.startLine})`).join(", ")}${more}`
+      );
+    }
+    if (callers.length > 0) {
+      const total = callers.reduce((s, c2) => s + c2.count, 0);
+      const more = truncated?.callers !== void 0 ? ", \u2026" : "";
+      lines.push(
+        `   called by (${total}${truncated?.callers !== void 0 ? "+" : ""}): ` + callers.map((c2) => `${c2.callerNamePath ?? "<top-level>"} (${c2.relPath}:${c2.line}${c2.count > 1 ? ` \xD7${c2.count}` : ""})`).join(", ") + more
+      );
+    }
+    if (callees.length > 0) {
+      lines.push(
+        `   calls: ` + callees.map((c2) => c2.definition ? `${c2.name} (${c2.definition.relPath}:${c2.definition.startLine})` : `${c2.name} (external)`).join(", ")
+      );
+    }
+    return lines.join("\n");
+  });
+  const header = bundle.degraded ? `[degraded: ${bundle.degraded}] ${bundle.hint ?? ""}
+
+` : "";
+  return header + sections.join("\n\n");
+}
 function preview(content, n) {
   const lines = content.split("\n");
   if (lines.length <= n) return content;
@@ -5436,17 +6228,22 @@ program2.command("setup").description("Provision the Python embedding runtime an
     seekr.close();
   }
 });
-program2.command("index").description("Index one or more repositories. Incremental: only changed files are re-embedded, deleted files are pruned.").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "repo name (single path only; default: directory basename)").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("--ignore-gitignore", "index files that would normally be excluded by .gitignore").option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); remembered for future index/reindex").option("--exclude <patterns...>", "exclude paths matching these gitignore-style patterns (e.g. docs 'spec/' '**/*.md'); remembered for future index/reindex").action(async (paths, opts) => {
+program2.command("index").description("Index one or more repositories. Incremental: only changed files are re-embedded, deleted files are pruned.").argument("[paths...]", "repo paths to index (default: current directory)").option("-n, --name <name>", "repo name (single path only; default: directory basename)").option("-f, --force", "re-chunk every file (embeddings reuse the embed cache)").option("--ignore-gitignore", "index files that would normally be excluded by .gitignore").option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); remembered for future index/reindex").option("--exclude <patterns...>", "exclude paths matching these gitignore-style patterns (e.g. docs 'spec/' '**/*.md'); remembered for future index/reindex").option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)").action(async (paths, opts) => {
   const seekr = makeCodeseekr();
   const r = seekr.searchReadiness();
-  if (r.code === 10 || r.code === 20) {
-    process.exitCode = r.code;
-    console.error(
-      r.code === 10 ? `${r.status} \u2014 codeseekr requires an Apple Silicon Mac (darwin/arm64).` : "Embedding runtime not provisioned. Run `codeseekr setup` first \u2014 the first run installs the MLX deps and downloads the model (several minutes), then re-run `index`."
-    );
+  if (r.code === 10) {
+    process.exitCode = 10;
+    console.error(`${r.status} \u2014 codeseekr requires an Apple Silicon Mac (darwin/arm64).`);
     seekr.close();
     return;
   }
+  const runtimeMissing = !seekr.runtimeReady();
+  if (runtimeMissing && !opts.structuralOnly) {
+    console.error(
+      "Embedding runtime not provisioned \u2014 indexing structure only (keyword search + symbols work now). Run `codeseekr setup`, then `codeseekr index` again to embed."
+    );
+  }
+  const structuralOnly = Boolean(opts.structuralOnly) || runtimeMissing;
   const dash = makeDashboard(seekr);
   try {
     const targets = paths.length ? paths : [process.cwd()];
@@ -5462,7 +6259,8 @@ program2.command("index").description("Index one or more repositories. Increment
         ignoreGitignore: opts.ignoreGitignore,
         skipExts: normalizeExts(opts.skipExt),
         excludes: opts.exclude,
-        onProgress: dash.update
+        embed: !structuralOnly,
+        onProgress: phaseAwareProgress(dash)
       });
       dash.log(summaryLine(r2));
     }
@@ -5472,6 +6270,7 @@ program2.command("index").description("Index one or more repositories. Increment
   } finally {
     dash.stop();
     seekr.close();
+    if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
   }
 });
 program2.command("search").description("Hybrid semantic search across the index.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--json", "output JSON (slim by default; add --full for full chunk bodies, --debug for raw objects)").option("--full", "include full chunk bodies in output (default: a snippet)").option("--debug", "emit raw result objects including internal ranking fields (implies --json)").action(async (queryParts, opts) => {
@@ -5482,7 +6281,7 @@ program2.command("search").description("Hybrid semantic search across the index.
       fail(`invalid --mode "${opts.mode}" (expected: hybrid, semantic, or keyword)`);
     }
     const r = seekr.searchReadiness();
-    if (r.code !== 0 && !(mode === "keyword" && r.code === 20)) {
+    if (r.code !== 0) {
       process.exitCode = r.code;
       if (opts.json || opts.debug) {
         console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
@@ -5531,9 +6330,10 @@ program2.command("search").description("Hybrid semantic search across the index.
     seekr.close();
   }
 });
-program2.command("reindex").description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.").option("-f, --force", "re-embed every file, ignoring the incremental cache").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)").option("--json", "output JSON (for --dry-run)").option("--skip-ext <exts...>", "replace remembered extension filters; prunes any already-indexed files of those types (dot optional, e.g. .swift m)").option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded").action(async (opts) => {
+program2.command("reindex").description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.").option("-f, --force", "re-chunk every file (embeddings reuse the embed cache)").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)").option("--json", "output JSON (for --dry-run)").option("--skip-ext <exts...>", "replace remembered extension filters; prunes any already-indexed files of those types (dot optional, e.g. .swift m)").option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded").option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)").action(async (opts) => {
   const seekr = makeCodeseekr();
   const dash = makeDashboard(seekr);
+  const runtimeMissing = !seekr.runtimeReady();
   try {
     const repos2 = seekr.listRepos();
     if (repos2.length === 0) {
@@ -5560,9 +6360,23 @@ program2.command("reindex").description("Refresh all registered repositories. In
       }
       return;
     }
+    if (runtimeMissing && !opts.structuralOnly) {
+      console.error(
+        "Embedding runtime not provisioned \u2014 reindexing structure only (keyword search + symbols stay fresh). Run `codeseekr setup`, then `codeseekr reindex` to embed."
+      );
+    }
+    const structuralOnly = Boolean(opts.structuralOnly) || runtimeMissing;
     dash.start();
-    const results = await seekr.reindexAll({ force: opts.force, repos: opts.repo, skipExts: normalizeExts(opts.skipExt), excludes: opts.exclude, onProgress: dash.update });
+    const results = await seekr.reindexAll({
+      force: opts.force,
+      repos: opts.repo,
+      skipExts: normalizeExts(opts.skipExt),
+      excludes: opts.exclude,
+      embed: !structuralOnly,
+      onProgress: phaseAwareProgress(dash)
+    });
     for (const r of results) dash.log(summaryLine(r));
+    if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
   } catch (err) {
     dash.stop();
     fail(err.message);
@@ -5632,7 +6446,11 @@ program2.command("status").description("Show index statistics.").option("--json"
     console.log(`Repositories : ${s.repos}`);
     console.log(`Files        : ${s.files}`);
     console.log(`Chunks       : ${s.chunks}`);
+    console.log(`Symbols      : ${s.symbols}`);
     console.log(`Embedding    : ${s.model ?? "(none yet)"}${s.dims ? ` (${s.dims}-dim)` : ""}`);
+    if (s.pending > 0) console.log(`Pending embed: ${s.pending} chunk(s)`);
+    console.log(`Search mode  : ${s.dims ? "hybrid" : "keyword-only"}`);
+    console.log(`Embed cache  : ${s.cache.entries.toLocaleString("en-US")} entries (${Math.round(s.cache.bytes / (1 << 20))} MB)`);
     console.log(`Data dir     : ${seekr.config.dataDir}`);
   } finally {
     seekr.close();
@@ -5685,6 +6503,120 @@ program2.command("outline").description("List all indexed chunks in a file \u201
         console.log(`${String(c2.startLine).padStart(5)}-${String(c2.endLine).padEnd(5)}  ${c2.kind}${sym}`);
       }
     }
+  } finally {
+    seekr.close();
+  }
+});
+program2.command("symbols").description("List indexed symbol definitions (functions, classes, methods). Structural \u2014 no model load.").argument("[pattern]", "exact leaf/dotted name; include % for a SQL LIKE pattern (_ stays literal without %)").option("-r, --repo <names...>", "restrict to these repo names").option("--kind <kind>", "filter by AST kind (e.g. function_declaration, class_definition)").option("--path <glob>", "filter by rel-path glob (e.g. 'src/*')").option("--lang <language>", "filter by language (e.g. typescript, python)").option("-k, --limit <n>", "max symbols", (v) => parseInt(v, 10), 50).option("--json", "output JSON").action((pattern, opts) => {
+  const seekr = makeCodeseekr();
+  try {
+    if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
+    const rows = seekr.symbols(pattern, {
+      repos: opts.repo,
+      kind: opts.kind,
+      pathGlob: opts.path,
+      language: opts.lang,
+      limit: opts.limit
+    });
+    if (opts.json) {
+      console.log(JSON.stringify(rows.map(toJsonSymbol), null, 2));
+    } else if (rows.length === 0) {
+      console.log(pattern ? `No symbols matching "${pattern}".` : "No symbols.");
+    } else {
+      for (const s of rows) {
+        console.log(
+          `${String(s.startLine).padStart(5)}-${String(s.endLine).padEnd(5)}  ${s.kind}  ${s.namePath}  ${s.repoName}/${s.relPath}`
+        );
+      }
+    }
+  } finally {
+    seekr.close();
+  }
+});
+program2.command("callers").description("Who calls a symbol: its definitions plus grouped call sites. Structural \u2014 no model load.").argument("<name>", "callee name; dotted (Class.method) additionally filters the definitions shown").option("-r, --repo <names...>", "restrict to these repo names").option("--path <glob>", "only call sites in files matching this rel-path glob").option("-k, --limit <n>", "max caller groups", (v) => parseInt(v, 10), 20).option("--json", "output JSON").action((name, opts) => {
+  const seekr = makeCodeseekr();
+  try {
+    if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
+    const report = seekr.callers(name, { repos: opts.repo, pathGlob: opts.path, limit: opts.limit });
+    if (opts.json) {
+      console.log(
+        JSON.stringify(
+          {
+            callee: report.callee,
+            definitions: report.definitions.map(toJsonSymbol),
+            callers: report.callers.map((c2) => ({
+              callerNamePath: c2.callerNamePath,
+              relPath: c2.relPath,
+              absPath: c2.absPath,
+              line: c2.line,
+              count: c2.count,
+              repo: c2.repoName
+            }))
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    if (report.definitions.length === 0 && report.callers.length === 0) {
+      console.log(`No definitions or call sites found for "${name}".`);
+      return;
+    }
+    if (report.definitions.length > 0) {
+      console.log(`Definitions of ${report.callee}:`);
+      for (const d of report.definitions) {
+        console.log(`  ${d.namePath}  ${d.repoName}/${d.relPath}:${d.startLine}${d.signature ? `  \u2014 ${d.signature}` : ""}`);
+      }
+    }
+    if (report.callers.length > 0) {
+      console.log(`Called by (${report.callers.length} group(s)):`);
+      for (const c2 of report.callers) {
+        console.log(`  ${c2.callerNamePath ?? "<top-level>"}  ${c2.repoName}/${c2.relPath}:${c2.line}${c2.count > 1 ? `  \xD7${c2.count}` : ""}`);
+      }
+    }
+  } finally {
+    seekr.close();
+  }
+});
+program2.command("context").description("Semantic search + structural blast radius in one call: each hit with its definitions, callers, and callees.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "hits to enrich (max 10)", (v) => parseInt(v, 10), 3).option("-r, --repo <names...>", "restrict to these repo names").option("--callers <n>", "max caller groups per hit (0 disables)", (v) => parseInt(v, 10), 5).option("--callees <n>", "max callees per hit (0 disables)", (v) => parseInt(v, 10), 5).option("--full", "full chunk body for hits (refs stay one-line)").option("--json", "output JSON").action(async (queryParts, opts) => {
+  const seekr = makeCodeseekr();
+  try {
+    const r = seekr.searchReadiness();
+    if (r.code !== 0) {
+      process.exitCode = r.code;
+      if (opts.json) {
+        console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
+      } else {
+        console.log(r.next ? `${r.status} \u2014 run \`${r.next}\`` : r.status);
+      }
+      return;
+    }
+    if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
+    const bundle = await seekr.context(queryParts.join(" "), {
+      limit: opts.limit,
+      repos: opts.repo,
+      callers: opts.callers,
+      callees: opts.callees
+    });
+    if (opts.json) {
+      const out = {
+        query: bundle.query,
+        hits: bundle.hits.map((h) => ({
+          hit: { ...toJsonResult(h.hit, { full: opts.full }), repo: h.hit.repoName, score: h.hit.score },
+          definitions: h.definitions,
+          callers: h.callers,
+          callees: h.callees,
+          ...h.truncated ? { truncated: h.truncated } : {}
+        })),
+        ...bundle.degraded ? { degraded: bundle.degraded, hint: bundle.hint } : {}
+      };
+      console.log(JSON.stringify(out, null, 2));
+    } else {
+      console.log(formatContext(bundle, { full: opts.full }));
+    }
+  } catch (err) {
+    fail(err.message);
   } finally {
     seekr.close();
   }
@@ -5746,7 +6678,51 @@ Results for "${query}" across ${grouped.length} repo(s):
   console.log("");
 }
 function summaryLine(r) {
-  return `\u2713 ${r.repo.name}: ${r.chunks} chunks from ${r.filesChanged} changed file(s) (${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped)`;
+  const embed = r.chunksPending > 0 ? `embedded ${r.chunksEmbedded}, ${r.chunksPending} pending` : r.chunksEmbedded > 0 ? `embedded ${r.chunksEmbedded}${r.fromCache > 0 ? ` (${r.fromCache} cached)` : ""}` : "up to date";
+  return `\u2713 ${r.repo.name}: ${r.chunks} chunks, ${r.symbols} symbols from ${r.filesChanged} changed file(s) (${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped) \u2014 ${embed}`;
+}
+function phaseAwareProgress(dash) {
+  let structure = { chunks: 0, symbols: 0 };
+  let announced = false;
+  return (p) => {
+    if (p.phase === "structure") {
+      structure = { chunks: p.chunks, symbols: p.symbols ?? 0 };
+      announced = false;
+    }
+    if (p.phase === "embed" && !announced) {
+      announced = true;
+      dash.log(
+        `  searchable now (keyword) \u2014 ${structure.chunks} chunks, ${structure.symbols} symbols; embedding ${p.chunksTotal ?? 0} pending\u2026`
+      );
+    }
+    dash.update(p);
+  };
+}
+function exitIfNoStructuralData(seekr, repoNames, json) {
+  if (seekr.hasStructuralData(repoNames)) return false;
+  process.exitCode = 30;
+  const payload = { error: "structural data missing", code: 30, next: "codeseekr reindex" };
+  if (json) {
+    console.log(JSON.stringify(payload, null, 2));
+  } else {
+    console.log("structural data missing \u2014 run `codeseekr reindex`");
+  }
+  console.error("No symbols indexed for the targeted repos (index predates structural extraction). Run `codeseekr reindex`.");
+  return true;
+}
+function toJsonSymbol(s) {
+  return {
+    relPath: s.relPath,
+    absPath: s.absPath,
+    startLine: s.startLine,
+    endLine: s.endLine,
+    kind: s.kind,
+    language: s.language,
+    name: s.name,
+    namePath: s.namePath,
+    ...s.signature ? { signature: s.signature } : {},
+    repo: s.repoName
+  };
 }
 function fail(message) {
   console.error(`Error: ${message}`);

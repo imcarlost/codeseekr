@@ -10,6 +10,12 @@ export interface LangSpec {
   grammar: string;
   /** AST node types that delimit a semantic unit (function, class, ...). */
   defTypes: Set<string>;
+  /**
+   * AST node types that represent a call / instantiation site. Used by the
+   * structural pass to record call_edges. Unknown/absent types simply yield no
+   * edges (fail-soft), so an incomplete set never breaks indexing.
+   */
+  callTypes: Set<string>;
 }
 
 const JS_TS_DEFS = new Set([
@@ -26,14 +32,17 @@ const JS_TS_DEFS = new Set([
   "module", // namespace X {}
 ]);
 
+const JS_TS_CALLS = new Set(["call_expression", "new_expression"]);
+
 const SPECS: Record<string, LangSpec> = {
-  typescript: { name: "typescript", grammar: "tree-sitter-typescript", defTypes: JS_TS_DEFS },
-  tsx: { name: "tsx", grammar: "tree-sitter-tsx", defTypes: JS_TS_DEFS },
-  javascript: { name: "javascript", grammar: "tree-sitter-javascript", defTypes: JS_TS_DEFS },
+  typescript: { name: "typescript", grammar: "tree-sitter-typescript", defTypes: JS_TS_DEFS, callTypes: JS_TS_CALLS },
+  tsx: { name: "tsx", grammar: "tree-sitter-tsx", defTypes: JS_TS_DEFS, callTypes: JS_TS_CALLS },
+  javascript: { name: "javascript", grammar: "tree-sitter-javascript", defTypes: JS_TS_DEFS, callTypes: JS_TS_CALLS },
   python: {
     name: "python",
     grammar: "tree-sitter-python",
     defTypes: new Set(["function_definition", "class_definition", "decorated_definition"]),
+    callTypes: new Set(["call"]),
   },
   go: {
     name: "go",
@@ -43,6 +52,7 @@ const SPECS: Record<string, LangSpec> = {
       "method_declaration",
       "type_declaration",
     ]),
+    callTypes: new Set(["call_expression"]),
   },
   rust: {
     name: "rust",
@@ -56,6 +66,7 @@ const SPECS: Record<string, LangSpec> = {
       "mod_item",
       "macro_definition",
     ]),
+    callTypes: new Set(["call_expression", "macro_invocation"]),
   },
   java: {
     name: "java",
@@ -68,21 +79,25 @@ const SPECS: Record<string, LangSpec> = {
       "method_declaration",
       "constructor_declaration",
     ]),
+    callTypes: new Set(["method_invocation", "object_creation_expression"]),
   },
   kotlin: {
     name: "kotlin",
     grammar: "tree-sitter-kotlin",
     defTypes: new Set(["class_declaration", "function_declaration", "object_declaration"]),
+    callTypes: new Set(["call_expression"]),
   },
   ruby: {
     name: "ruby",
     grammar: "tree-sitter-ruby",
     defTypes: new Set(["method", "class", "module", "singleton_method"]),
+    callTypes: new Set(["call"]),
   },
   c: {
     name: "c",
     grammar: "tree-sitter-c",
     defTypes: new Set(["function_definition", "struct_specifier", "enum_specifier"]),
+    callTypes: new Set(["call_expression"]),
   },
   cpp: {
     name: "cpp",
@@ -94,6 +109,7 @@ const SPECS: Record<string, LangSpec> = {
       "enum_specifier",
       "namespace_definition",
     ]),
+    callTypes: new Set(["call_expression"]),
   },
   csharp: {
     name: "csharp",
@@ -107,6 +123,7 @@ const SPECS: Record<string, LangSpec> = {
       "constructor_declaration",
       "record_declaration",
     ]),
+    callTypes: new Set(["invocation_expression", "object_creation_expression"]),
   },
   php: {
     name: "php",
@@ -118,6 +135,14 @@ const SPECS: Record<string, LangSpec> = {
       "interface_declaration",
       "trait_declaration",
     ]),
+    // The php grammar has no method_call_expression; member/scoped calls are
+    // separate node types.
+    callTypes: new Set([
+      "function_call_expression",
+      "member_call_expression",
+      "scoped_call_expression",
+      "object_creation_expression",
+    ]),
   },
   scala: {
     name: "scala",
@@ -128,6 +153,7 @@ const SPECS: Record<string, LangSpec> = {
       "object_definition",
       "trait_definition",
     ]),
+    callTypes: new Set(["call_expression"]),
   },
   swift: {
     name: "swift",
@@ -138,6 +164,7 @@ const SPECS: Record<string, LangSpec> = {
       "protocol_declaration",
       "property_declaration",
     ]),
+    callTypes: new Set(["call_expression"]),
   },
 };
 

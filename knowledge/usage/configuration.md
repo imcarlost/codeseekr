@@ -21,7 +21,7 @@ Merging is deep, so a config file can override a single nested key (e.g. just `s
 {
   "dataDir": ".codeseekr",
   "embedding": {
-    "model": "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ",
+    "model": "mlx-community/embeddinggemma-300m-6bit",
     "python": "python3",
     "autoSetup": true,            // provision mlx-embeddings into a managed venv
     "batchSize": 16,

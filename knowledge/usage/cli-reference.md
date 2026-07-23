@@ -22,14 +22,17 @@ codeseekr index ~/work/ios-app --skip-ext .swift .m .h
 codeseekr index ~/work/ios-app --skip-ext swift m h   # same thing
 ```
 
-Each path is registered as a repo under its directory basename. Indexing is **incremental** (only changed files are re-embedded, deleted files are pruned), so re-running is always safe and cheap. See [Storage & Indexing](../architecture/storage-and-indexing.md).
+Each path is registered as a repo under its directory basename. Indexing is **incremental** (only changed files are re-processed, deleted files are pruned), so re-running is always safe and cheap. See [Storage & Indexing](../architecture/storage-and-indexing.md).
+
+Indexing runs in **two phases**: a fast structural pass (parse + BM25 + symbol/call tables, no model load), then the embedding pass. If the runtime isn't provisioned, `index` still completes phase 1, warns, and exits `20` — keyword search, `symbols`, `callers`, and `context` all work from that point; run `setup` then `index` again to embed. The embedding pass is resumable and consults a global embed cache, so `--force`, file renames, and upgrades never re-embed text already embedded under the current model.
 
 | Flag | Meaning |
 | ---- | ------- |
 | `-n, --name <name>` | repo name to register under (single path only; default: directory basename) |
-| `-f, --force` | re-embed every file even if it hasn't changed |
+| `-f, --force` | re-chunk every file even if it hasn't changed (embeddings reuse the cache) |
 | `--ignore-gitignore` | index files that would normally be excluded by `.gitignore` |
 | `--skip-ext <exts...>` | exclude files with these extensions; already-indexed files of that type are pruned on `reindex` |
+| `--structural-only` | phase 1 only: parse + BM25 + symbols, skip embedding entirely (exit 0) |
 
 ## Searching
 
@@ -50,6 +53,21 @@ codeseekr search "rate limiting" --json               # machine-readable output
 | `--json` | emit machine-readable JSON (see [Scripting & Agents](scripting-and-agents.md)) |
 
 By default, top hits carry their full source (an AST chunk is usually the whole answer) and lower hits are previewed. How hits are ranked is covered in [Retrieval](../architecture/retrieval.md).
+
+On an index whose embedding pass hasn't finished, search degrades to BM25-only and prints `mode: keyword-only` to stderr (stdout `--json` stays clean).
+
+## Structural queries
+
+Three verbs read the symbol/call tables written during phase 1. None loads the embedding model; all return instantly and work on a half-built index. They exit `30` with `{ "error": "structural data missing", "next": "codeseekr reindex" }` when the index predates structural extraction — the fix is `reindex`, not re-adding repos.
+
+```bash
+codeseekr symbols verifyJwt --json            # definitions of an exact name
+codeseekr symbols "handle%" --kind method_definition --lang typescript   # SQL LIKE
+codeseekr callers verifyJwt --json            # who calls it, grouped, heaviest first
+codeseekr context "jwt validation" --json     # search hits + 1-hop blast radius
+```
+
+`context` is search plus enrichment: each hit carries its other definitions (overloads, protocol impls), its grouped callers, and its callees resolved to local definitions (unresolved callees are external and marked as such). Caps: `-k` hits (default 3, max 10), `--callers`/`--callees` per-hit caps (default 5, `0` disables). One hop by design.
 
 ## Managing the index
 

@@ -2,18 +2,27 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import type { EmbeddingProvider, CodeseekrConfig, Repo } from "../types.js";
-import type { Store } from "../storage/store.js";
+import { STRUCTURAL_VERSION, type Store, type EmbeddingRow } from "../storage/store.js";
 import { chunkFile } from "../chunking/chunker.js";
 import { walkRepo } from "./walk.js";
 import { resolvePromptStyle, formatDocText, type PromptStyle } from "../embedding/promptStyle.js";
 
 export interface IndexProgress {
-  phase: "scan" | "embed" | "done";
+  /**
+   * scan: walking + hashing · structure: phase 1 (parse/chunk, no model) ·
+   * embed: phase 2 (chunk-based progress) · done.
+   */
+  phase: "scan" | "structure" | "embed" | "done";
   repo: string;
-  /** Files processed so far in the changed-set. */
+  /** Files processed so far in the changed-set (structure phase). */
   filesDone: number;
   filesTotal: number;
   chunks: number;
+  /** Symbols extracted so far (structure phase). */
+  symbols?: number;
+  /** Chunk-based progress for the embed phase. */
+  chunksDone?: number;
+  chunksTotal?: number;
   currentFile?: string;
 }
 
@@ -24,6 +33,22 @@ export interface IndexResult {
   filesDeleted: number;
   chunks: number;
   skipped: number;
+  /** Structural rows written during phase 1. */
+  symbols: number;
+  callEdges: number;
+  /** Phase-2 outcome: chunks embedded this run (incl. cache hits) and still pending. */
+  chunksEmbedded: number;
+  chunksPending: number;
+  /** How many of chunksEmbedded came from the embed cache (no model call). */
+  fromCache: number;
+}
+
+/** Outcome of a phase-2 embedding drain (also the library API for the bench). */
+export interface EmbedResult {
+  embedded: number;
+  fromCache: number;
+  /** Chunks still pending after the run (non-zero after an aborted drain). */
+  pending: number;
 }
 
 /** Outcome of a read-only drift check (no embedding). */
@@ -39,10 +64,21 @@ export interface DriftResult {
 
 export type ProgressFn = (p: IndexProgress) => void;
 
+/** How many pending chunk bodies to hydrate per phase-2 window. */
+const EMBED_WINDOW = 512;
+
 /**
- * Indexes repositories into the store: walks files, detects changes by content
- * hash (incremental), chunks via AST, embeds, and persists. Unchanged files are
- * skipped; files removed from disk are pruned from the index.
+ * Indexes repositories into the store in two phases:
+ *
+ *  - Phase 1 (structural, no model load): walk, hash, parse, chunk; write
+ *    chunks + FTS + symbols + call_edges. The repo is BM25-searchable and
+ *    structurally queryable the moment this ends.
+ *  - Phase 2 (embedding): drain the derived pending set (chunks absent from
+ *    vec_chunks, D1) in cross-file batches, consulting the embed cache first
+ *    (D7). Resumable: Ctrl-C loses at most one batch, and the next run
+ *    recomputes pending from scratch.
+ *
+ * Unchanged files are skipped; files removed from disk are pruned.
  */
 export class Indexer {
   constructor(
@@ -56,7 +92,14 @@ export class Indexer {
     repoPath: string,
     name?: string,
     onProgress?: ProgressFn,
-    opts: { force?: boolean; ignoreGitignore?: boolean; skipExts?: Set<string>; excludes?: string[] } = {},
+    opts: {
+      force?: boolean;
+      ignoreGitignore?: boolean;
+      skipExts?: Set<string>;
+      excludes?: string[];
+      /** false = phase 1 only (structural), leaving all chunks pending. */
+      embed?: boolean;
+    } = {},
   ): Promise<IndexResult> {
     const root = path.resolve(repoPath);
     if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
@@ -78,16 +121,13 @@ export class Indexer {
     repo.skipExts = skipExts ? [...skipExts] : undefined;
     repo.excludes = excludes;
 
-    // Ensure the vector table exists at the right dimensionality before writes.
-    const dims = await this.embedder.dimensions();
-    this.store.ensureVectorTable(dims, this.embedder.model);
-
-    // Documents must be affixed the same way queries are at search time; resolve
-    // the style once for this model so every chunk is embedded consistently.
-    const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
+    // D7: seed the embed cache from existing vec rows BEFORE any structural
+    // write — the re-parse below deletes vec rows via replaceFileChunks, so
+    // seeding later would find nothing to copy. Pure SQLite + hashing.
+    this.seedCache();
 
     const files = walkRepo(root, { ignoreGitignore: opts.ignoreGitignore, skipExts, excludes });
-    const known = this.store.getFileHashes(repo.id);
+    const known = this.store.getFileState(repo.id);
     const seen = new Set<string>();
 
     const changed: { absPath: string; relPath: string; hash: string; mtime: number }[] = [];
@@ -95,7 +135,10 @@ export class Indexer {
       seen.add(f.relPath);
       const hash = hashFile(f.absPath);
       if (!hash) continue;
-      if (opts.force || known.get(f.relPath) !== hash) {
+      const prev = known.get(f.relPath);
+      // Changed = forced, content hash differs, or the file predates the
+      // current structural extraction (NULL/undefined counts as below, D5).
+      if (opts.force || !prev || prev.hash !== hash || (prev.structuralVersion ?? 0) < STRUCTURAL_VERSION) {
         changed.push({ absPath: f.absPath, relPath: f.relPath, hash, mtime: Math.floor(f.mtimeMs) });
       }
     }
@@ -117,7 +160,10 @@ export class Indexer {
       chunks: 0,
     });
 
+    // ---- phase 1: structural (no model load) ------------------------------
     let totalChunks = 0;
+    let totalSymbols = 0;
+    let totalEdges = 0;
     let skipped = 0;
     for (let i = 0; i < changed.length; i++) {
       const file = changed[i];
@@ -127,29 +173,39 @@ export class Indexer {
           skipped++;
           continue;
         }
-        const chunks = await chunkFile(file.absPath, file.relPath, source, this.cfg.chunking);
-        if (chunks.length === 0) {
-          // Nothing chunkable: record the hash so we don't re-process every run.
-          this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, [], []);
-        } else {
-          const embeddings = await this.embedder.embed(chunks.map((c) => embedText(c, style)));
-          this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, embeddings);
-          totalChunks += chunks.length;
-        }
+        const { chunks, symbols, callEdges } = await chunkFile(
+          file.absPath,
+          file.relPath,
+          source,
+          this.cfg.chunking,
+        );
+        this.store.replaceFileChunks(repo.id, file.relPath, file.hash, file.mtime, chunks, {
+          symbols,
+          callEdges,
+        });
+        totalChunks += chunks.length;
+        totalSymbols += symbols.length;
+        totalEdges += callEdges.length;
       } catch {
-        // A parse timeout or embed failure on one file must not abort the whole
-        // run. Count it as skipped and move on; the hash is not recorded so the
-        // file will be retried on the next index pass.
+        // A parse timeout on one file must not abort the whole run. Count it as
+        // skipped; the hash is not recorded so the file is retried next run.
         skipped++;
       }
       onProgress?.({
-        phase: "embed",
+        phase: "structure",
         repo: repoName,
         filesDone: i + 1,
         filesTotal: changed.length,
         chunks: totalChunks,
+        symbols: totalSymbols,
         currentFile: file.relPath,
       });
+    }
+
+    // ---- phase 2: embed pending (cache-first, resumable) ------------------
+    let embedded: EmbedResult = { embedded: 0, fromCache: 0, pending: this.store.pendingCount(repo.id) };
+    if (opts.embed !== false && embedded.pending > 0) {
+      embedded = await this.embedPending({ repoId: repo.id, repoName, onProgress });
     }
 
     onProgress?.({
@@ -158,6 +214,7 @@ export class Indexer {
       filesDone: changed.length,
       filesTotal: changed.length,
       chunks: totalChunks,
+      symbols: totalSymbols,
     });
 
     return {
@@ -167,7 +224,145 @@ export class Indexer {
       filesDeleted: deleted,
       chunks: totalChunks,
       skipped,
+      symbols: totalSymbols,
+      callEdges: totalEdges,
+      chunksEmbedded: embedded.embedded,
+      chunksPending: embedded.pending,
+      fromCache: embedded.fromCache,
     };
+  }
+
+  /**
+   * Phase 2: embed every pending chunk (optionally scoped to a repo), cache
+   * first. Batches across files at cfg.embedding.batchSize. A failed batch is
+   * retried once, then the drain aborts reporting the remaining pending count —
+   * the next run recomputes pending and resumes. Public so `codeseekr index`
+   * after a structural-only run, and the bench, can drive it directly.
+   */
+  async embedPending(
+    opts: { repoId?: number; repoName?: string; onProgress?: ProgressFn } = {},
+  ): Promise<EmbedResult> {
+    const { repoId, onProgress } = opts;
+    const repoName = opts.repoName ?? "index";
+    const model = this.embedder.model;
+    this.seedCache();
+
+    const pendingIds = this.store.pendingChunkIds(repoId);
+    if (pendingIds.length === 0) return { embedded: 0, fromCache: 0, pending: 0 };
+
+    // Vector-table setup, deferring model load when the dims are already known
+    // (meta from a previous run, or any cache row for the configured model).
+    const knownDims = this.store.getMeta("embedding_dims");
+    const dims = knownDims
+      ? Number(knownDims)
+      : this.store.cacheDimsFor(model) ?? (await this.embedder.dimensions());
+    this.store.ensureVectorTable(dims, model);
+
+    const style = resolvePromptStyle(model, this.cfg.embedding.promptStyle);
+    const batchSize = this.cfg.embedding.batchSize;
+    const total = pendingIds.length;
+    let done = 0;
+    let fromCache = 0;
+
+    const progress = (currentFile?: string) =>
+      onProgress?.({
+        phase: "embed",
+        repo: repoName,
+        filesDone: 0,
+        filesTotal: 0,
+        chunks: total,
+        chunksDone: done,
+        chunksTotal: total,
+        currentFile,
+      });
+    progress();
+
+    // Misses accumulate across windows so they re-pack into FULL batches
+    // regardless of cache-hit interleaving.
+    type Miss = { chunkId: number; repoId: number; relPath: string; text: string; hash: string };
+    let misses: Miss[] = [];
+
+    const drainMisses = async (flushAll: boolean): Promise<boolean> => {
+      while (misses.length >= batchSize || (flushAll && misses.length > 0)) {
+        const batch = misses.slice(0, batchSize);
+        let vectors: number[][];
+        try {
+          vectors = await this.embedBatchWithRetry(batch.map((m) => m.text));
+        } catch {
+          // Aborted drain: leave the rest pending; the next run resumes.
+          return false;
+        }
+        const rows: EmbeddingRow[] = [];
+        const cacheRows: { hash: string; dims: number; embedding: Buffer }[] = [];
+        for (let i = 0; i < batch.length; i++) {
+          const blob = Buffer.from(new Float32Array(vectors[i]).buffer);
+          rows.push({ chunkId: batch[i].chunkId, repoId: batch[i].repoId, embedding: blob });
+          cacheRows.push({ hash: batch[i].hash, dims, embedding: blob });
+        }
+        this.store.insertEmbeddings(rows);
+        this.store.putCachedEmbeddings(model, cacheRows);
+        done += batch.length;
+        misses = misses.slice(batchSize);
+        progress(batch[batch.length - 1].relPath);
+      }
+      return true;
+    };
+
+    for (let i = 0; i < pendingIds.length; i += EMBED_WINDOW) {
+      const window = this.store.getPendingChunks(pendingIds.slice(i, i + EMBED_WINDOW));
+      const texts = window.map((c) => embedText(c, style));
+      const hashes = texts.map(sha256);
+      const cached = this.store.getCachedEmbeddings(model, hashes);
+
+      const hitRows: EmbeddingRow[] = [];
+      for (let j = 0; j < window.length; j++) {
+        const blob = cached.get(hashes[j]);
+        if (blob) {
+          hitRows.push({ chunkId: window[j].id, repoId: window[j].repoId, embedding: blob });
+        } else {
+          misses.push({
+            chunkId: window[j].id,
+            repoId: window[j].repoId,
+            relPath: window[j].relPath,
+            text: texts[j],
+            hash: hashes[j],
+          });
+        }
+      }
+      if (hitRows.length) {
+        // Cache hits are inserted verbatim (zero decode/re-encode).
+        this.store.insertEmbeddings(hitRows);
+        fromCache += hitRows.length;
+        done += hitRows.length;
+        progress(window[window.length - 1]?.relPath);
+      }
+      if (!(await drainMisses(false))) {
+        return { embedded: done, fromCache, pending: total - done };
+      }
+    }
+    if (!(await drainMisses(true))) {
+      return { embedded: done, fromCache, pending: total - done };
+    }
+    return { embedded: done, fromCache, pending: 0 };
+  }
+
+  /** Embed one batch, retrying once before giving up. */
+  private async embedBatchWithRetry(texts: string[]): Promise<number[][]> {
+    try {
+      return await this.embedder.embed(texts);
+    } catch {
+      return await this.embedder.embed(texts);
+    }
+  }
+
+  /** Idempotent D7 seeding (meta-flag-guarded inside the store). */
+  private seedCache(): void {
+    const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
+    this.store.seedEmbedCacheFrom(
+      this.embedder.model,
+      (relPath, symbol, content) => embedText({ relPath, symbol, content }, style),
+      sha256,
+    );
   }
 
   /**
@@ -201,11 +396,24 @@ export class Indexer {
   }
 }
 
-/** Prefix chunks with a lightweight header to give embeddings more signal,
- *  then affix per the model's prompt style (e.g. e5's `passage: `). */
-function embedText(c: { relPath: string; symbol?: string; content: string }, style: PromptStyle): string {
+/**
+ * Prefix chunks with a lightweight header to give embeddings more signal, then
+ * affix per the model's prompt style (e.g. e5's `passage: `). Shared between
+ * phase 2 and the D7 cache seeding — the cache key is sha256 of exactly this
+ * string, so any change here is automatically a mass cache miss (correct, if
+ * expensive), never corruption.
+ */
+export function embedText(
+  c: { relPath: string; symbol?: string; content: string },
+  style: PromptStyle,
+): string {
   const header = c.symbol ? `${c.relPath} :: ${c.symbol}` : c.relPath;
   return formatDocText(`${header}\n${c.content}`, style);
+}
+
+/** sha256 hex of a string (embed-cache key). */
+export function sha256(s: string): string {
+  return crypto.createHash("sha256").update(s).digest("hex");
 }
 
 function hashFile(absPath: string): string | null {

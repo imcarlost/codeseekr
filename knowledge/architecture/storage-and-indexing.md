@@ -12,12 +12,15 @@ On open, the store loads the [`sqlite-vec`](https://github.com/asg017/sqlite-vec
 | ----- | ------- |
 | `meta` | key/value settings, including `embedding_dims` |
 | `repos` | one row per registered repository (`name` and `path` both unique) |
-| `files` | one row per indexed file (`rel_path`, content `hash`, `mtime`, `indexed_at`): the basis for incremental indexing |
+| `files` | one row per indexed file (`rel_path`, content `hash`, `mtime`, `indexed_at`, `structural_version`): the basis for incremental indexing |
 | `chunks` | one row per chunk: `rel_path`, `language`, `start_line`/`end_line`, `symbol`, `kind`, `content` |
+| `symbols` | one row per definition extracted by the structural pass: `name`, dotted `name_path`, `kind`, line range, `signature` — backs `symbols` and enrichment in `context` |
+| `call_edges` | one row per call site: leaf `callee_name`, enclosing `caller_name_path`, `line` — backs `callers` and `context` |
+| `embed_cache` | global embedding cache keyed by `(model, sha256 of the exact embed text)` — makes `--force`, renames, and upgrades re-embed nothing |
 | `vec_chunks` | a `sqlite-vec` `vec0` virtual table holding each chunk's dense float32 vector |
 | `fts_chunks` | an `FTS5` virtual table over chunk `content` + `symbol`, tokenized with `unicode61` |
 
-`files` and `chunks` both cascade-delete from `repos`, and `chunks` cascade-delete from `files`, so removing a repo or re-indexing a file cleans up everything downstream automatically.
+`files`, `chunks`, `symbols`, and `call_edges` all cascade-delete from `repos`, and the per-file rows cascade from `files`, so removing a repo or re-indexing a file cleans up everything downstream automatically (only the virtual tables need explicit deletes).
 
 ### Two retrieval indexes, one source
 
@@ -28,12 +31,13 @@ Every chunk is written to **three** places: the `chunks` table (the canonical te
 Indexing is **incremental and safe to re-run**; only changed work is redone:
 
 1. The indexer walks the repo (see ignore handling below) and computes a SHA-256 hash of each file's content.
-2. It compares each file's hash against the stored `files.hash`:
+2. It compares each file's hash against the stored `files.hash` (a file also counts as changed when its `structural_version` predates the current extractor, so upgrades re-parse without user action):
    - **Unchanged** files are skipped entirely (no re-chunk, no re-embed).
-   - **New or changed** files are re-chunked, re-embedded, and their old chunks replaced.
+   - **New or changed** files are re-chunked (phase 1) and their old chunks replaced.
    - **Deleted** files (present in the DB, gone from disk) are pruned, along with their chunks and vectors.
+3. Phase 2 then embeds the *pending set* — chunks with no `vec_chunks` row (a derived anti-join, never a status column) — in cross-file batches, checking `embed_cache` first. Interrupting phase 2 loses at most one batch; the next run recomputes pending and resumes.
 
-Because embedding is the expensive step, hashing first means a re-index of an unchanged tree costs almost nothing. `reindex --dry-run` reports the `changed`/`deleted`/`stale` picture *without* embedding; see [Scripting & Agents](../usage/scripting-and-agents.md).
+Because embedding is the expensive step, hashing first means a re-index of an unchanged tree costs almost nothing, and the cache means even a `--force` re-chunk embeds nothing it has seen before. `reindex --dry-run` reports the `changed`/`deleted`/`stale` picture *without* embedding; see [Scripting & Agents](../usage/scripting-and-agents.md).
 
 ## Ignore rules
 

@@ -17,6 +17,8 @@
     "cli": "node dist/cli.js",
     "test": "tsx --test tests/*.test.ts",
     "eval": "node eval/score.mjs",
+    "bench": "npm run build && node bench/run.mjs",
+    "bench:ci": "npm run build && node bench/run.mjs --no-embed",
     "sync-bin": "node scripts/sync-bin.mjs",
     "version:sync": "node scripts/sync-version.mjs",
     "clean": "rm -rf dist",

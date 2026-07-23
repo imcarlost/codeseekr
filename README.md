@@ -52,6 +52,10 @@ codeseekr reindex --skip-ext .swift .m                    # prune them if alread
 
 **1. Your code gets split into pieces.** Codeseekr reads each file and cuts it along real code boundaries (a function, a class, a method) using tree-sitter. Each piece is called a *chunk*. This keeps related lines together instead of cutting through the middle of a function.
 
+The same AST walk also extracts a *structural index*: every named definition becomes a `symbols` row (name, dotted path, kind, line range, signature) and every call site becomes a `call_edges` row (callee name, enclosing caller, line). Parsing is cheap — this costs almost nothing on top of chunking — and it powers the `symbols`, `callers`, and `context` verbs with no model involved.
+
+**Indexing is two-phase.** Phase 1 (structural) walks, parses, chunks, and writes the BM25 index plus the symbol/call tables — seconds, no model load. The repo is keyword-searchable and structurally queryable the moment phase 1 ends. Phase 2 (embedding) then converts pending chunks into vectors in cross-file batches, consulting a global embed cache first so re-chunks, renames, and forced reindexes never re-embed text the store has already seen under the current model. Phase 2 is resumable: interrupt it, and the next run picks up exactly the chunks still missing vectors. Until it finishes, search runs BM25-only and says so (`mode: keyword-only` on stderr).
+
 **2. Each chunk gets turned into a list of numbers.** A small AI model reads a chunk and outputs a vector: a long list of numbers that captures what the code *means*. Two chunks that do similar things end up with similar numbers, even if they don't share any words. This is what lets you search by meaning.
 
 ![Text is fed through an embedding model that outputs a vector of numbers, which becomes a point in embedding space](assets/embeddings-similarity.png)

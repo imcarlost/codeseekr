@@ -53,8 +53,11 @@ export class IndexDashboard {
   private rss = 0;
 
   // Throughput from a sliding window of real progress samples (only recorded
-  // when filesDone actually advances, so idle ticks never skew the rate).
+  // when the unit count actually advances, so idle ticks never skew the rate).
+  // Units are files during phase 1 (structure) and chunks during phase 2
+  // (embed); the window resets on a phase change so units never mix.
   private samples: Array<{ t: number; files: number }> = [];
+  private lastPhase: IndexProgress["phase"] | null = null;
 
   // Optional endpoint health, refreshed on a slow cadence (unused for local MLX).
   private health: Health = "checking";
@@ -123,11 +126,16 @@ export class IndexDashboard {
     if (this.rss > this.peakRss) this.peakRss = this.rss;
   }
 
-  /** Record a sample only when files actually advanced; keep a recent window. */
+  /** Record a sample only when the unit count advanced; keep a recent window. */
   private recordSample(p: IndexProgress): void {
+    if (p.phase !== this.lastPhase) {
+      this.samples = [];
+      this.lastPhase = p.phase;
+    }
+    const cur = p.phase === "embed" ? p.chunksDone ?? 0 : p.filesDone;
     const last = this.samples[this.samples.length - 1];
-    if (last && p.filesDone === last.files) return;
-    this.samples.push({ t: Date.now(), files: p.filesDone });
+    if (last && cur === last.files) return;
+    this.samples.push({ t: Date.now(), files: cur });
     // Slide the window, but always keep the two most recent points so a stall
     // holds the last good rate instead of dropping to zero.
     const cutoff = Date.now() - RATE_WINDOW_MS;
@@ -176,20 +184,24 @@ export class IndexDashboard {
   private build(): string[] {
     const cols = this.out.columns || 80;
     const p = this.prog;
-    const done = p?.filesDone ?? 0;
-    const total = p?.filesTotal ?? 0;
+    // Phase 1 (structure) is file-based; phase 2 (embed) is chunk-based.
+    const embedding = p?.phase === "embed";
+    const unit = embedding ? "chunks" : "files";
+    const done = (embedding ? p?.chunksDone : p?.filesDone) ?? 0;
+    const total = (embedding ? p?.chunksTotal : p?.filesTotal) ?? 0;
     const pct = total ? done / total : 0;
     const elapsed = (Date.now() - this.startedAt) / 1000;
     const remaining = total - done;
-    const rate = this.rate(); // files/sec
+    const rate = this.rate(); // units/sec
     const eta = rate > 0 && remaining > 0 ? remaining / rate : NaN;
 
     const spin = c.cyan(SPINNER[this.frame]);
     const endpoint = this.opts.healthUrl
       ? `${this.opts.endpoint} ${this.healthDot()}`
       : this.opts.endpoint;
+    const phaseLabel = embedding ? "phase 2 · embedding" : "phase 1 · structure";
     const header =
-      `${spin} ${c.bold(p?.repo ?? "…")}  ${c.dim("·")}  ` +
+      `${spin} ${c.bold(p?.repo ?? "…")}  ${c.dim("·")}  ${c.yellow(phaseLabel)}  ${c.dim("·")}  ` +
       `${this.opts.provider} ${c.cyan(this.opts.model)}  ${c.dim("·")}  ` +
       `${endpoint}`;
 
@@ -198,9 +210,9 @@ export class IndexDashboard {
     const bar = c.cyan(BAR_FILL.repeat(filled)) + c.dim(BAR_EMPTY.repeat(barW - filled));
     const barLine =
       `  ${bar} ${c.bold(`${Math.round(pct * 100)}%`)}  ` +
-      `${c.dim(`${fmtNum(done)}/${fmtNum(total)} files`)}`;
+      `${c.dim(`${fmtNum(done)}/${fmtNum(total)} ${unit}`)}`;
 
-    const rateLabel = rate > 0 ? `${fmtNum(Math.round(rate * 60))} files/min` : "— files/min";
+    const rateLabel = rate > 0 ? `${fmtNum(Math.round(rate * 60))} ${unit}/min` : `— ${unit}/min`;
     const stats =
       `  ${c.bold(fmtNum(p?.chunks ?? 0))} chunks  ${c.dim("·")}  ${rateLabel}  ${c.dim("·")}  ` +
       `ETA ${fmtDur(eta)}  ${c.dim("·")}  elapsed ${fmtDur(elapsed)}`;
@@ -228,9 +240,13 @@ export class IndexDashboard {
     if (now - this.lastPlainAt < 2000) return;
     this.lastPlainAt = now;
     const p = this.prog!;
-    const pct = p.filesTotal ? Math.round((p.filesDone / p.filesTotal) * 100) : 100;
+    const embedding = p.phase === "embed";
+    const done = (embedding ? p.chunksDone : p.filesDone) ?? 0;
+    const total = (embedding ? p.chunksTotal : p.filesTotal) ?? 0;
+    const unit = embedding ? "chunks" : "files";
+    const pct = total ? Math.round((done / total) * 100) : 100;
     this.out.write(
-      `  [${p.repo}] ${pct}% — ${p.filesDone}/${p.filesTotal} files, ${p.chunks} chunks, ` +
+      `  [${p.repo} · ${p.phase}] ${pct}% — ${done}/${total} ${unit}, ${p.chunks} chunks, ` +
         `rss ${fmtBytes(process.memoryUsage.rss())} · ${p.currentFile ?? ""}\n`,
     );
   }

@@ -1,0 +1,122 @@
+[
+  {
+    "id": "click-01",
+    "category": "semantic",
+    "query": "how are command line options parsed from argv",
+    "expected": ["src/click/parser.py"],
+    "k": 5,
+    "rationale": "parser.py holds _OptionParser.parse_args and _process_opts/_match_long_opt/_match_short_opt (lines 298-503) that turn argv into option values"
+  },
+  {
+    "id": "click-02",
+    "category": "semantic",
+    "query": "where is user prompted for input on the terminal",
+    "expected": ["src/click/termui.py"],
+    "k": 5,
+    "rationale": "termui.py defines prompt() at line 129 and confirm() at line 242, the interactive input helpers"
+  },
+  {
+    "id": "click-03",
+    "category": "semantic",
+    "query": "how is the terminal width detected for help text wrapping",
+    "expected": ["src/click/formatting.py"],
+    "k": 5,
+    "rationale": "formatting.py HelpFormatter.__init__ (line 141) uses shutil.get_terminal_size().columns clamped to max_width to compute wrap width"
+  },
+  {
+    "id": "click-04",
+    "category": "semantic",
+    "query": "how does click write output to stdout and strip ansi color codes for files",
+    "expected": ["src/click/utils.py:echo"],
+    "k": 5,
+    "rationale": "utils.py echo() at line 246 handles output and strips color codes when target is not a terminal (line 333 comment)"
+  },
+  {
+    "id": "click-05",
+    "category": "semantic",
+    "query": "how are string values converted and validated into typed parameter values",
+    "expected": ["src/click/types.py"],
+    "k": 5,
+    "rationale": "types.py defines ParamType.convert and subclasses (IntParamType, Choice, Path, File, etc.) that convert raw strings to typed values"
+  },
+  {
+    "id": "click-06",
+    "category": "semantic",
+    "query": "how is a progress bar rendered and updated",
+    "expected": ["src/click/_termui_impl.py:ProgressBar", "src/click/termui.py"],
+    "k": 5,
+    "rationale": "_termui_impl.py ProgressBar class (line 57) implements rendering; termui.progressbar() at line 356 is the public factory"
+  },
+  {
+    "id": "click-07",
+    "category": "semantic",
+    "query": "how does text get styled with ansi colors",
+    "expected": ["src/click/termui.py:style"],
+    "k": 5,
+    "rationale": "termui.py style() at line 580 builds ANSI escape sequences; unstyle() and secho() are adjacent"
+  },
+  {
+    "id": "click-08",
+    "category": "semantic",
+    "query": "how is shell tab completion generated for bash zsh and fish",
+    "expected": ["src/click/shell_completion.py"],
+    "k": 5,
+    "rationale": "shell_completion.py defines ShellComplete, BashComplete, ZshComplete, FishComplete and shell_complete()"
+  },
+  {
+    "id": "click-09",
+    "category": "exact",
+    "query": "NoSuchOption",
+    "expected": ["src/click/exceptions.py:NoSuchOption"],
+    "k": 5,
+    "rationale": "class NoSuchOption(UsageError) defined at exceptions.py line 232"
+  },
+  {
+    "id": "click-10",
+    "category": "exact",
+    "query": "get_current_context",
+    "expected": ["src/click/globals.py:get_current_context"],
+    "k": 5,
+    "rationale": "get_current_context defined in globals.py (overloads at lines 13/17, impl at line 20)"
+  },
+  {
+    "id": "click-11",
+    "category": "exact",
+    "query": "make_pass_decorator",
+    "expected": ["src/click/decorators.py:make_pass_decorator"],
+    "k": 5,
+    "rationale": "make_pass_decorator defined in decorators.py at line 51"
+  },
+  {
+    "id": "click-12",
+    "category": "exact",
+    "query": "CliRunner",
+    "expected": ["src/click/testing.py:CliRunner"],
+    "k": 5,
+    "rationale": "class CliRunner defined in testing.py at line 317, with invoke() at line 596"
+  },
+  {
+    "id": "click-13",
+    "category": "structural-adjacent",
+    "query": "what is the abstract base class for all parameter value types",
+    "expected": ["src/click/types.py:ParamType"],
+    "k": 5,
+    "rationale": "ParamType(abc.ABC) at types.py line 42 is the base; IntParamType, Choice, File, Path all subclass it"
+  },
+  {
+    "id": "click-14",
+    "category": "structural-adjacent",
+    "query": "what is the base class shared by Option and Argument",
+    "expected": ["src/click/core.py:Parameter"],
+    "k": 5,
+    "rationale": "class Parameter(ABC) at core.py line 2125; Option (line 2791) and Argument (line 3531) both extend Parameter"
+  },
+  {
+    "id": "click-15",
+    "category": "structural-adjacent",
+    "query": "where is a command's callback actually invoked",
+    "expected": ["src/click/core.py:invoke"],
+    "k": 5,
+    "rationale": "Command.invoke at core.py line 1339 calls ctx.invoke(self.callback); Context.invoke overloads/impl at lines 846-853"
+  }
+]

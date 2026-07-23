@@ -6,10 +6,10 @@ import os from "node:os";
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { Codeseekr } from "./index.js";
-import type { IndexResult, SearchResult, RepoResults, SearchMode } from "./index.js";
+import type { IndexResult, IndexProgress, SearchResult, RepoResults, SearchMode, StoredSymbol } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
-import { formatResults, formatPerRepoResults, toJsonResult } from "./format.js";
+import { formatResults, formatPerRepoResults, formatContext, toJsonResult } from "./format.js";
 
 const program = new Command();
 
@@ -97,27 +97,34 @@ program
   .description("Index one or more repositories. Incremental: only changed files are re-embedded, deleted files are pruned.")
   .argument("[paths...]", "repo paths to index (default: current directory)")
   .option("-n, --name <name>", "repo name (single path only; default: directory basename)")
-  .option("-f, --force", "re-embed every file, ignoring the incremental cache")
+  .option("-f, --force", "re-chunk every file (embeddings reuse the embed cache)")
   .option("--ignore-gitignore", "index files that would normally be excluded by .gitignore")
   .option("--skip-ext <exts...>", "exclude these extensions (dot optional, e.g. .swift m); remembered for future index/reindex")
   .option("--exclude <patterns...>", "exclude paths matching these gitignore-style patterns (e.g. docs 'spec/' '**/*.md'); remembered for future index/reindex")
-  .action(async (paths: string[], opts: { name?: string; force?: boolean; ignoreGitignore?: boolean; skipExt?: string[]; exclude?: string[] }) => {
+  .option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)")
+  .action(async (paths: string[], opts: { name?: string; force?: boolean; ignoreGitignore?: boolean; skipExt?: string[]; exclude?: string[]; structuralOnly?: boolean }) => {
     const seekr = makeCodeseekr();
-    // Fail fast (same exit-code contract as search/doctor) instead of silently
-    // provisioning the runtime mid-index — that download can take several
-    // minutes inside the warm daemon and looks like a hang. Provisioning is the
-    // job of the explicit, loud `setup` command.
+    // Platform failure stays fatal. A missing runtime no longer is: phase 1
+    // (structural + BM25) needs no model, so we run it, warn, and exit 20 —
+    // setup is still genuinely the next step, but the repo is keyword-searchable
+    // and structurally queryable the moment we return. Provisioning stays the
+    // job of the explicit, loud `setup` command (a silent multi-minute model
+    // download mid-index looks like a hang).
     const r = seekr.searchReadiness();
-    if (r.code === 10 || r.code === 20) {
-      process.exitCode = r.code;
-      console.error(
-        r.code === 10
-          ? `${r.status} — codeseekr requires an Apple Silicon Mac (darwin/arm64).`
-          : "Embedding runtime not provisioned. Run `codeseekr setup` first — the first run installs the MLX deps and downloads the model (several minutes), then re-run `index`.",
-      );
+    if (r.code === 10) {
+      process.exitCode = 10;
+      console.error(`${r.status} — codeseekr requires an Apple Silicon Mac (darwin/arm64).`);
       seekr.close();
       return;
     }
+    const runtimeMissing = !seekr.runtimeReady();
+    if (runtimeMissing && !opts.structuralOnly) {
+      console.error(
+        "Embedding runtime not provisioned — indexing structure only (keyword search + symbols work now). " +
+          "Run `codeseekr setup`, then `codeseekr index` again to embed.",
+      );
+    }
+    const structuralOnly = Boolean(opts.structuralOnly) || runtimeMissing;
     const dash = makeDashboard(seekr);
     try {
       const targets = paths.length ? paths : [process.cwd()];
@@ -133,7 +140,8 @@ program
           ignoreGitignore: opts.ignoreGitignore,
           skipExts: normalizeExts(opts.skipExt),
           excludes: opts.exclude,
-          onProgress: dash.update,
+          embed: !structuralOnly,
+          onProgress: phaseAwareProgress(dash),
         });
         dash.log(summaryLine(r));
       }
@@ -143,6 +151,9 @@ program
     } finally {
       dash.stop();
       seekr.close();
+      // Explicit --structural-only is a deliberate choice (exit 0); an
+      // unprovisioned runtime means setup is still required (exit 20).
+      if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
     }
   });
 
@@ -165,12 +176,14 @@ program
         fail(`invalid --mode "${opts.mode}" (expected: hybrid, semantic, or keyword)`);
       }
       // Self-report readiness so an agent can run `search` alone and branch on a
-      // non-zero exit, instead of a separate `doctor` preflight. Same exit-code
-      // contract: 10 platform · 20 runtime missing · 30 not indexed. Keyword mode
-      // never loads the model, so a missing runtime (20) doesn't block it — only
-      // the platform and index checks apply.
+      // non-zero exit, instead of a separate `doctor` preflight. Exit-code
+      // contract: 10 platform · 20 nothing indexed AND runtime missing · 30 not
+      // indexed. An indexed store with a missing runtime is code 0 now (search
+      // degrades to keyword-only), so the old "keyword mode bypasses 20" carve
+      // out is gone: 20/30 both mean there is nothing to search, and letting
+      // keyword mode through would return a misleading empty exit-0 result.
       const r = seekr.searchReadiness();
-      if (r.code !== 0 && !(mode === "keyword" && r.code === 20)) {
+      if (r.code !== 0) {
         process.exitCode = r.code;
         if (opts.json || opts.debug) {
           console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
@@ -231,15 +244,19 @@ program
 program
   .command("reindex")
   .description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.")
-  .option("-f, --force", "re-embed every file, ignoring the incremental cache")
+  .option("-f, --force", "re-chunk every file (embeddings reuse the embed cache)")
   .option("-r, --repo <names...>", "restrict to these repo names")
   .option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)")
   .option("--json", "output JSON (for --dry-run)")
   .option("--skip-ext <exts...>", "replace remembered extension filters; prunes any already-indexed files of those types (dot optional, e.g. .swift m)")
   .option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded")
-  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[]; exclude?: string[] }) => {
+  .option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)")
+  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[]; exclude?: string[]; structuralOnly?: boolean }) => {
     const seekr = makeCodeseekr();
     const dash = makeDashboard(seekr);
+    // Same relaxed contract as `index`: proceed phase-1-only on a missing
+    // runtime, warn, exit 20 after (unless --structural-only was deliberate).
+    const runtimeMissing = !seekr.runtimeReady();
     try {
       const repos = seekr.listRepos();
       if (repos.length === 0) {
@@ -268,9 +285,24 @@ program
         }
         return;
       }
+      if (runtimeMissing && !opts.structuralOnly) {
+        console.error(
+          "Embedding runtime not provisioned — reindexing structure only (keyword search + symbols stay fresh). " +
+            "Run `codeseekr setup`, then `codeseekr reindex` to embed.",
+        );
+      }
+      const structuralOnly = Boolean(opts.structuralOnly) || runtimeMissing;
       dash.start();
-      const results = await seekr.reindexAll({ force: opts.force, repos: opts.repo, skipExts: normalizeExts(opts.skipExt), excludes: opts.exclude, onProgress: dash.update });
+      const results = await seekr.reindexAll({
+        force: opts.force,
+        repos: opts.repo,
+        skipExts: normalizeExts(opts.skipExt),
+        excludes: opts.exclude,
+        embed: !structuralOnly,
+        onProgress: phaseAwareProgress(dash),
+      });
       for (const r of results) dash.log(summaryLine(r));
+      if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
     } catch (err) {
       dash.stop();
       fail((err as Error).message);
@@ -359,7 +391,11 @@ program
       console.log(`Repositories : ${s.repos}`);
       console.log(`Files        : ${s.files}`);
       console.log(`Chunks       : ${s.chunks}`);
+      console.log(`Symbols      : ${s.symbols}`);
       console.log(`Embedding    : ${s.model ?? "(none yet)"}${s.dims ? ` (${s.dims}-dim)` : ""}`);
+      if (s.pending > 0) console.log(`Pending embed: ${s.pending} chunk(s)`);
+      console.log(`Search mode  : ${s.dims ? "hybrid" : "keyword-only"}`);
+      console.log(`Embed cache  : ${s.cache.entries.toLocaleString("en-US")} entries (${Math.round(s.cache.bytes / (1 << 20))} MB)`);
       console.log(`Data dir     : ${seekr.config.dataDir}`);
     } finally {
       seekr.close();
@@ -429,6 +465,155 @@ program
   });
 
 program
+  .command("symbols")
+  .description("List indexed symbol definitions (functions, classes, methods). Structural — no model load.")
+  .argument("[pattern]", "exact leaf/dotted name; include % for a SQL LIKE pattern (_ stays literal without %)")
+  .option("-r, --repo <names...>", "restrict to these repo names")
+  .option("--kind <kind>", "filter by AST kind (e.g. function_declaration, class_definition)")
+  .option("--path <glob>", "filter by rel-path glob (e.g. 'src/*')")
+  .option("--lang <language>", "filter by language (e.g. typescript, python)")
+  .option("-k, --limit <n>", "max symbols", (v) => parseInt(v, 10), 50)
+  .option("--json", "output JSON")
+  .action((pattern: string | undefined, opts: { repo?: string[]; kind?: string; path?: string; lang?: string; limit: number; json?: boolean }) => {
+    const seekr = makeCodeseekr();
+    try {
+      if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
+      const rows = seekr.symbols(pattern, {
+        repos: opts.repo,
+        kind: opts.kind,
+        pathGlob: opts.path,
+        language: opts.lang,
+        limit: opts.limit,
+      });
+      if (opts.json) {
+        console.log(JSON.stringify(rows.map(toJsonSymbol), null, 2));
+      } else if (rows.length === 0) {
+        console.log(pattern ? `No symbols matching "${pattern}".` : "No symbols.");
+      } else {
+        for (const s of rows) {
+          console.log(
+            `${String(s.startLine).padStart(5)}-${String(s.endLine).padEnd(5)}  ${s.kind}  ${s.namePath}  ${s.repoName}/${s.relPath}`,
+          );
+        }
+      }
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
+  .command("callers")
+  .description("Who calls a symbol: its definitions plus grouped call sites. Structural — no model load.")
+  .argument("<name>", "callee name; dotted (Class.method) additionally filters the definitions shown")
+  .option("-r, --repo <names...>", "restrict to these repo names")
+  .option("--path <glob>", "only call sites in files matching this rel-path glob")
+  .option("-k, --limit <n>", "max caller groups", (v) => parseInt(v, 10), 20)
+  .option("--json", "output JSON")
+  .action((name: string, opts: { repo?: string[]; path?: string; limit: number; json?: boolean }) => {
+    const seekr = makeCodeseekr();
+    try {
+      if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
+      const report = seekr.callers(name, { repos: opts.repo, pathGlob: opts.path, limit: opts.limit });
+      if (opts.json) {
+        console.log(
+          JSON.stringify(
+            {
+              callee: report.callee,
+              definitions: report.definitions.map(toJsonSymbol),
+              callers: report.callers.map((c) => ({
+                callerNamePath: c.callerNamePath,
+                relPath: c.relPath,
+                absPath: c.absPath,
+                line: c.line,
+                count: c.count,
+                repo: c.repoName,
+              })),
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      if (report.definitions.length === 0 && report.callers.length === 0) {
+        console.log(`No definitions or call sites found for "${name}".`);
+        return;
+      }
+      if (report.definitions.length > 0) {
+        console.log(`Definitions of ${report.callee}:`);
+        for (const d of report.definitions) {
+          console.log(`  ${d.namePath}  ${d.repoName}/${d.relPath}:${d.startLine}${d.signature ? `  — ${d.signature}` : ""}`);
+        }
+      }
+      if (report.callers.length > 0) {
+        console.log(`Called by (${report.callers.length} group(s)):`);
+        for (const c of report.callers) {
+          console.log(`  ${c.callerNamePath ?? "<top-level>"}  ${c.repoName}/${c.relPath}:${c.line}${c.count > 1 ? `  ×${c.count}` : ""}`);
+        }
+      }
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
+  .command("context")
+  .description("Semantic search + structural blast radius in one call: each hit with its definitions, callers, and callees.")
+  .argument("<query...>", "natural-language or keyword query")
+  .option("-k, --limit <n>", "hits to enrich (max 10)", (v) => parseInt(v, 10), 3)
+  .option("-r, --repo <names...>", "restrict to these repo names")
+  .option("--callers <n>", "max caller groups per hit (0 disables)", (v) => parseInt(v, 10), 5)
+  .option("--callees <n>", "max callees per hit (0 disables)", (v) => parseInt(v, 10), 5)
+  .option("--full", "full chunk body for hits (refs stay one-line)")
+  .option("--json", "output JSON")
+  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; callers: number; callees: number; full?: boolean; json?: boolean }) => {
+    const seekr = makeCodeseekr();
+    try {
+      // Same self-reported readiness contract as search…
+      const r = seekr.searchReadiness();
+      if (r.code !== 0) {
+        process.exitCode = r.code;
+        if (opts.json) {
+          console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
+        } else {
+          console.log(r.next ? `${r.status} — run \`${r.next}\`` : r.status);
+        }
+        return;
+      }
+      // …plus 30 when chunks exist but the structural tables predate this
+      // version (pre-upgrade index): reindex, don't re-add repos.
+      if (exitIfNoStructuralData(seekr, opts.repo, Boolean(opts.json))) return;
+
+      const bundle = await seekr.context(queryParts.join(" "), {
+        limit: opts.limit,
+        repos: opts.repo,
+        callers: opts.callers,
+        callees: opts.callees,
+      });
+      if (opts.json) {
+        const out = {
+          query: bundle.query,
+          hits: bundle.hits.map((h) => ({
+            hit: { ...toJsonResult(h.hit, { full: opts.full }), repo: h.hit.repoName, score: h.hit.score },
+            definitions: h.definitions,
+            callers: h.callers,
+            callees: h.callees,
+            ...(h.truncated ? { truncated: h.truncated } : {}),
+          })),
+          ...(bundle.degraded ? { degraded: bundle.degraded, hint: bundle.hint } : {}),
+        };
+        console.log(JSON.stringify(out, null, 2));
+      } else {
+        console.log(formatContext(bundle, { full: opts.full }));
+      }
+    } catch (err) {
+      fail((err as Error).message);
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
   .command("link")
   .description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.")
   .action(() => {
@@ -487,10 +672,73 @@ function printPerRepoResults(query: string, grouped: RepoResults[], full: boolea
 }
 
 function summaryLine(r: IndexResult): string {
+  const embed =
+    r.chunksPending > 0
+      ? `embedded ${r.chunksEmbedded}, ${r.chunksPending} pending`
+      : r.chunksEmbedded > 0
+        ? `embedded ${r.chunksEmbedded}${r.fromCache > 0 ? ` (${r.fromCache} cached)` : ""}`
+        : "up to date";
   return (
-    `✓ ${r.repo.name}: ${r.chunks} chunks from ${r.filesChanged} changed file(s) ` +
-    `(${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped)`
+    `✓ ${r.repo.name}: ${r.chunks} chunks, ${r.symbols} symbols from ${r.filesChanged} changed file(s) ` +
+    `(${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped) — ${embed}`
   );
+}
+
+/**
+ * Wrap the dashboard's update fn to announce the phase-1 → phase-2 boundary:
+ * the repo is keyword-searchable and structurally queryable from that moment,
+ * long before embedding finishes.
+ */
+function phaseAwareProgress(dash: IndexDashboard): (p: IndexProgress) => void {
+  let structure = { chunks: 0, symbols: 0 };
+  let announced = false;
+  return (p) => {
+    if (p.phase === "structure") {
+      structure = { chunks: p.chunks, symbols: p.symbols ?? 0 };
+      announced = false;
+    }
+    if (p.phase === "embed" && !announced) {
+      announced = true;
+      dash.log(
+        `  searchable now (keyword) — ${structure.chunks} chunks, ${structure.symbols} symbols; embedding ${p.chunksTotal ?? 0} pending…`,
+      );
+    }
+    dash.update(p);
+  };
+}
+
+/**
+ * Shared exit-30 guard for the structural verbs: chunks may exist while the
+ * symbols table is empty (index built by an older version) — the remedy is
+ * `codeseekr reindex`, not re-adding repos.
+ */
+function exitIfNoStructuralData(seekr: Codeseekr, repoNames: string[] | undefined, json: boolean): boolean {
+  if (seekr.hasStructuralData(repoNames)) return false;
+  process.exitCode = 30;
+  const payload = { error: "structural data missing", code: 30, next: "codeseekr reindex" };
+  if (json) {
+    console.log(JSON.stringify(payload, null, 2));
+  } else {
+    console.log("structural data missing — run `codeseekr reindex`");
+  }
+  console.error("No symbols indexed for the targeted repos (index predates structural extraction). Run `codeseekr reindex`.");
+  return true;
+}
+
+/** Project a StoredSymbol to the slim JSON shape (mirrors outline/search field names). */
+function toJsonSymbol(s: StoredSymbol) {
+  return {
+    relPath: s.relPath,
+    absPath: s.absPath,
+    startLine: s.startLine,
+    endLine: s.endLine,
+    kind: s.kind,
+    language: s.language,
+    name: s.name,
+    namePath: s.namePath,
+    ...(s.signature ? { signature: s.signature } : {}),
+    repo: s.repoName,
+  };
 }
 
 function fail(message: string): never {

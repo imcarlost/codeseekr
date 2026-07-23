@@ -5,7 +5,7 @@ description: Semantic code search across one or many local repositories. Use whe
 
 # codeseekr — semantic code search for agents
 
-AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `search`, `outline`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
+AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `search`, `context`, `symbols`, `callers`, `outline`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
 
 **Requires:** Apple Silicon + Node ≥ 24. If `codeseekr doctor` exits `10`, fall back to grep.
 
@@ -15,12 +15,15 @@ AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval — entirely on-device.
 
 | Query | Use |
 |---|---|
-| Conceptual / natural-language ("where is auth validated?") | **codeseekr** |
-| Vague or multi-file topic, even across repos | **codeseekr** |
-| Exact symbol / string you already know (`verifyToken`, `MAX_RETRIES`) | `grep` |
+| Conceptual / natural-language ("where is auth validated?") | **codeseekr search** |
+| Vague or multi-file topic, even across repos | **codeseekr search** |
+| Understand code AND its blast radius ("what calls this?", "what breaks if I change X?") | **codeseekr context** |
+| Exact symbol you already know (`verifyToken`) — its definition(s), signature, location | **codeseekr symbols** |
+| Who calls a known symbol | **codeseekr callers** |
+| Exact literal string (`MAX_RETRIES = 5`, an error message) | `grep` |
 | Single-file lookup or already know the path | `Read` or `grep` |
 
-Don't default to grep for every lookup — for anything conceptual or spanning files, codeseekr returns better signal with less effort.
+Don't default to grep for every lookup — for anything conceptual or spanning files, codeseekr returns better signal with less effort. `symbols`/`callers`/`context` are structural: they read the index's symbol and call-edge tables, load no model, and return instantly.
 
 ## Runbook
 
@@ -34,13 +37,17 @@ codeseekr search "your query" --repo "$REPO" --json    # $REPO = project folder 
 |---|---|---|
 | `0` | hits returned | parse JSON — done |
 | `10` | not Apple Silicon / Node < 24 | fall back to grep |
-| `20` | runtime not provisioned | `codeseekr setup`, then re-run search |
+| `20` | nothing indexed AND runtime not provisioned | `codeseekr setup`, then index |
 | `30` | repo not indexed | `codeseekr index .`, then re-run search |
+| `30` (from `context`/`symbols`/`callers`) | **structural data missing** — chunks exist but the index predates symbol extraction | `codeseekr reindex` (do NOT re-add repos) |
 
-- **`20` → setup:** Downloads the MLX model (~several minutes, first time only). Run with 3-min timeout; background it if exceeded. Then re-search. *(Or, if you only need a lexical lookup, `--mode keyword` runs without the model and won't hit this.)*
+- **`20` → setup:** Downloads the MLX model (~several minutes, first time only). Run with 3-min timeout; background it if exceeded. Then re-search. Exit `20` only fires when there is *nothing indexed at all*; once anything is indexed, search works without the runtime (keyword-only) and exits `0`.
 - **`30` → index:** Embeds the repo (incremental; only changed files re-embed). For large repos with unwanted types, use `--skip-ext .swift .m .h`; to drop whole paths, use `--exclude docs 'spec/' '**/*.md'`. Both filters are **remembered per repo**, so later `index`/`reindex` runs reuse them without repeating the flags. Then re-search.
+- **`30` from a structural verb has a second meaning:** the index has chunks but no symbols (built by an older codeseekr). The JSON error is `{ "error": "structural data missing", "next": "codeseekr reindex" }`. The remedy is `codeseekr reindex` — the index is not empty, so don't start re-adding repos.
 
 First-ever run: **search → 20 → setup → search → 30 → index → search**.
+
+**Two-phase indexing:** `index` runs a fast structural pass first (parse + BM25 + symbols — seconds, no model), then embeds. If the runtime isn't provisioned, `index` still runs phase 1, warns, and exits `20` — from that moment keyword search, `symbols`, `callers`, and `context` all work; run `setup` then `index` again to finish embedding. While embeddings are pending, search runs BM25-only and prints `mode: keyword-only` on stderr (the same token appears as `searchMode` in `status --json` and `degraded` in a context bundle).
 
 ## Answer from the chunk — don't re-verify
 
@@ -184,6 +191,76 @@ codeseekr outline "src/auth.ts" --repo "$REPO" --json
 ```
 
 Then issue a targeted `Read` with `offset`/`limit` rather than fetching the whole file.
+
+## Context
+
+When you need to understand a piece of code **and** its blast radius — "what calls this?", "what breaks if I change X?" — use `context` instead of a search followed by hand-grepping for callers. One call returns the top hits, each enriched with its other definitions, grouped callers, and resolved callees (1-hop, hard-capped, inside the hit's repo):
+
+```bash
+codeseekr context "jwt validation" --repo "$REPO" --json
+```
+
+```jsonc
+{
+  "query": "jwt validation",
+  "hits": [
+    {
+      "hit": { "relPath": "src/auth.ts", "absPath": "/abs/src/auth.ts", "startLine": 10, "endLine": 30,
+               "symbol": "verifyJwt", "kind": "function_declaration", "language": "typescript",
+               "content": "…snippet…", "repo": "api" },
+      "definitions": [ /* other defs of the same leaf name: overloads, protocol impls */ ],
+      "callers": [ { "callerNamePath": "AuthMiddleware.handle", "relPath": "src/middleware.ts",
+                     "absPath": "/abs/src/middleware.ts", "line": 42, "count": 2 } ],
+      "callees": [ { "name": "decodeToken", "line": 12, "definition": { /* absent = external */ } } ],
+      "truncated": { "callers": 5 }   // present only when a cap cut the list
+    }
+  ],
+  "degraded": "keyword-only"          // present only while embeddings are pending
+}
+```
+
+Flags: `-k` hits to enrich (default 3, max 10) · `--callers <n>` / `--callees <n>` caps (default 5, `0` disables) · `--full` full hit bodies · `-r/--repo`.
+
+A callee without a `definition` is external (stdlib/dependency) — don't chase it. `count` on a caller group is the number of call sites in that (caller, file) pair.
+
+Anti-pattern:
+
+```bash
+# WRONG — search, then re-derive the blast radius by hand
+codeseekr search "jwt validation" --repo "$REPO" --json
+grep -rn "verifyJwt" . | grep -v "def verifyJwt"
+
+# RIGHT — one call carries the hits AND their callers/callees
+codeseekr context "jwt validation" --repo "$REPO" --json
+```
+
+## Symbols
+
+When you already know the symbol's name (or a pattern of it) and want its definition(s) — location, signature, kind — skip search entirely:
+
+```bash
+codeseekr symbols verifyJwt --repo "$REPO" --json
+codeseekr symbols "handle%" --kind method_definition --lang typescript --json   # SQL LIKE when % is present
+# → [{ "relPath": "src/auth.ts", "absPath": "/abs/src/auth.ts", "startLine": 10, "endLine": 30,
+#      "kind": "function_declaration", "language": "typescript", "name": "verifyJwt",
+#      "namePath": "AuthService.verifyJwt", "signature": "async verifyJwt(token: string)", "repo": "api" }]
+```
+
+Flags: `[pattern]` exact name/namePath, or SQL LIKE when it contains `%` (a bare `_` stays literal, so snake_case lookups are exact) · `--kind` · `--path <glob>` · `--lang` · `-k` (default 50) · `-r/--repo`. No model load — instant, works mid-index.
+
+## Callers
+
+Reverse lookup on the call graph: who calls a symbol. Groups call sites by (caller, file), most call sites first:
+
+```bash
+codeseekr callers verifyJwt --repo "$REPO" --json
+# → { "callee": "verifyJwt",
+#     "definitions": [ /* same shape as symbols */ ],
+#     "callers": [{ "callerNamePath": "AuthMiddleware.handle", "relPath": "src/middleware.ts",
+#                   "absPath": "/abs/src/middleware.ts", "line": 42, "count": 2, "repo": "api" }] }
+```
+
+Dotted input (`AuthService.verifyJwt`) matches call sites by the leaf and filters the `definitions` list by the full path. Call edges are name-based (ctags-style): common names (`init`, `get`) will return noisy caller lists — the count-descending order puts the heaviest users first, and dotted filtering narrows definitions, not calls.
 
 ## Maintenance
 

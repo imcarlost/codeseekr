@@ -42,6 +42,53 @@ export interface Chunk {
   content: string;
 }
 
+/**
+ * A definition (function/class/method/...) extracted from the AST during the
+ * structural pass. Carries no repo/file id — those are assigned at insert time.
+ */
+export interface SymbolDef {
+  relPath: string;
+  /** Leaf name, e.g. "verifyJwt". */
+  name: string;
+  /** Dotted trail, e.g. "AuthService.verifyJwt". */
+  namePath: string;
+  /** AST node kind, e.g. "method_definition". */
+  kind: string;
+  language: string;
+  /** 1-based inclusive lines. */
+  startLine: number;
+  endLine: number;
+  /** Header up to the body start, capped (<=200 chars). */
+  signature?: string;
+}
+
+/** A call site (callee reference) extracted during the structural pass. */
+export interface CallSite {
+  relPath: string;
+  /** Leaf name of the callee (ctags-style), e.g. "embed". */
+  calleeName: string;
+  /** Dotted name path of the enclosing definition; undefined at top level. */
+  callerNamePath?: string;
+  /** 1-based line of the call. */
+  line: number;
+}
+
+/** Everything the chunker extracts from one file in a single AST pass. */
+export interface ChunkResult {
+  chunks: Chunk[];
+  symbols: SymbolDef[];
+  callEdges: CallSite[];
+}
+
+/** A symbol row as persisted, joined with its repo (for the `symbols` verb). */
+export interface StoredSymbol extends SymbolDef {
+  id: number;
+  repoId: number;
+  repoName: string;
+  /** Absolute path on disk (repo path joined with relPath). */
+  absPath: string;
+}
+
 /** A chunk as persisted, joined with its repo for search results. */
 export interface StoredChunk extends Chunk {
   id: number;
