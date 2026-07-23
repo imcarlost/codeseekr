@@ -377,17 +377,38 @@ program
   .option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded")
   .option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)")
   .option("--no-cache", "skip embed-cache lookups; fresh embeds overwrite suspect cache entries")
-  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[]; exclude?: string[]; structuralOnly?: boolean; cache?: boolean }) => {
+  .option("--switch-model", "rebuild embeddings under the currently configured model: drop all stored vectors (repos, keyword search, and the structural index stay), then re-embed everything")
+  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[]; exclude?: string[]; structuralOnly?: boolean; cache?: boolean; switchModel?: boolean }) => {
     const seekr = makeCodeseekr();
     const dash = makeDashboard(seekr);
     // Same relaxed contract as `index`: proceed phase-1-only on a missing
     // runtime, warn, exit 20 after (unless --structural-only was deliberate).
     const runtimeMissing = !seekr.runtimeReady();
     try {
+      // --switch-model is a whole-store vector rebuild; it can't be scoped,
+      // dry-run, structural-only, or run without the runtime that re-embeds.
+      if (opts.switchModel) {
+        if (opts.dryRun) fail("--switch-model cannot be combined with --dry-run");
+        if (opts.repo?.length) fail("--switch-model rebuilds the whole store's vectors and cannot be scoped with --repo");
+        if (opts.structuralOnly) fail("--switch-model needs the embedding phase; drop --structural-only");
+        if (runtimeMissing) fail("--switch-model needs the embedding runtime; run `codeseekr setup` first");
+      }
       const repos = seekr.listRepos();
       if (repos.length === 0) {
         console.log("No repositories registered yet. Run `codeseekr index <path>` first.");
         return;
+      }
+      if (opts.switchModel) {
+        const current = seekr.config.embedding.model;
+        const previous = seekr.store.getMeta("embedding_model");
+        if (previous === current) {
+          console.error(`index is already embedded with ${current}; nothing to switch, running a normal reindex`);
+        } else {
+          seekr.dropVectors();
+          console.error(
+            `model switch: dropped ${previous ?? "existing"} vectors (repos, keyword search, and structural data kept); re-embedding everything under ${current}…`,
+          );
+        }
       }
       if (opts.dryRun) {
         const drift = seekr.checkStale({ repos: opts.repo });

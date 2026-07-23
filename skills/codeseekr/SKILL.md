@@ -249,4 +249,10 @@ CODESEEKR_MODEL=mlx-community/embeddinggemma-300m-6bit CODESEEKR_DATA_DIR=~/.cod
 CODESEEKR_MODEL=mlx-community/embeddinggemma-300m-6bit CODESEEKR_DATA_DIR=~/.codeseekr-gemma codeseekr index .
 ```
 
-The model must match the one the index was built with — searching with a different model (or a different prompt style) than you indexed under requires a full `reindex -f`, since the stored vectors carry the old model's affixes.
+The model must match the one the index was built with — stored vectors carry the old model's affixes and dimensionality. If the models differ, indexing fails fast naming both models, and search degrades to keyword-only. The fix is one command:
+
+```bash
+codeseekr reindex --switch-model    # drop stored vectors, re-embed under the configured model
+```
+
+Repos, keyword search, and the structural index are kept; only the embeddings rebuild. Never delete the data dir for a model switch.

@@ -235,7 +235,7 @@ test("model swap against an embedded store fails fast with the rebuild remedy", 
       (err: Error) => {
         assert.match(err.message, /embedded with stub-model/, "names the original model");
         assert.match(err.message, /other-model/, "names the configured model");
-        assert.match(err.message, /delete the index database/i, "carries the rebuild remedy");
+        assert.match(err.message, /reindex --switch-model/, "carries the rebuild command");
         assert.match(err.message, /--model stub-model/, "offers the keep-using-it escape");
         assert.ok(!/Dimension mismatch/.test(err.message), "not the raw sqlite-vec error");
         return true;
@@ -246,6 +246,21 @@ test("model swap against an embedded store fails fast with the rebuild remedy", 
       0,
       "cache never seeded under the new model's key",
     );
+
+    // The fix the error prescribes: dropVectors, then reindex under the new
+    // model. Structural data and repos survive; everything re-embeds at the
+    // new dimensionality and the meta records the new model.
+    const chunkCount = (store.db.prepare("SELECT COUNT(*) AS n FROM chunks").get() as { n: number }).n;
+    store.dropVectors();
+    assert.equal(store.hasVectors, false, "vec table gone");
+    assert.equal(store.getMeta("embedding_model"), undefined, "model meta cleared");
+    assert.equal(store.pendingCount(), chunkCount, "every chunk pending again");
+    assert.ok(store.querySymbols({ limit: 1 }).length > 0, "structural data survives the drop");
+
+    const r = await indexer2.indexRepo(repoDir, "demo");
+    assert.equal(r.chunksPending, 0, "fully embedded under the new model");
+    assert.equal(store.getMeta("embedding_model"), "other-model");
+    assert.equal(store.embeddingDims, DIMS + 2, "vec table rebuilt at the new dims");
   } finally {
     store.close();
   }

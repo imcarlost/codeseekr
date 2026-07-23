@@ -2,7 +2,6 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import type { EmbeddingProvider, CodeseekrConfig, Repo } from "../types.js";
-import { dbPath } from "../config.js";
 import { STRUCTURAL_VERSION, type Store, type EmbeddingRow } from "../storage/store.js";
 import { chunkFile } from "../chunking/chunker.js";
 import { walkRepo } from "./walk.js";
@@ -266,9 +265,9 @@ export class Indexer {
     if (storedModel && storedModel !== model && this.store.hasVectors) {
       throw new Error(
         `Index was embedded with ${storedModel}, but the current model is ${model}. ` +
-          `Vectors from different models are incompatible, so the index must be rebuilt: ` +
-          `delete the index database (${dbPath(this.cfg)}) and re-run \`codeseekr index\` for each repo ` +
-          `(the Python runtime and downloaded models are unaffected), ` +
+          `Vectors from different models are incompatible, so the embeddings must be rebuilt: ` +
+          `run \`codeseekr reindex --switch-model\` (drops stored vectors and re-embeds; ` +
+          `repos, keyword search, and the structural index are kept), ` +
           `or pass --model ${storedModel} to keep using the existing index.`,
       );
     }
@@ -340,8 +339,8 @@ export class Indexer {
         if (vectors[0] && vectors[0].length !== dims) {
           throw new Error(
             `Model ${model} produces ${vectors[0].length}-dim vectors, but the index stores ${dims}-dim vectors. ` +
-              `The index must be rebuilt: delete the index database (${dbPath(this.cfg)}) and re-run \`codeseekr index\` for each repo ` +
-              `(the Python runtime and downloaded models are unaffected).`,
+              `The embeddings must be rebuilt: run \`codeseekr reindex --switch-model\` ` +
+              `(drops stored vectors and re-embeds; repos, keyword search, and the structural index are kept).`,
           );
         }
         const rows: EmbeddingRow[] = [];

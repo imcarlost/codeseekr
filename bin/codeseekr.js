@@ -3331,6 +3331,23 @@ var Store = class {
   get embeddingDims() {
     return this.dims;
   }
+  /**
+   * Drop every stored vector and the embedding model/dims meta, so the next
+   * embed run rebuilds the vec table under the currently configured model
+   * (`reindex --switch-model`). Everything else survives: repos, files,
+   * chunks, BM25, symbols, call edges, and the embed cache (its rows are
+   * keyed by model, so entries for a previous model are inert and age out).
+   * All chunks become pending again by derivation (no vec table = pending).
+   */
+  dropVectors() {
+    const tx = this.db.transaction(() => {
+      this.db.exec("DROP TABLE IF EXISTS vec_chunks");
+      this.db.prepare("DELETE FROM meta WHERE key IN ('embedding_dims', 'embedding_model')").run();
+    });
+    tx();
+    this.vectorReady = false;
+    this.dims = 0;
+  }
   // ---- repos --------------------------------------------------------------
   upsertRepo(name, repoPath) {
     const existing = this.getRepoByPath(repoPath);
@@ -5274,7 +5291,7 @@ var Indexer = class {
     const storedModel = this.store.getMeta("embedding_model");
     if (storedModel && storedModel !== model && this.store.hasVectors) {
       throw new Error(
-        `Index was embedded with ${storedModel}, but the current model is ${model}. Vectors from different models are incompatible, so the index must be rebuilt: delete the index database (${dbPath(this.cfg)}) and re-run \`codeseekr index\` for each repo (the Python runtime and downloaded models are unaffected), or pass --model ${storedModel} to keep using the existing index.`
+        `Index was embedded with ${storedModel}, but the current model is ${model}. Vectors from different models are incompatible, so the embeddings must be rebuilt: run \`codeseekr reindex --switch-model\` (drops stored vectors and re-embeds; repos, keyword search, and the structural index are kept), or pass --model ${storedModel} to keep using the existing index.`
       );
     }
     const cacheCfg = this.cfg.embedding.cache;
@@ -5321,7 +5338,7 @@ var Indexer = class {
         }
         if (vectors[0] && vectors[0].length !== dims) {
           throw new Error(
-            `Model ${model} produces ${vectors[0].length}-dim vectors, but the index stores ${dims}-dim vectors. The index must be rebuilt: delete the index database (${dbPath(this.cfg)}) and re-run \`codeseekr index\` for each repo (the Python runtime and downloaded models are unaffected).`
+            `Model ${model} produces ${vectors[0].length}-dim vectors, but the index stores ${dims}-dim vectors. The embeddings must be rebuilt: run \`codeseekr reindex --switch-model\` (drops stored vectors and re-embeds; repos, keyword search, and the structural index are kept).`
           );
         }
         const rows = [];
@@ -6159,6 +6176,16 @@ var Codeseekr = class {
     const scoped = opts.repos && opts.repos.length === 1 ? this.resolveRepos(opts.repos)[0] : void 0;
     return this.indexer.embedPending({ repoId: scoped?.id, repoName: scoped?.name, noCache: opts.noCache, onProgress: opts.onProgress });
   }
+  /**
+   * Model-swap rebuild: drop every stored vector (structural data, repos, and
+   * BM25 stay) so the next embed run rebuilds under the configured model.
+   * Returns the model the vectors belonged to, if recorded.
+   */
+  dropVectors() {
+    const previousModel = this.store.getMeta("embedding_model");
+    this.store.dropVectors();
+    return { previousModel };
+  }
   /** Prune the embed cache with the configured limits. Returns removed counts. */
   pruneCache() {
     const { maxAgeDays, maxBytes } = this.config.embedding.cache;
@@ -6990,15 +7017,33 @@ program2.command("dupes").description("Near-duplicate and cross-repo twin report
     seekr.close();
   }
 });
-program2.command("reindex").description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.").option("-f, --force", "re-chunk every file (embeddings reuse the embed cache)").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)").option("--json", "output JSON (for --dry-run)").option("--skip-ext <exts...>", "replace remembered extension filters; prunes any already-indexed files of those types (dot optional, e.g. .swift m)").option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded").option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)").option("--no-cache", "skip embed-cache lookups; fresh embeds overwrite suspect cache entries").action(async (opts) => {
+program2.command("reindex").description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.").option("-f, --force", "re-chunk every file (embeddings reuse the embed cache)").option("-r, --repo <names...>", "restrict to these repo names").option("--dry-run", "report changed/deleted file counts without re-embedding (no model load)").option("--json", "output JSON (for --dry-run)").option("--skip-ext <exts...>", "replace remembered extension filters; prunes any already-indexed files of those types (dot optional, e.g. .swift m)").option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded").option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)").option("--no-cache", "skip embed-cache lookups; fresh embeds overwrite suspect cache entries").option("--switch-model", "rebuild embeddings under the currently configured model: drop all stored vectors (repos, keyword search, and the structural index stay), then re-embed everything").action(async (opts) => {
   const seekr = makeCodeseekr();
   const dash = makeDashboard(seekr);
   const runtimeMissing = !seekr.runtimeReady();
   try {
+    if (opts.switchModel) {
+      if (opts.dryRun) fail("--switch-model cannot be combined with --dry-run");
+      if (opts.repo?.length) fail("--switch-model rebuilds the whole store's vectors and cannot be scoped with --repo");
+      if (opts.structuralOnly) fail("--switch-model needs the embedding phase; drop --structural-only");
+      if (runtimeMissing) fail("--switch-model needs the embedding runtime; run `codeseekr setup` first");
+    }
     const repos2 = seekr.listRepos();
     if (repos2.length === 0) {
       console.log("No repositories registered yet. Run `codeseekr index <path>` first.");
       return;
+    }
+    if (opts.switchModel) {
+      const current = seekr.config.embedding.model;
+      const previous = seekr.store.getMeta("embedding_model");
+      if (previous === current) {
+        console.error(`index is already embedded with ${current}; nothing to switch, running a normal reindex`);
+      } else {
+        seekr.dropVectors();
+        console.error(
+          `model switch: dropped ${previous ?? "existing"} vectors (repos, keyword search, and structural data kept); re-embedding everything under ${current}\u2026`
+        );
+      }
     }
     if (opts.dryRun) {
       const drift = seekr.checkStale({ repos: opts.repo });

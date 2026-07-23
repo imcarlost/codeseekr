@@ -102,9 +102,12 @@ codeseekr doctor --json           # full diagnostic
 codeseekr reindex                           # incremental refresh of all repos
 codeseekr reindex --repo api web            # or just some repos
 codeseekr reindex --dry-run                 # report drift without re-embedding
-codeseekr reindex --force                   # re-embed everything
+codeseekr reindex --force                   # re-chunk everything (embeddings reuse the cache)
 codeseekr reindex --skip-ext .swift .m      # exclude extensions and prune any already indexed
+codeseekr reindex --switch-model            # rebuild embeddings under the configured model
 ```
+
+`--switch-model` is the model-migration path: it drops every stored vector (repos, keyword search, and the structural index are untouched) and re-embeds the whole store under the currently configured model. Indexing against a store embedded with a different model fails fast and names this command; there is no need to delete the database by hand. It applies to the whole store, so it can't be combined with `--repo`, `--dry-run`, or `--structural-only`.
 
 `status`, `doctor`, and `reindex --dry-run` are the building blocks for automated callers; their JSON contracts and `doctor`'s exit codes are documented in [Scripting & Agents](scripting-and-agents.md). None of those three load the embedding model, so they're fast.
 

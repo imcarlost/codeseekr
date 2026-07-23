@@ -248,6 +248,24 @@ export class Store {
     return this.dims;
   }
 
+  /**
+   * Drop every stored vector and the embedding model/dims meta, so the next
+   * embed run rebuilds the vec table under the currently configured model
+   * (`reindex --switch-model`). Everything else survives: repos, files,
+   * chunks, BM25, symbols, call edges, and the embed cache (its rows are
+   * keyed by model, so entries for a previous model are inert and age out).
+   * All chunks become pending again by derivation (no vec table = pending).
+   */
+  dropVectors(): void {
+    const tx = this.db.transaction(() => {
+      this.db.exec("DROP TABLE IF EXISTS vec_chunks");
+      this.db.prepare("DELETE FROM meta WHERE key IN ('embedding_dims', 'embedding_model')").run();
+    });
+    tx();
+    this.vectorReady = false;
+    this.dims = 0;
+  }
+
   // ---- repos --------------------------------------------------------------
 
   upsertRepo(name: string, repoPath: string): Repo {
