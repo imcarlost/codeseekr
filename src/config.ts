@@ -17,6 +17,8 @@ const DEFAULTS: CodeseekrConfig = {
     maxLength: 1024,
     queryInstruction:
       "Given a code search query, retrieve relevant code chunks that satisfy it",
+    similarInstruction:
+      "Given a code snippet, retrieve code chunks that are functionally equivalent or closely related to it",
     promptStyle: "auto",
     warmServer: true,
     idleTimeoutMs: 180_000,

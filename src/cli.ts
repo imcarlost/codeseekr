@@ -228,6 +228,145 @@ program
   });
 
 program
+  .command("similar")
+  .description("Search by example: the vector neighborhood of a snippet or file:lines range. Point --repo at another repo to find cross-platform twins.")
+  .argument("[target]", "file[:start-end] — path is cwd-relative, absolute, or repo-relative (omit with --text)")
+  .option("--text <snippet>", "inline snippet instead of a file target")
+  .option("-r, --repo <names...>", "restrict to these repo names (e.g. the other platform's repo)")
+  .option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5)
+  .option("--threshold <f>", "minimum cosine similarity 0..1", (v) => parseFloat(v), 0.5)
+  .option("--full", "full chunk bodies (default: a snippet)")
+  .option("--json", "output JSON")
+  .action(async (target: string | undefined, opts: { text?: string; repo?: string[]; limit: number; threshold: number; full?: boolean; json?: boolean }) => {
+    const seekr = makeCodeseekr();
+    try {
+      if (!target && !opts.text) fail("pass a file[:start-end] target or --text <snippet>");
+      if (target && opts.text) fail("pass either a file target or --text, not both");
+
+      const r = seekr.searchReadiness();
+      if (r.code !== 0) {
+        process.exitCode = r.code;
+        if (opts.json) {
+          console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
+        } else {
+          console.log(r.next ? `${r.status} — run \`${r.next}\`` : r.status);
+        }
+        return;
+      }
+
+      let input: { text: string; source?: { repoId?: number; relPath: string; startLine: number; endLine: number } };
+      if (opts.text) {
+        input = { text: opts.text };
+      } else {
+        const t = seekr.resolveSimilarTarget(target!);
+        input = {
+          text: t.text,
+          ...(t.relPath
+            ? { source: { repoId: t.repoId, relPath: t.relPath, startLine: t.startLine ?? 1, endLine: t.endLine ?? Number.MAX_SAFE_INTEGER } }
+            : {}),
+        };
+      }
+      if (!input.text.trim()) fail("the input snippet is empty");
+
+      const hits = await seekr.similar(input, { limit: opts.limit, repos: opts.repo, threshold: opts.threshold });
+      if (opts.json) {
+        console.log(JSON.stringify(hits.map((h) => ({
+          relPath: h.relPath,
+          absPath: h.absPath,
+          startLine: h.startLine,
+          endLine: h.endLine,
+          ...(h.symbol ? { symbol: h.symbol } : {}),
+          kind: h.kind,
+          language: h.language,
+          repo: h.repoName,
+          similarity: Number(h.similarity.toFixed(4)),
+          content: opts.full ? h.content : h.content.split("\n").slice(0, 4).join("\n"),
+        })), null, 2));
+      } else if (hits.length === 0) {
+        console.log(`No similar code at similarity >= ${opts.threshold}.`);
+      } else {
+        for (const [i, h] of hits.entries()) {
+          console.log(
+            `${i + 1}. ${h.repoName}/${h.relPath}:${h.startLine}-${h.endLine}` +
+              (h.symbol ? ` — ${h.symbol}` : "") +
+              ` (similarity ${h.similarity.toFixed(3)})`,
+          );
+          const previewLines = opts.full ? h.content.split("\n") : h.content.split("\n").slice(0, 6);
+          console.log("```" + h.language + "\n" + previewLines.join("\n") + "\n```");
+        }
+      }
+    } catch (err) {
+      fail((err as Error).message);
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
+  .command("dupes")
+  .description("Near-duplicate and cross-repo twin report over the index; --diff flags added hunks that already exist (PR hook).")
+  .option("-r, --repo <names...>", "restrict to these repo names")
+  .option("--threshold <f>", "minimum cosine similarity 0..1 (default 0.88; 0.9 with --diff)", (v) => parseFloat(v))
+  .option("-k, --limit <n>", "max pairs/matches", (v) => parseInt(v, 10), 50)
+  .option("--diff", "read a unified diff on stdin and flag added code that already exists in the index")
+  .option("--json", "output JSON")
+  .action(async (opts: { repo?: string[]; threshold?: number; limit: number; diff?: boolean; json?: boolean }) => {
+    const seekr = makeCodeseekr();
+    try {
+      const r = seekr.searchReadiness();
+      if (r.code !== 0) {
+        process.exitCode = r.code;
+        if (opts.json) {
+          console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
+        } else {
+          console.log(r.next ? `${r.status} — run \`${r.next}\`` : r.status);
+        }
+        return;
+      }
+
+      if (opts.diff) {
+        const diffText = await readStdin();
+        if (!diffText.trim()) fail("--diff expects a unified diff on stdin (e.g. `git diff main | codeseekr dupes --diff`)");
+        const matches = await seekr.dupesForDiff(diffText, { repos: opts.repo, threshold: opts.threshold, limit: opts.limit });
+        if (opts.json) {
+          console.log(JSON.stringify(matches, null, 2));
+        } else if (matches.length === 0) {
+          console.log("No added hunks match existing indexed code.");
+        } else {
+          console.log(`${matches.length} added hunk(s) match existing code:`);
+          for (const m of matches) {
+            console.log(
+              `  ${m.file}:${m.startLine}-${m.endLine} ≈ ${m.existing.repo}/${m.existing.relPath}:${m.existing.startLine}-${m.existing.endLine}` +
+                (m.existing.symbol ? ` ${m.existing.symbol}` : "") +
+                ` (${m.existing.similarity.toFixed(3)})`,
+            );
+          }
+        }
+        return;
+      }
+
+      const pairs = seekr.dupes({ repos: opts.repo, threshold: opts.threshold, limit: opts.limit });
+      if (opts.json) {
+        console.log(JSON.stringify(pairs, null, 2));
+      } else if (pairs.length === 0) {
+        console.log("No near-duplicate pairs above the threshold.");
+      } else {
+        for (const p of pairs) {
+          console.log(
+            `${p.kind === "twin" ? "≈ twin" : "≈ dupe"} (${p.similarity.toFixed(3)})  ` +
+              `${p.a.repo}/${p.a.relPath}:${p.a.startLine}${p.a.symbol ? ` ${p.a.symbol}` : ""}  <->  ` +
+              `${p.b.repo}/${p.b.relPath}:${p.b.startLine}${p.b.symbol ? ` ${p.b.symbol}` : ""}`,
+          );
+        }
+      }
+    } catch (err) {
+      fail((err as Error).message);
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
   .command("reindex")
   .description("Refresh all registered repositories. Incremental by default; only changed files are re-embedded.")
   .option("-f, --force", "re-chunk every file (embeddings reuse the embed cache)")
@@ -642,6 +781,13 @@ function toJsonSymbol(s: StoredSymbol) {
 function fail(message: string): never {
   console.error(`Error: ${message}`);
   process.exit(1);
+}
+
+/** Read all of stdin (for `dupes --diff`). */
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of process.stdin) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 /** y/N prompt on stdin; anything but y/Y declines. */

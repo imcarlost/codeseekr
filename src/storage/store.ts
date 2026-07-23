@@ -818,10 +818,14 @@ export class Store {
 
   // ---- retrieval ----------------------------------------------------------
 
-  /** K nearest dense neighbors, optionally restricted to a set of repos. */
-  denseSearch(queryVec: number[], k: number, repoIds?: number[]): DenseHit[] {
+  /**
+   * K nearest dense neighbors, optionally restricted to a set of repos. Accepts
+   * either a number[] query vector or an already-serialized float32 blob (the
+   * dupes scan feeds stored blobs back without a decode/re-encode round trip).
+   */
+  denseSearch(queryVec: number[] | Buffer, k: number, repoIds?: number[]): DenseHit[] {
     if (!this.vectorReady) return [];
-    const blob = vecToBlob(queryVec);
+    const blob = Buffer.isBuffer(queryVec) ? queryVec : vecToBlob(queryVec);
     if (!repoIds || repoIds.length === 0) {
       const rows = this.db
         .prepare(
@@ -868,6 +872,23 @@ export class Store {
     } catch {
       // Malformed FTS expression after sanitization — treat as no sparse hits.
       return [];
+    }
+  }
+
+  /**
+   * Stream every embedded chunk (id, repo, relPath, embedding blob) in scope.
+   * Backs the dupes batch scan; an iterator, not an array, so a large index
+   * never materializes all blobs at once.
+   */
+  *iterateEmbedded(repoIds?: number[]): Generator<{ chunkId: number; repoId: number; relPath: string; symbol?: string; embedding: Buffer }> {
+    if (!this.vectorReady) return;
+    const filter = repoIds && repoIds.length ? ` WHERE c.repo_id IN (${repoIds.map(() => "?").join(",")})` : "";
+    const stmt = this.db.prepare(
+      `SELECT v.chunk_id AS chunkId, c.repo_id AS repoId, c.rel_path AS relPath, c.symbol AS symbol, v.embedding AS embedding
+       FROM vec_chunks v JOIN chunks c ON c.id = v.chunk_id${filter}`,
+    );
+    for (const row of stmt.iterate(...(repoIds && repoIds.length ? repoIds : [])) as IterableIterator<any>) {
+      yield { chunkId: row.chunkId, repoId: row.repoId, relPath: row.relPath, symbol: row.symbol ?? undefined, embedding: row.embedding };
     }
   }
 

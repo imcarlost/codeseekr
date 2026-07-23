@@ -5,7 +5,7 @@ description: Semantic code search across one or many local repositories. Use whe
 
 # codeseekr — semantic code search for agents
 
-AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval fused with a structural call graph — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `search`, `callers`, `outline`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
+AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval fused with a structural call graph — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `search`, `similar`, `dupes`, `callers`, `outline`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
 
 **Requires:** Apple Silicon + Node ≥ 24. If `codeseekr doctor` exits `10`, fall back to grep.
 
@@ -18,6 +18,9 @@ AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval fused with a structural
 | Conceptual / natural-language ("where is auth validated?") | **codeseekr search** |
 | Vague or multi-file topic, even across repos | **codeseekr search** |
 | "What calls this / what breaks if I change X?" | **codeseekr search** (each hit carries callers + callees) or **codeseekr callers** for a known symbol |
+| "Is there already code like this?" — search by example, no query text | **codeseekr similar** |
+| The other platform's counterpart of a class (Kotlin ↔ Swift) | **codeseekr similar** with `--repo <other>` |
+| Copy-paste debt / "does this diff re-implement something?" | **codeseekr dupes** (`--diff` for PR hunks) |
 | Who calls a known symbol (pre-refactor check) | **codeseekr callers** |
 | Exact literal string (`MAX_RETRIES = 5`, an error message) | `grep` |
 | Single-file lookup or already know the path | `Read` or `grep` |
@@ -168,6 +171,35 @@ codeseekr search "feature flags" --repo service-a service-b dashboard --json
 codeseekr search "feature flags" --repo service-a --json
 codeseekr search "feature flags" --repo service-b --json
 ```
+
+## Similar — search by example
+
+When the question is "does something like this already exist?", skip query wording entirely and search by example. Input is a `file:start-end` range (cwd-relative, absolute, or repo-relative — paste straight from search output) or inline text; output is the vector neighborhood, with the input's own chunk excluded:
+
+```bash
+# Is there already a util that does what these lines do?
+codeseekr similar src/utils/backoff.ts:12-40 --json
+
+# Cross-platform twin: the iOS counterpart of an Android class
+codeseekr similar app/pin/PinVerificationViewModel.kt:1-60 --repo ios-app --json
+
+# Inline snippet
+codeseekr similar --text "fun retry(times: Int, block: () -> Unit)" --json
+```
+
+Kotlin and Swift share almost no tokens — only embeddings bridge them, which is exactly what `similar --repo <other>` does. Flags: `-k` results (default 5) · `--threshold <f>` minimum similarity (default 0.5) · `--full` full bodies. `similar` needs embeddings (dense-only); on a keyword-only index it exits with a clear error instead of guessing.
+
+## Dupes — duplicate / drift report and PR hook
+
+Batch job over the existing vectors — near-duplicate code within a repo (copy-paste debt) and high-similarity twins across repos:
+
+```bash
+codeseekr dupes --repo "$REPO" --json                # near-dupes within one repo
+codeseekr dupes --repo android-app ios-app --json    # cross-repo twins too
+git diff main | codeseekr dupes --diff --json        # PR hook: "this already exists"
+```
+
+`--diff` reads a unified diff on stdin, embeds each substantial block of added lines, and flags indexed code at ≥ 0.9 similarity with the existing symbol's location — comment material for "this already exists" reviews. Flags: `--threshold <f>` (default 0.88; 0.9 with `--diff`) · `-k` max pairs (default 50).
 
 ## Callers
 

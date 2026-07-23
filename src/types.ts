@@ -151,6 +151,13 @@ export interface CodeseekrConfig {
      */
     queryInstruction: string;
     /**
+     * Per-verb instruction for the `similar`/`dupes` search-by-example path:
+     * the input is code, not a natural-language query, so the instruction asks
+     * for functional equivalence rather than description matching. Used only
+     * by the qwen-instruct prompt style.
+     */
+    similarInstruction: string;
+    /**
      * How queries and documents are affixed before embedding, matched to the
      * model family. "auto" infers from the model id (e5 → query:/passage:,
      * qwen → Instruct/Query, gemma → task:…/title:…, otherwise plain). Set a
