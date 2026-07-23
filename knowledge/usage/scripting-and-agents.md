@@ -13,8 +13,8 @@ A snapshot of the whole index:
   "repos": [
     { "name": "api", "path": "/Users/me/work/api", "files": 312, "chunks": 1840, "lastIndexedAt": 1718500000000 }
   ],
-  "model": "mlx-community/embeddinggemma-300m-6bit",
-  "dims": 768,
+  "model": "mlx-community/Qwen3-Embedding-0.6B-8bit",
+  "dims": 1024,
   "dataDir": "/Users/me/.codeseekr"
 }
 ```

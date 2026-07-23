@@ -115,6 +115,7 @@ export async function similarSearch(
   const style = resolvePromptStyle(embedder.model, cfg.embedding.promptStyle);
   const text = formatQueryText(input.text, style, cfg.embedding.similarInstruction);
   const [vec] = await embedder.embed([text]);
+  assertDimsMatch(store, vec);
 
   const hits = store.denseSearch(vec, limit * CANDIDATE_MULTIPLIER, repoIds);
   const chunkMap = store.getChunks(hits.map((h) => h.chunkId));
@@ -136,6 +137,15 @@ export async function similarSearch(
     if (out.length >= limit) break;
   }
   return out;
+}
+
+/** A model swap leaves stored vectors at the old dims — fail with the remedy. */
+export function assertDimsMatch(store: Store, vec: number[]): void {
+  if (vec.length !== store.embeddingDims) {
+    throw new Error(
+      `index was embedded with a different model (${store.embeddingDims}-dim vs ${vec.length}-dim) — re-index under the current model`,
+    );
+  }
 }
 
 /** The input's own chunk(s): same file, overlapping line range. */

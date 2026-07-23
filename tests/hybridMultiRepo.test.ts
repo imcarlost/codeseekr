@@ -53,6 +53,7 @@ function makeSearcher(): HybridSearch {
   };
   const fakeStore = {
     hasVectors: true, // dense arm available — no keyword-only degrade
+    embeddingDims: 3, // matches the fake embedder (dims-mismatch guard)
     denseSearch: (_vec: number[], k: number, repoIds?: number[]) =>
       idsForRepos(repoIds)
         .slice(0, k)
@@ -134,6 +135,7 @@ function makeModeSearcher() {
   const calls = { dense: 0, bm25: 0, embed: 0 };
   const fakeStore = {
     hasVectors: true, // dense arm available — no keyword-only degrade
+    embeddingDims: 3, // matches the fake embedder (dims-mismatch guard)
     denseSearch: (_vec: number[], k: number) => {
       calls.dense++;
       return ANDROID_IDS.slice(0, k).map((chunkId) => ({ chunkId, distance: 0.1 }));

@@ -241,7 +241,7 @@ If `doctor` reports `daemon.ok: false`, run `codeseekr setup` — it evicts stal
 
 ## Embedding model
 
-The default model is `mlx-community/embeddinggemma-300m-6bit` (Google EmbeddingGemma). Override it with the global `--model <id>` flag or the `CODESEEKR_MODEL` env var (any MLX embedding model on Hugging Face). codeseekr matches the model to its prompt convention automatically — **gemma** (EmbeddingGemma), **e5** (multilingual-e5), and **qwen** (Qwen3-Embedding) families are recognized; anything else is embedded plainly.
+The default model is `mlx-community/Qwen3-Embedding-0.6B-8bit` (Qwen3-Embedding: Apache 2.0, 100+ query languages including Spanish, code in its training data). Override it with the global `--model <id>` flag or the `CODESEEKR_MODEL` env var (any MLX embedding model on Hugging Face). codeseekr matches the model to its prompt convention automatically — **qwen** (Qwen3-Embedding), **gemma** (EmbeddingGemma), and **e5** (multilingual-e5) families are recognized; anything else is embedded plainly.
 
 ```bash
 # Provision and index under a non-default model, isolated from the main store

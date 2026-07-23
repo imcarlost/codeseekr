@@ -212,7 +212,17 @@ export class HybridSearch {
       return queries.map(() => undefined);
     }
     try {
-      return await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+      const vecs = await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+      // A model swap leaves stored vectors at the old dimensionality; querying
+      // the vec table with mismatched dims is a hard sqlite error. Degrade to
+      // keyword-only with a pointed remedy instead.
+      if (vecs[0] && vecs[0].length !== this.store.embeddingDims) {
+        this.warnKeywordOnly(
+          `index was embedded with a different model (${this.store.embeddingDims}-dim vs ${vecs[0].length}-dim) — re-index under the current model`,
+        );
+        return queries.map(() => undefined);
+      }
+      return vecs;
     } catch {
       this.warnKeywordOnly("query embedding failed");
       return queries.map(() => undefined);

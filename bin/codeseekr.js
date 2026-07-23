@@ -3080,12 +3080,19 @@ var DEFAULTS = {
   // ./codeseekr.config.json `dataDir` or the CODESEEKR_DATA_DIR env var.
   dataDir: path.join(os.homedir(), ".codeseekr"),
   embedding: {
-    model: "mlx-community/embeddinggemma-300m-6bit",
+    // Qwen3-Embedding-0.6B (8-bit MLX): Apache 2.0, 100+ query languages
+    // (Spanish included), code in training, MRL dims 32-1024. Swapping models
+    // requires a full re-embed of existing indexes (`reindex -f` after wiping,
+    // or a fresh data dir) — stored vectors carry the old model's affixes/dims.
+    model: "mlx-community/Qwen3-Embedding-0.6B-8bit",
     python: "python3",
     autoSetup: true,
     batchSize: 16,
     maxLength: 1024,
-    queryInstruction: "Given a code search query, retrieve relevant code chunks that satisfy it",
+    // Per-verb instruction channel (qwen-instruct style only): search retrieves
+    // code implementing described functionality; similar/dupes retrieve code
+    // equivalent to an example snippet.
+    queryInstruction: "Given a code search query, retrieve code chunks implementing the described functionality",
     similarInstruction: "Given a code snippet, retrieve code chunks that are functionally equivalent or closely related to it",
     promptStyle: "auto",
     warmServer: true,
@@ -3319,6 +3326,10 @@ var Store = class {
   /** Whether the dense-vector table exists (a full index has been embedded). */
   get hasVectors() {
     return this.vectorReady;
+  }
+  /** Dimensionality of the stored vectors (0 when nothing embedded yet). */
+  get embeddingDims() {
+    return this.dims;
   }
   // ---- repos --------------------------------------------------------------
   upsertRepo(name, repoPath) {
@@ -5584,7 +5595,14 @@ var HybridSearch = class {
       return queries.map(() => void 0);
     }
     try {
-      return await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+      const vecs = await this.embedder.embed(queries.map((q) => this.formatQuery(q)));
+      if (vecs[0] && vecs[0].length !== this.store.embeddingDims) {
+        this.warnKeywordOnly(
+          `index was embedded with a different model (${this.store.embeddingDims}-dim vs ${vecs[0].length}-dim) \u2014 re-index under the current model`
+        );
+        return queries.map(() => void 0);
+      }
+      return vecs;
     } catch {
       this.warnKeywordOnly("query embedding failed");
       return queries.map(() => void 0);
@@ -5912,6 +5930,7 @@ async function similarSearch(store, embedder, cfg, input, opts = {}) {
   const style = resolvePromptStyle(embedder.model, cfg.embedding.promptStyle);
   const text = formatQueryText(input.text, style, cfg.embedding.similarInstruction);
   const [vec] = await embedder.embed([text]);
+  assertDimsMatch(store, vec);
   const hits = store.denseSearch(vec, limit * CANDIDATE_MULTIPLIER, repoIds);
   const chunkMap = store.getChunks(hits.map((h) => h.chunkId));
   const { maxPerFile } = cfg.search;
@@ -5931,6 +5950,13 @@ async function similarSearch(store, embedder, cfg, input, opts = {}) {
     if (out.length >= limit) break;
   }
   return out;
+}
+function assertDimsMatch(store, vec) {
+  if (vec.length !== store.embeddingDims) {
+    throw new Error(
+      `index was embedded with a different model (${store.embeddingDims}-dim vs ${vec.length}-dim) \u2014 re-index under the current model`
+    );
+  }
 }
 function isSelf2(chunk, input) {
   const s = input.source;
@@ -5998,6 +6024,7 @@ async function dupesDiff(store, embedder, cfg, diffText, opts = {}) {
   const style = resolvePromptStyle(embedder.model, cfg.embedding.promptStyle);
   const texts = blocks.map((b) => formatQueryText(b.text, style, cfg.embedding.similarInstruction));
   const vectors = await embedder.embed(texts);
+  if (vectors[0]) assertDimsMatch(store, vectors[0]);
   const out = [];
   for (let i = 0; i < blocks.length; i++) {
     const hits = store.denseSearch(vectors[i], 3, repoIds);

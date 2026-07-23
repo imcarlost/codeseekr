@@ -4,9 +4,9 @@ Embeddings are where codeseekr earns "local-first": they run natively on the App
 
 ## The model
 
-The default model is [`mlx-community/embeddinggemma-300m-6bit`](https://huggingface.co/mlx-community/embeddinggemma-300m-6bit), a 6-bit-quantized Google EmbeddingGemma model small enough to load and run quickly on an M-series GPU. Pick a different MLX embedding model with `embedding.model` / `CODESEEKR_MODEL`, but note that changing it changes the vector dimensionality and invalidates the index (see [Storage & Indexing](storage-and-indexing.md)).
+The default model is [`mlx-community/Qwen3-Embedding-0.6B-8bit`](https://huggingface.co/mlx-community/Qwen3-Embedding-0.6B-8bit), an 8-bit-quantized Qwen3-Embedding model: Apache 2.0 licensed, trained on code, 100+ query languages (Spanish included), and small enough to load and run quickly on an M-series GPU. Pick a different MLX embedding model with `embedding.model` / `CODESEEKR_MODEL`, but note that changing it changes the vector dimensionality and invalidates the index (see [Storage & Indexing](storage-and-indexing.md)).
 
-codeseekr matches each model to its prompt convention automatically (EmbeddingGemma's `task: … | query: …` for the default; Qwen3-Embedding's `Instruct: … \nQuery: …`; E5's `query:`/`passage:`; plain otherwise). See [Retrieval](retrieval.md#query-instruction-format).
+codeseekr matches each model to its prompt convention automatically (Qwen3-Embedding's `Instruct: … \nQuery: …` for the default — with per-verb instructions: search retrieves code implementing described functionality, `similar`/`dupes` retrieve code equivalent to an example snippet; EmbeddingGemma's `task: … | query: …`; E5's `query:`/`passage:`; plain otherwise). See [Retrieval](retrieval.md#query-instruction-format).
 
 ## The Python worker and managed venv
 

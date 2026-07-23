@@ -10,13 +10,20 @@ const DEFAULTS: CodeseekrConfig = {
   // ./codeseekr.config.json `dataDir` or the CODESEEKR_DATA_DIR env var.
   dataDir: path.join(os.homedir(), ".codeseekr"),
   embedding: {
-    model: "mlx-community/embeddinggemma-300m-6bit",
+    // Qwen3-Embedding-0.6B (8-bit MLX): Apache 2.0, 100+ query languages
+    // (Spanish included), code in training, MRL dims 32-1024. Swapping models
+    // requires a full re-embed of existing indexes (`reindex -f` after wiping,
+    // or a fresh data dir) — stored vectors carry the old model's affixes/dims.
+    model: "mlx-community/Qwen3-Embedding-0.6B-8bit",
     python: "python3",
     autoSetup: true,
     batchSize: 16,
     maxLength: 1024,
+    // Per-verb instruction channel (qwen-instruct style only): search retrieves
+    // code implementing described functionality; similar/dupes retrieve code
+    // equivalent to an example snippet.
     queryInstruction:
-      "Given a code search query, retrieve relevant code chunks that satisfy it",
+      "Given a code search query, retrieve code chunks implementing the described functionality",
     similarInstruction:
       "Given a code snippet, retrieve code chunks that are functionally equivalent or closely related to it",
     promptStyle: "auto",

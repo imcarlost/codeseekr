@@ -243,6 +243,11 @@ export class Store {
     return this.vectorReady;
   }
 
+  /** Dimensionality of the stored vectors (0 when nothing embedded yet). */
+  get embeddingDims(): number {
+    return this.dims;
+  }
+
   // ---- repos --------------------------------------------------------------
 
   upsertRepo(name: string, repoPath: string): Repo {

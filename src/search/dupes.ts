@@ -2,7 +2,7 @@ import type { EmbeddingProvider, CodeseekrConfig, StoredChunk } from "../types.j
 import type { Store } from "../storage/store.js";
 import { resolvePromptStyle, formatQueryText } from "../embedding/promptStyle.js";
 import { pathClass } from "./pathClass.js";
-import { SimilarUnavailableError } from "./similar.js";
+import { SimilarUnavailableError, assertDimsMatch } from "./similar.js";
 
 /**
  * Drift/duplicate reporting over the existing vectors (the moat, batch form):
@@ -124,6 +124,7 @@ export async function dupesDiff(
   const style = resolvePromptStyle(embedder.model, cfg.embedding.promptStyle);
   const texts = blocks.map((b) => formatQueryText(b.text, style, cfg.embedding.similarInstruction));
   const vectors = await embedder.embed(texts);
+  if (vectors[0]) assertDimsMatch(store, vectors[0]);
 
   const out: DiffMatch[] = [];
   for (let i = 0; i < blocks.length; i++) {
