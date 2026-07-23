@@ -24,7 +24,7 @@ codeseekr index ~/work/ios-app --skip-ext swift m h   # same thing
 
 Each path is registered as a repo under its directory basename. Indexing is **incremental** (only changed files are re-processed, deleted files are pruned), so re-running is always safe and cheap. See [Storage & Indexing](../architecture/storage-and-indexing.md).
 
-Indexing runs in **two phases**: a fast structural pass (parse + BM25 + symbol/call tables, no model load), then the embedding pass. If the runtime isn't provisioned, `index` still completes phase 1, warns, and exits `20` — keyword search, `symbols`, `callers`, and `context` all work from that point; run `setup` then `index` again to embed. The embedding pass is resumable and consults a global embed cache, so `--force`, file renames, and upgrades never re-embed text already embedded under the current model.
+Indexing runs in **two phases**: a fast structural pass (parse + BM25 + symbol/call tables, no model load), then the embedding pass. If the runtime isn't provisioned, `index` still completes phase 1, warns, and exits `20` — keyword search, `callers`, and `outline` all work from that point; run `setup` then `index` again to embed. The embedding pass is resumable and consults a global embed cache, so `--force`, file renames, and upgrades never re-embed text already embedded under the current model.
 
 | Flag | Meaning |
 | ---- | ------- |
@@ -41,36 +41,51 @@ Phase 2 drains pending chunks in priority order: `src` files first, then tests, 
 
 ```bash
 codeseekr search "how are dense and sparse results combined"
-codeseekr search "validate a json web token" -k 5     # return up to 5 hits
+codeseekr search "validate a json web token" -k 5     # up to 5 fused hits
 codeseekr search "retry logic" --repo api             # restrict to one repo
-codeseekr search "retry logic" --repo api web         # or several repos
-codeseekr search "Store.denseSearch" --full           # full chunk bodies
+codeseekr search "retry logic" --repo api web         # or several repos (balanced per repo)
+codeseekr search "PIN lockout" -q "maximum attempts"  # fuse extra phrasings, one deduped set
 codeseekr search "rate limiting" --json               # machine-readable output
 ```
 
+Search output is **graph-fused**: every top-k chunk is resolved to its innermost enclosing symbol and returned as a symbol-complete body read verbatim from disk, grouped by file. Each block carries its 1-hop call graph — production callers, callees resolved to local definitions (same file, then same module; ambiguous stays `(external)`), other definitions of the same name, and test coverage (`covered by …` / `no covering tests found`). The result opens with an output contract: treat each block as a `Read` already performed. Bodies are capped at `search.maxBlockLines` (default 80); a truncated block carries an exact `Read <absPath> offset=<line>` continuation hint — never whole files.
+
 | Flag | Meaning |
 | ---- | ------- |
-| `-k <n>` | maximum number of hits to return |
-| `--repo <name...>` | restrict to one or more repos (by folder name); omit to search all |
-| `--full` | return the full body of every hit, not just top hits |
-| `--json` | emit machine-readable JSON (see [Scripting & Agents](scripting-and-agents.md)) |
+| `-k <n>` | maximum number of hits to fuse |
+| `--repo <name...>` | restrict to one or more repos (by folder name); omit to search all — multi-repo scope is rank-balanced per repo so a big repo can't starve a small one |
+| `-q, --query <text>` | additional phrasing fused into the same ranked set (repeatable) |
+| `-m, --mode <mode>` | `hybrid` (default) \| `semantic` (dense only) \| `keyword` (BM25 only, no model load) |
+| `--full` | lift the per-block line cap |
+| `--json` | emit the fused bundle as JSON (see [Scripting & Agents](scripting-and-agents.md)) |
+| `--debug` | raw ranked chunk objects with internal ranking fields (bypasses graph fusion) |
 
-By default, top hits carry their full source (an AST chunk is usually the whole answer) and lower hits are previewed. How hits are ranked is covered in [Retrieval](../architecture/retrieval.md).
+How hits are ranked is covered in [Retrieval](../architecture/retrieval.md).
 
 On an index whose embedding pass hasn't finished, search degrades to BM25-only and prints `mode: keyword-only` to stderr (stdout `--json` stays clean).
 
-## Structural queries
-
-Three verbs read the symbol/call tables written during phase 1. None loads the embedding model; all return instantly and work on a half-built index. They exit `30` with `{ "error": "structural data missing", "next": "codeseekr reindex" }` when the index predates structural extraction — the fix is `reindex`, not re-adding repos.
+## Search by example: `similar` and `dupes`
 
 ```bash
-codeseekr symbols verifyJwt --json            # definitions of an exact name
-codeseekr symbols "handle%" --kind method_definition --lang typescript   # SQL LIKE
-codeseekr callers verifyJwt --json            # who calls it, grouped, heaviest first
-codeseekr context "jwt validation" --json     # search hits + 1-hop blast radius
+codeseekr similar src/utils/backoff.ts:12-40          # is there already a util for this?
+codeseekr similar Pin/PinViewModel.kt:1-60 --repo ios # cross-platform twin in another repo
+codeseekr similar --text "fun retry(n: Int)"          # inline snippet
+codeseekr dupes --repo api --json                     # near-dupe report (no model load)
+git diff main | codeseekr dupes --diff                # PR hook: added code that already exists
 ```
 
-`context` is search plus enrichment: each hit carries its other definitions (overloads, protocol impls), its grouped callers, and its callees resolved to local definitions (unresolved callees are external and marked as such). Caps: `-k` hits (default 3, max 10), `--callers`/`--callees` per-hit caps (default 5, `0` disables). One hop by design.
+`similar` embeds the input and returns its dense vector neighborhood (the input's own chunk is excluded; `--threshold` gates similarity, default 0.5). `dupes` is a batch near-neighbor scan over the stored vectors — same-repo pairs are duplicates, cross-repo pairs are twins; `--diff` reads a unified diff on stdin and flags added blocks with ≥ 0.9 similarity to indexed code. Both require embeddings and fail with a clear message on a keyword-only index.
+
+## Structural queries
+
+`callers` and `outline` read the symbol/call tables written during phase 1. Neither loads the embedding model; both return instantly and work on a half-built index. `callers` exits `30` with `{ "error": "structural data missing", "next": "codeseekr reindex" }` when the index predates structural extraction — the fix is `reindex`, not re-adding repos.
+
+```bash
+codeseekr callers verifyJwt --json            # who calls it, grouped, heaviest first
+codeseekr outline src/auth.ts --repo api      # chunk map of one file: kind, symbol, lines
+```
+
+(The former `symbols` and `context` verbs were retired: symbol lookup is a `search --mode keyword` away, and the 1-hop blast radius now ships inside every `search` result.)
 
 ## Managing the index
 

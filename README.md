@@ -1,8 +1,10 @@
 # Codeseekr
 
-**Semantic code search that runs entirely on your Mac.** Point it at one repo or many, ask in plain English (*"where do we validate JWTs?"*), and get back the exact code, with file paths, line numbers, and symbol names.
+**Semantic code search that runs entirely on your Mac.** Point it at one repo or many, ask in plain English (*"where do we validate JWTs?"*), and get back complete, current source — the whole enclosing function or class, with its callers, callees, and test coverage attached.
 
 No cloud. No code ever leaves your laptop. The chunking, embeddings, vector store, and search all run locally; the only "server" is a tiny embedding daemon that manages itself.
+
+Codeseekr is built to be **fleet-level**: one index across every repo you work on, **cross-platform** (find the iOS counterpart of an Android class) and **cross-lingual** (Kotlin and Swift share almost no tokens — embeddings bridge them; queries work in 100+ languages, Spanish included). Deep single-repo intelligence tools go further inside one codebase; codeseekr complements them by seeing across the fleet.
 
 ```bash
 codeseekr index ~/work/api
@@ -13,6 +15,8 @@ codeseekr search "where do we validate JWTs?"
 
 - 🔒 **Local-first.** Everything runs on-device via Apple's [MLX](https://github.com/ml-explore/mlx) on Apple Silicon. No network at query time.
 - 🧠 **Understands meaning.** It finds the right code even when your words don't match the source, by combining semantic (vector) and keyword (BM25) search.
+- 🕸️ **Graph-fused results.** Every hit comes back as the complete enclosing symbol (read from disk, not a stale snapshot), grouped by file, with who calls it, what it calls, and whether tests cover it — one search call instead of a search-then-re-read loop.
+- 👯 **Search by example.** `similar` finds code like a snippet you point at — "is there already a util for this?", or the Swift twin of a Kotlin class. `dupes` reports copy-paste debt and flags PR hunks that already exist.
 - 📦 **Zero setup.** No `npm install`, no build, no native compiling. Install and go.
 - 🤖 **Built for agents.** It ships as a Claude Code plugin and speaks JSON for scripts.
 - ⚡ **Fast.** A warm model daemon keeps searches sub-second.
@@ -52,7 +56,7 @@ codeseekr reindex --skip-ext .swift .m                    # prune them if alread
 
 **1. Your code gets split into pieces.** Codeseekr reads each file and cuts it along real code boundaries (a function, a class, a method) using tree-sitter. Each piece is called a *chunk*. This keeps related lines together instead of cutting through the middle of a function.
 
-The same AST walk also extracts a *structural index*: every named definition becomes a `symbols` row (name, dotted path, kind, line range, signature) and every call site becomes a `call_edges` row (callee name, enclosing caller, line). Parsing is cheap — this costs almost nothing on top of chunking — and it powers the `symbols`, `callers`, and `context` verbs with no model involved.
+The same AST walk also extracts a *structural index*: every named definition becomes a `symbols` row (name, dotted path, kind, line range, signature) and every call site becomes a `call_edges` row (callee name, enclosing caller, line). Parsing is cheap — this costs almost nothing on top of chunking — and it powers the graph fusion inside `search` plus the `callers` and `outline` verbs with no model involved.
 
 **Indexing is two-phase.** Phase 1 (structural) walks, parses, chunks, and writes the BM25 index plus the symbol/call tables — seconds, no model load. The repo is keyword-searchable and structurally queryable the moment phase 1 ends. Phase 2 (embedding) then converts pending chunks into vectors in cross-file batches, consulting a global embed cache first so re-chunks, renames, and forced reindexes never re-embed text the store has already seen under the current model. Phase 2 is resumable: interrupt it, and the next run picks up exactly the chunks still missing vectors. Until it finishes, search runs BM25-only and says so (`mode: keyword-only` on stderr).
 
@@ -79,7 +83,9 @@ The model maps each input to a fixed-length vector, and it learns to place relat
 | **Strength** | Catches the right code when your words don't match the source | Nails exact identifiers, error strings, rare names |
 | **Weakness** | Can miss an exact literal you typed verbatim | Misses anything phrased differently from the code |
 
-**6. The two result lists are fused into one.** A step called *RRF fusion* (Reciprocal Rank Fusion) takes both ranked lists and combines them, so a chunk that scored well on either search rises to the top. That's what *hybrid* means: you get the meaning-matching of dense search and the exact-match precision of sparse search in a single ranked, de-duplicated result list. A question like *"how is rate limiting configured?"* benefits from both, dense search finds the throttling logic by concept, while sparse search locks onto the literal `rateLimit` config key.
+**6. The two result lists are fused into one.** A step called *RRF fusion* (Reciprocal Rank Fusion) takes both ranked lists and combines them, so a chunk that scored well on either search rises to the top. That's what *hybrid* means: you get the meaning-matching of dense search and the exact-match precision of sparse search in a single ranked, de-duplicated result list. A question like *"how is rate limiting configured?"* benefits from both, dense search finds the throttling logic by concept, while sparse search locks onto the literal `rateLimit` config key. When several repos are in scope, fusion is balanced per repo, so a large codebase can't drown out a small one.
+
+**7. Hits come back whole, with their neighborhood.** Each top hit is resolved to its enclosing symbol and returned as the complete function or class, read verbatim from the file on disk, grouped by file. The structural index annotates every block with its callers, its callees (resolved conservatively; ambiguous ones are marked external), other definitions of the same name, and test coverage. The output opens with a contract — *treat each block as a Read you have already performed* — so an agent answers from the search result instead of re-opening files it already has.
 
 ## Learn more
 

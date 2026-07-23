@@ -59,6 +59,6 @@ The canonical sequence an agent follows:
 
 So a first-ever run is `search` (exit 20), `setup`, `search` (exit 30), `index`, `search`; the slow part is the one-time model download, not an error. `doctor` remains available for a full health breakdown, but isn't required before searching.
 
-Each hit has `repoName`, `relPath`, `startLine`/`endLine`, `symbol`, `score`, and `content`. Top hits usually carry the full chunk; pass `--full` for complete bodies, and drop `--repo` to search every indexed project. None of `status`, `doctor`, or `reindex --dry-run` load the model, so they're cheap to poll.
+Search `--json` returns the fused bundle: a `contract` string, then `files[]`, each with `repo`/`relPath`/`absPath` and `blocks[]` — symbol-complete on-disk bodies with `symbol`, `startLine`/`endLine`, `body`, optional `truncated` (with an exact `Read … offset=` continuation hint), plus `callers`, `callees`, `coverage`, and `definitions`. Treat each block as a completed `Read`; drop `--repo` to search every indexed project. None of `status`, `doctor`, or `reindex --dry-run` load the model, so they're cheap to poll.
 
 > The Claude Code plugin bundles a **skill** that encodes exactly this runbook (CLI resolution, the global-data-dir convention, and the search-first branch). See [Claude Code Integration](../plugin/claude-code-integration.md).
