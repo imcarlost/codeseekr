@@ -253,7 +253,7 @@ The model must match the one the index was built with — stored vectors carry t
 
 ```bash
 codeseekr reset -y               # erase the index database (Python runtime + downloaded models are kept)
-codeseekr index <path>           # then re-index each project
+codeseekr index /path/to/project # then re-index each project
 ```
 
 Never delete files inside the data dir by hand — `reset` is the supported way to start over.
