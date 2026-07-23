@@ -34,6 +34,7 @@ A health check whose **exit code is the signal**; branch on it to decide the nex
 | `20` | embedding runtime not provisioned | `codeseekr setup` |
 | `30` | nothing indexed | `codeseekr index <path>` |
 | `40` | index stale | `codeseekr reindex` |
+| `50` | embedding model mismatch (index embedded under a different model; keyword-only search still works) | `codeseekr reset`, then re-index |
 
 With `--json`, `doctor` emits the full diagnostic: every check plus the chosen `code`, `status`, and `next`.
 

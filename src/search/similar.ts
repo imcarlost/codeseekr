@@ -143,7 +143,7 @@ export async function similarSearch(
 export function assertDimsMatch(store: Store, vec: number[]): void {
   if (vec.length !== store.embeddingDims) {
     throw new Error(
-      `index was embedded with a different model (${store.embeddingDims}-dim vs ${vec.length}-dim) — re-index under the current model`,
+      `index was embedded with a different model (${store.embeddingDims}-dim vs ${vec.length}-dim) — run \`codeseekr reset\`, then re-index`,
     );
   }
 }

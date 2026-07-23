@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
-import { Codeseekr } from "./index.js";
+import { Codeseekr, loadConfig, dbPath } from "./index.js";
 import type { IndexResult, IndexProgress, SearchMode, StoredSymbol } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
@@ -377,38 +377,17 @@ program
   .option("--exclude <patterns...>", "replace remembered path-exclude patterns (gitignore-style); prunes any already-indexed files now excluded")
   .option("--structural-only", "phase 1 only: parse + BM25 + symbols, skip embedding (no model load)")
   .option("--no-cache", "skip embed-cache lookups; fresh embeds overwrite suspect cache entries")
-  .option("--switch-model", "rebuild embeddings under the currently configured model: drop all stored vectors (repos, keyword search, and the structural index stay), then re-embed everything")
-  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[]; exclude?: string[]; structuralOnly?: boolean; cache?: boolean; switchModel?: boolean }) => {
+  .action(async (opts: { force?: boolean; repo?: string[]; dryRun?: boolean; json?: boolean; skipExt?: string[]; exclude?: string[]; structuralOnly?: boolean; cache?: boolean }) => {
     const seekr = makeCodeseekr();
     const dash = makeDashboard(seekr);
     // Same relaxed contract as `index`: proceed phase-1-only on a missing
     // runtime, warn, exit 20 after (unless --structural-only was deliberate).
     const runtimeMissing = !seekr.runtimeReady();
     try {
-      // --switch-model is a whole-store vector rebuild; it can't be scoped,
-      // dry-run, structural-only, or run without the runtime that re-embeds.
-      if (opts.switchModel) {
-        if (opts.dryRun) fail("--switch-model cannot be combined with --dry-run");
-        if (opts.repo?.length) fail("--switch-model rebuilds the whole store's vectors and cannot be scoped with --repo");
-        if (opts.structuralOnly) fail("--switch-model needs the embedding phase; drop --structural-only");
-        if (runtimeMissing) fail("--switch-model needs the embedding runtime; run `codeseekr setup` first");
-      }
       const repos = seekr.listRepos();
       if (repos.length === 0) {
         console.log("No repositories registered yet. Run `codeseekr index <path>` first.");
         return;
-      }
-      if (opts.switchModel) {
-        const current = seekr.config.embedding.model;
-        const previous = seekr.store.getMeta("embedding_model");
-        if (previous === current) {
-          console.error(`index is already embedded with ${current}; nothing to switch, running a normal reindex`);
-        } else {
-          seekr.dropVectors();
-          console.error(
-            `model switch: dropped ${previous ?? "existing"} vectors (repos, keyword search, and structural data kept); re-embedding everything under ${current}…`,
-          );
-        }
       }
       if (opts.dryRun) {
         const drift = seekr.checkStale({ repos: opts.repo });
@@ -545,6 +524,39 @@ program
   });
 
 program
+  .command("reset")
+  .description("Erase the index database entirely (all repos, chunks, embeddings, and the embed cache). The Python runtime and downloaded models are kept. Re-index your projects afterwards.")
+  .option("-y, --yes", "skip confirmation prompt")
+  .action(async (opts: { yes?: boolean }) => {
+    // Deliberately does NOT open the store: opening would recreate an empty db
+    // just to delete it, and a mid-transaction wal/shm pair must go together.
+    const cliOpts = program.opts<{ dataDir?: string; model?: string }>();
+    const cfg = loadConfig({
+      ...(cliOpts.dataDir ? { dataDir: cliOpts.dataDir } : {}),
+      ...(cliOpts.model ? { embedding: { model: cliOpts.model } } : {}),
+    });
+    const db = dbPath(cfg);
+    const targets = [db, `${db}-wal`, `${db}-shm`].filter((f) => fs.existsSync(f));
+    if (targets.length === 0) {
+      console.log(`Nothing to erase; no index database at ${db}.`);
+      return;
+    }
+    if (!opts.yes) {
+      const ok = await confirm(
+        `Erase the entire index at ${db}? All repos, chunks, embeddings, and the embed cache will be removed ` +
+          `(the Python runtime and downloaded models are kept). [y/N] `,
+      );
+      if (!ok) {
+        console.log("Aborted.");
+        return;
+      }
+    }
+    for (const f of targets) fs.unlinkSync(f);
+    console.log(`✓ erased ${db}`);
+    console.log("Next: `codeseekr index <path>` for each project you want searchable.");
+  });
+
+program
   .command("status")
   .description("Show index statistics.")
   .option("--json", "output a machine-readable snapshot")
@@ -589,6 +601,7 @@ program
         console.log(`  ${mark(d.checks.python.ok)} python   : ${d.checks.python.detail}`);
         console.log(`  ${mark(d.checks.runtime.ok)} runtime  : ${d.checks.runtime.detail}`);
         console.log(`  ${mark(d.checks.index.ok)} index    : ${d.checks.index.detail}`);
+        console.log(`  ${mark(d.checks.model.ok)} model    : ${d.checks.model.detail}`);
         console.log(`  ${mark(d.checks.stale.ok)} fresh    : ${d.checks.stale.detail}`);
         console.log(`  ${mark(d.checks.daemon.ok)} daemon   : ${d.checks.daemon.detail}`);
         if (d.next) console.log(`\n  next: ${d.next}`);

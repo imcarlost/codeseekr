@@ -163,3 +163,20 @@ test("SessionStart launcher installs a runnable codeseekr at ~/.codeseekr/bin", 
   const v = spawnSync("sh", [launcher, "--version"], { encoding: "utf8", env: { ...process.env, HOME: home } });
   assert.match(v.stdout, /^\d+\.\d+\.\d+/, `launcher --version output: ${v.stdout}${v.stderr}`);
 });
+
+test("reset erases the index database and is safe to re-run", { skip: !nativeOK }, () => {
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), "cs-reset-proj-"));
+  fs.writeFileSync(path.join(proj, "a.ts"), "export function omegaAlpha(x: number) {\n  return x + 1;\n}\n");
+  const dataDir = freshDataDir();
+  cli(["index", proj], dataDir); // exit 0 or 20 depending on runtime; either way the db exists
+  const db = path.join(dataDir, "seekr.db");
+  assert.ok(fs.existsSync(db), "index created a database");
+  const r = cli(["reset", "-y"], dataDir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /erased/);
+  assert.ok(!fs.existsSync(db), "database erased");
+  assert.ok(!fs.existsSync(`${db}-wal`) && !fs.existsSync(`${db}-shm`), "wal/shm gone too");
+  const again = cli(["reset", "-y"], dataDir);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /Nothing to erase/);
+});

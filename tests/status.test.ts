@@ -137,3 +137,55 @@ test("checkRepo detects changed and deleted files without embedding", async () =
     store.close();
   }
 });
+
+// ---- doctor: embedding model mismatch (code 50) ---------------------------
+
+import { Codeseekr } from "../src/index.js";
+
+test("doctor flags an embedding model mismatch with the reset remedy", () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cseekr-doc-"));
+  const repoDir = tmpRepo({ "a.ts": "export const answer = 42;\n" });
+  const seekr = new Codeseekr({ dataDir, embedding: { model: "new-model" } });
+  try {
+    const repo = seekr.store.upsertRepo("demo", repoDir);
+    seekr.store.replaceFileChunks(repo.id, "a.ts", "hash", 1, [
+      {
+        relPath: "a.ts",
+        absPath: path.join(repoDir, "a.ts"),
+        language: "typescript",
+        startLine: 1,
+        endLine: 1,
+        kind: "block",
+        content: "export const answer = 42;",
+      },
+    ]);
+    seekr.store.ensureVectorTable(DIMS, "old-model"); // vectors recorded under the OLD model
+    const d = seekr.doctor();
+    assert.equal(d.checks.model.ok, false, "model check must fail on a mismatch");
+    assert.match(d.checks.model.detail, /old-model/, "names the stored model");
+    assert.match(d.checks.model.detail, /new-model/, "names the configured model");
+    assert.match(d.checks.model.detail, /codeseekr reset/, "prescribes the reset remedy");
+    // With the runtime provisioned and something indexed, the mismatch is the
+    // chosen code; on machines without the runtime, 20 legitimately outranks it.
+    if (d.code === 50) assert.equal(d.next, "codeseekr reset");
+  } finally {
+    seekr.close();
+  }
+});
+
+test("doctor model check passes when models match or nothing is embedded yet", () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cseekr-doc2-"));
+  const seekr = new Codeseekr({ dataDir, embedding: { model: "same-model" } });
+  try {
+    // Nothing embedded: n/a, ok.
+    assert.equal(seekr.doctor().checks.model.ok, true);
+    assert.match(seekr.doctor().checks.model.detail, /nothing embedded/);
+    // Embedded under the configured model: ok, detail names it.
+    seekr.store.ensureVectorTable(DIMS, "same-model");
+    const d = seekr.doctor();
+    assert.equal(d.checks.model.ok, true);
+    assert.equal(d.checks.model.detail, "same-model");
+  } finally {
+    seekr.close();
+  }
+});

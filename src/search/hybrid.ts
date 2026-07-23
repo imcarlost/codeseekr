@@ -218,7 +218,7 @@ export class HybridSearch {
       // keyword-only with a pointed remedy instead.
       if (vecs[0] && vecs[0].length !== this.store.embeddingDims) {
         this.warnKeywordOnly(
-          `index was embedded with a different model (${this.store.embeddingDims}-dim vs ${vecs[0].length}-dim) — re-index under the current model`,
+          `index was embedded with a different model (${this.store.embeddingDims}-dim vs ${vecs[0].length}-dim) — run \`codeseekr reset\`, then re-index`,
         );
         return queries.map(() => undefined);
       }

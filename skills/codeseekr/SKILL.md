@@ -5,7 +5,7 @@ description: Semantic code search across one or many local repositories. Use whe
 
 # codeseekr — semantic code search for agents
 
-AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval fused with a structural call graph — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `search`, `similar`, `dupes`, `callers`, `outline`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
+AST-chunked, MLX-embedded, hybrid BM25 + dense retrieval fused with a structural call graph — entirely on-device. This skill drives the `codeseekr` CLI via Bash. **`setup`, `index`, `reindex`, `reset`, `search`, `similar`, `dupes`, `callers`, `outline`, `doctor`, `status` are CLI subcommands — never call them via the Skill tool.**
 
 **Requires:** Apple Silicon + Node ≥ 24. If `codeseekr doctor` exits `10`, fall back to grep.
 
@@ -249,10 +249,11 @@ CODESEEKR_MODEL=mlx-community/embeddinggemma-300m-6bit CODESEEKR_DATA_DIR=~/.cod
 CODESEEKR_MODEL=mlx-community/embeddinggemma-300m-6bit CODESEEKR_DATA_DIR=~/.codeseekr-gemma codeseekr index .
 ```
 
-The model must match the one the index was built with — stored vectors carry the old model's affixes and dimensionality. If the models differ, indexing fails fast naming both models, and search degrades to keyword-only. The fix is one command:
+The model must match the one the index was built with — stored vectors carry the old model's affixes and dimensionality. If the models differ, indexing fails fast naming both models, search degrades to keyword-only, and `codeseekr doctor` flags it (`checks.model`, exit `50`, `next: codeseekr reset`). The fix:
 
 ```bash
-codeseekr reindex --switch-model    # drop stored vectors, re-embed under the configured model
+codeseekr reset -y               # erase the index database (Python runtime + downloaded models are kept)
+codeseekr index <path>           # then re-index each project
 ```
 
-Repos, keyword search, and the structural index are kept; only the embeddings rebuild. Never delete the data dir for a model switch.
+Never delete files inside the data dir by hand — `reset` is the supported way to start over.

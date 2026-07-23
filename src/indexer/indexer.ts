@@ -265,9 +265,9 @@ export class Indexer {
     if (storedModel && storedModel !== model && this.store.hasVectors) {
       throw new Error(
         `Index was embedded with ${storedModel}, but the current model is ${model}. ` +
-          `Vectors from different models are incompatible, so the embeddings must be rebuilt: ` +
-          `run \`codeseekr reindex --switch-model\` (drops stored vectors and re-embeds; ` +
-          `repos, keyword search, and the structural index are kept), ` +
+          `Vectors from different models are incompatible, so the index must be rebuilt: ` +
+          `run \`codeseekr reset\` to erase it (the Python runtime and downloaded models are kept), ` +
+          `then re-run \`codeseekr index\` for each project; ` +
           `or pass --model ${storedModel} to keep using the existing index.`,
       );
     }
@@ -339,8 +339,8 @@ export class Indexer {
         if (vectors[0] && vectors[0].length !== dims) {
           throw new Error(
             `Model ${model} produces ${vectors[0].length}-dim vectors, but the index stores ${dims}-dim vectors. ` +
-              `The embeddings must be rebuilt: run \`codeseekr reindex --switch-model\` ` +
-              `(drops stored vectors and re-embeds; repos, keyword search, and the structural index are kept).`,
+              `The index must be rebuilt: run \`codeseekr reset\` to erase it, ` +
+              `then re-run \`codeseekr index\` for each project.`,
           );
         }
         const rows: EmbeddingRow[] = [];
