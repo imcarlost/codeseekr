@@ -100,6 +100,13 @@ export class HybridSearch {
    * dense + sparse candidates into a single ranked result set. Dedup is inherent
    * (same chunkId accumulates contributions from every query). Path-weighted and
    * capped to maxPerFile chunks per file.
+   *
+   * Multi-repo scope (several named repos, or no filter over a multi-repo
+   * store) runs each retriever per repo and fuses within-repo ranks, so a
+   * dominant repo can no longer exhaust the candidate budget and starve the
+   * others: every repo's best hit enters the fusion at rank 1. Genuinely
+   * better matches still win — they collect contributions from both arms and
+   * multiple queries, which single-repo junk does not.
    */
   private runRRFMulti(
     queries: Array<{ text: string; vec?: number[] }>,
@@ -114,26 +121,34 @@ export class HybridSearch {
     // unavailable (degraded to keyword-only), BM25 is all there is.
     const useSparse = mode !== "semantic" || queries.every((q) => !q.vec);
 
+    // Per-repo rank normalization: expand "all repos" to the concrete id list
+    // so a multi-repo store without a filter gets the same balancing as an
+    // explicit multi-repo call. A single-repo scope keeps the one-pool path.
+    const scope = repoIds ?? this.store.listRepos().map((r) => r.id);
+    const pools: (number[] | undefined)[] = scope.length > 1 ? scope.map((id) => [id]) : [repoIds];
+
     const fused = new Map<number, { score: number; denseRank?: number; bm25Rank?: number }>();
 
     for (const { text, vec } of queries) {
-      const dense = useDense && vec ? this.store.denseSearch(vec, k, repoIds) : [];
-      const sparse = useSparse ? this.store.bm25Search(text, k, repoIds) : [];
+      for (const pool of pools) {
+        const dense = useDense && vec ? this.store.denseSearch(vec, k, pool) : [];
+        const sparse = useSparse ? this.store.bm25Search(text, k, pool) : [];
 
-      dense.forEach((hit, i) => {
-        const rank = i + 1;
-        const e = fused.get(hit.chunkId) ?? { score: 0 };
-        e.score += 1 / (rrfK + rank);
-        e.denseRank = e.denseRank === undefined ? rank : Math.min(e.denseRank, rank);
-        fused.set(hit.chunkId, e);
-      });
-      sparse.forEach((hit, i) => {
-        const rank = i + 1;
-        const e = fused.get(hit.chunkId) ?? { score: 0 };
-        e.score += 1 / (rrfK + rank);
-        e.bm25Rank = e.bm25Rank === undefined ? rank : Math.min(e.bm25Rank, rank);
-        fused.set(hit.chunkId, e);
-      });
+        dense.forEach((hit, i) => {
+          const rank = i + 1;
+          const e = fused.get(hit.chunkId) ?? { score: 0 };
+          e.score += 1 / (rrfK + rank);
+          e.denseRank = e.denseRank === undefined ? rank : Math.min(e.denseRank, rank);
+          fused.set(hit.chunkId, e);
+        });
+        sparse.forEach((hit, i) => {
+          const rank = i + 1;
+          const e = fused.get(hit.chunkId) ?? { score: 0 };
+          e.score += 1 / (rrfK + rank);
+          e.bm25Rank = e.bm25Rank === undefined ? rank : Math.min(e.bm25Rank, rank);
+          fused.set(hit.chunkId, e);
+        });
+      }
     }
 
     const candidates = [...fused.entries()];
@@ -148,7 +163,14 @@ export class HybridSearch {
         return { chunk, meta, adjusted };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
-      .sort((a, b) => b.adjusted - a.adjusted);
+      // Deterministic under the cross-repo rank ties that per-repo pools
+      // produce: score, then best dense rank, then insertion id.
+      .sort(
+        (a, b) =>
+          b.adjusted - a.adjusted ||
+          (a.meta.denseRank ?? Infinity) - (b.meta.denseRank ?? Infinity) ||
+          a.chunk.id - b.chunk.id,
+      );
 
     const perFile = new Map<string, number>();
     const results: SearchResult[] = [];

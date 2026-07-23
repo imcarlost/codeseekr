@@ -181,7 +181,7 @@ function astChunks(
       } else {
         if (spec.callTypes.has(child.type)) {
           const callee = calleeLeaf(child);
-          if (callee && callee.length >= 2) {
+          if (callee && callee.length >= 2 && !spec.edgeStoplist?.has(callee)) {
             callEdges.push({
               relPath,
               calleeName: callee,

@@ -153,6 +153,33 @@ fun topLevel(x: Int) = process(x)
   assert.ok(callEdges.some((e) => e.calleeName === "process" && e.callerNamePath === "topLevel"));
 });
 
+test("kotlin: scope functions never produce call edges (stoplist)", async () => {
+  const src = `class PinViewModel(private val repo: PinRepo) {
+    fun load() {
+        val state = PinState().apply {
+            attempts = repo.readAttempts()
+        }
+        state.let { publish(it) }
+        run { warmUp() }
+        also { trace(it) }
+        with(state) { validate() }
+    }
+}
+`;
+  const { callEdges } = await chunk("PinViewModel.kt", src);
+  for (const banned of ["apply", "let", "run", "also", "with"]) {
+    assert.ok(
+      !callEdges.some((e) => e.calleeName === banned),
+      `scope function \`${banned}\` must not become a call edge`,
+    );
+  }
+  // Real calls inside the scoped blocks still produce edges.
+  assert.ok(callEdges.some((e) => e.calleeName === "readAttempts"), "call inside apply block kept");
+  assert.ok(callEdges.some((e) => e.calleeName === "publish"), "call inside let block kept");
+  assert.ok(callEdges.some((e) => e.calleeName === "warmUp"), "call inside run block kept");
+  assert.ok(callEdges.some((e) => e.calleeName === "validate"), "call inside with block kept");
+});
+
 test("ruby: `call` nodes produce edges and methods get symbols", async () => {
   const src = `class Greeter
   def greet(name)

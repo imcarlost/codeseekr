@@ -1,6 +1,7 @@
 import type { SearchResult, StoredSymbol } from "../types.js";
 import type { Store } from "../storage/store.js";
 import type { HybridSearch } from "./hybrid.js";
+import { resolveCallee } from "./resolve.js";
 
 /** Options for the `context` verb. */
 export interface ContextOptions {
@@ -151,11 +152,11 @@ function enrichHit(
     );
     out.callees = edges.map((e) => {
       const ref: CalleeRef = { name: e.calleeName, line: e.line };
-      // Resolve to a local definition, preferring the hit's own file; an
-      // unresolved callee is plainly external and carries no definition, so
-      // agents don't over-trust name-based edges.
+      // Resolve to a local definition: same file, then same module, then
+      // repo-unique; an unresolved/ambiguous callee is treated as external and
+      // carries no definition, so agents don't over-trust name-based edges.
       const defs = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP);
-      const local = defs.find((d) => d.relPath === hit.relPath) ?? defs[0];
+      const local = resolveCallee(defs, hit.relPath);
       if (local) ref.definition = toSymbolRef(local);
       return ref;
     });

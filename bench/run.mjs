@@ -55,14 +55,18 @@ async function main() {
   const golden = {};
   const timings = [];
 
-  for (const entry of catalog.repos) {
-    process.stderr.write(`\n▶ ${entry.name} (${entry.ref}) — ensuring checkout…\n`);
-    const repoPath = ensureRepo(entry);
+  // One SHARED store for every bench repo — this is how codeseekr actually runs
+  // (a single global index), and it makes the mixed-repo section meaningful:
+  // unfiltered queries must not let a dominant repo starve the others.
+  const dataDir = path.join(benchRoot, ".cache", "data", `shared-${runId()}`);
+  fs.mkdirSync(dataDir, { recursive: true });
+  const seekr = new Codeseekr({ dataDir });
+  const mode = noEmbed ? "keyword" : "hybrid";
+  try {
+    for (const entry of catalog.repos) {
+      process.stderr.write(`\n▶ ${entry.name} (${entry.ref}) — ensuring checkout…\n`);
+      const repoPath = ensureRepo(entry);
 
-    const dataDir = path.join(benchRoot, ".cache", "data", `${entry.name}-${runId()}`);
-    fs.mkdirSync(dataDir, { recursive: true });
-    const seekr = new Codeseekr({ dataDir });
-    try {
       // ---- index + timing --------------------------------------------------
       const t = await indexRepo(seekr, repoPath, entry, noEmbed);
       timings.push({ repo: entry.name, ...t });
@@ -76,7 +80,6 @@ async function main() {
 
       // ---- retrieval metrics ----------------------------------------------
       const queries = readJson(path.join(benchRoot, "queries", `${entry.name}.json`));
-      const mode = noEmbed ? "keyword" : "hybrid";
       for (const q of queries) {
         const results = await seekr.search(q.query, { repos: [entry.name], limit: Math.max(q.k ?? 5, 10), mode });
         const simple = results.map((r) => ({ relPath: r.relPath, symbol: r.symbol }));
@@ -104,9 +107,28 @@ async function main() {
           golden[c.id] = n >= (c.minCallers ?? 1);
         }
       }
-    } finally {
-      seekr.close();
     }
+
+    // ---- mixed-repo section (PLAN Phase 0.2 gate) --------------------------
+    // Unfiltered queries over the shared store: each query's expected file must
+    // still surface even with every other repo's corpus competing for slots.
+    const mixedFile = path.join(benchRoot, "queries", "mixed.json");
+    if (fs.existsSync(mixedFile)) {
+      for (const q of readJson(mixedFile)) {
+        const results = await seekr.search(q.query, { limit: Math.max(q.k ?? 5, 10), mode });
+        const simple = results.map((r) => ({ relPath: r.relPath, symbol: r.symbol }));
+        outcomes.push({
+          id: q.id,
+          repo: "mixed",
+          category: "mixed",
+          recall: recallAtK(simple, q.expected, q.k ?? 5),
+          rr: reciprocalRank(simple, q.expected),
+          rank: firstMatchRank(simple, q.expected),
+        });
+      }
+    }
+  } finally {
+    seekr.close();
   }
 
   if (cliSmoke) runCliSmoke(catalog);

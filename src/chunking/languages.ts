@@ -16,7 +16,39 @@ export interface LangSpec {
    * edges (fail-soft), so an incomplete set never breaks indexing.
    */
   callTypes: Set<string>;
+  /**
+   * Callee leaf names to NEVER record as call edges. Name-global resolution
+   * makes edges for ubiquitous language-level functions confidently wrong:
+   * Kotlin's scope functions (`apply`, `let`, `run`, ...) appear at nearly
+   * every call site and resolve to whatever unrelated symbol happens to share
+   * the name (e.g. a Gradle plugin's `apply`). Dropping them loses a few real
+   * edges (Plugin.apply) but removes a whole class of false ones — confidently
+   * wrong edges are worse than none.
+   */
+  edgeStoplist?: Set<string>;
 }
+
+/** Kotlin scope functions + ubiquitous stdlib inline functions. */
+const KOTLIN_EDGE_STOPLIST = new Set([
+  "apply",
+  "let",
+  "run",
+  "also",
+  "with",
+  "takeIf",
+  "takeUnless",
+  "use",
+  "lazy",
+  "repeat",
+  "runCatching",
+  "synchronized",
+]);
+
+/** Swift's closure-taking stdlib scoping utilities (nearest scope-function analogue). */
+const SWIFT_EDGE_STOPLIST = new Set([
+  "withExtendedLifetime",
+  "autoreleasepool",
+]);
 
 const JS_TS_DEFS = new Set([
   "function_declaration",
@@ -86,6 +118,7 @@ const SPECS: Record<string, LangSpec> = {
     grammar: "tree-sitter-kotlin",
     defTypes: new Set(["class_declaration", "function_declaration", "object_declaration"]),
     callTypes: new Set(["call_expression"]),
+    edgeStoplist: KOTLIN_EDGE_STOPLIST,
   },
   ruby: {
     name: "ruby",
@@ -165,6 +198,7 @@ const SPECS: Record<string, LangSpec> = {
       "property_declaration",
     ]),
     callTypes: new Set(["call_expression"]),
+    edgeStoplist: SWIFT_EDGE_STOPLIST,
   },
 };
 

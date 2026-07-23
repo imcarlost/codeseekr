@@ -4,10 +4,11 @@ import { HybridSearch } from "../src/search/hybrid.js";
 import type { Store } from "../src/storage/store.js";
 import type { EmbeddingProvider, CodeseekrConfig, Repo, StoredChunk } from "../src/types.js";
 
-// Regression guard for cross-repo starvation: when several repos are named, a
-// dominant repo must not exhaust the slot budget and leave others empty. The fused
-// single-pool path (searchMulti) deliberately reproduces that; searchMultiPerRepo
-// is the balanced path the CLI uses for multi-repo + multi-query.
+// Regression guard for cross-repo starvation: when several repos are in scope,
+// a dominant repo must not exhaust the slot budget and leave others empty.
+// runRRFMulti balances this inside the fusion (per-repo candidate pools with
+// within-repo ranks), so even the flat searchMulti path keeps every repo
+// represented; searchMultiPerRepo additionally returns grouped output.
 
 const REPOS: Repo[] = [
   { id: 1, name: "android", path: "/android", addedAt: 0 },
@@ -81,13 +82,26 @@ function makeSearcher(): HybridSearch {
   return new HybridSearch(fakeStore, fakeEmbedder, cfg);
 }
 
-test("searchMulti over multiple repos starves the weaker repo (the bug)", async () => {
+test("searchMulti over multiple repos keeps the weaker repo represented (per-repo RRF pools)", async () => {
   const s = makeSearcher();
   const results = await s.searchMulti(["q1", "q2"], { repos: ["android", "ios"], limit: 3 });
   assert.equal(results.length, 3);
   assert.ok(
-    results.every((r) => r.repoName === "android"),
-    "shared pool should be all-android — this is the starvation we fix downstream",
+    results.some((r) => r.repoName === "ios"),
+    "ios must appear — per-repo pools give its best hit rank 1 in the fusion",
+  );
+  assert.ok(
+    results.some((r) => r.repoName === "android"),
+    "android still appears — balancing is not exclusion",
+  );
+});
+
+test("search with no repo filter over a multi-repo store is balanced too", async () => {
+  const s = makeSearcher();
+  const results = await s.search("q1", { limit: 4 });
+  assert.ok(
+    results.some((r) => r.repoName === "ios"),
+    "unfiltered multi-repo scope must not starve the weaker repo",
   );
 });
 
@@ -152,20 +166,22 @@ function makeModeSearcher() {
   return { searcher: new HybridSearch(fakeStore, fakeEmbedder, cfg), calls };
 }
 
+// Two registered repos and no filter → per-repo pools, so each enabled
+// retriever runs once per repo (2×); the embedder still runs at most once.
 test("--mode keyword runs BM25 only and never loads the embedding model", async () => {
   const { searcher, calls } = makeModeSearcher();
   const results = await searcher.search("q", { mode: "keyword", limit: 5 });
   assert.equal(calls.embed, 0, "keyword mode must not call the embedder");
   assert.equal(calls.dense, 0, "keyword mode must not run dense search");
-  assert.equal(calls.bm25, 1, "keyword mode runs BM25");
+  assert.equal(calls.bm25, 2, "keyword mode runs BM25 (once per repo in scope)");
   assert.ok(results.every((r) => IOS_IDS.includes(r.id)), "results come from the BM25 arm only");
 });
 
 test("--mode semantic runs dense only and skips BM25", async () => {
   const { searcher, calls } = makeModeSearcher();
   const results = await searcher.search("q", { mode: "semantic", limit: 5 });
-  assert.equal(calls.embed, 1, "semantic mode embeds the query");
-  assert.equal(calls.dense, 1, "semantic mode runs dense search");
+  assert.equal(calls.embed, 1, "semantic mode embeds the query once");
+  assert.equal(calls.dense, 2, "semantic mode runs dense search (once per repo in scope)");
   assert.equal(calls.bm25, 0, "semantic mode must not run BM25");
   assert.ok(results.every((r) => ANDROID_IDS.includes(r.id)), "results come from the dense arm only");
 });
@@ -173,7 +189,7 @@ test("--mode semantic runs dense only and skips BM25", async () => {
 test("hybrid (default) runs both retrievers", async () => {
   const { searcher, calls } = makeModeSearcher();
   await searcher.search("q", { limit: 5 });
-  assert.equal(calls.dense, 1, "hybrid runs dense");
-  assert.equal(calls.bm25, 1, "hybrid runs BM25");
-  assert.equal(calls.embed, 1, "hybrid embeds the query");
+  assert.equal(calls.dense, 2, "hybrid runs dense (once per repo in scope)");
+  assert.equal(calls.bm25, 2, "hybrid runs BM25 (once per repo in scope)");
+  assert.equal(calls.embed, 1, "hybrid embeds the query once");
 });

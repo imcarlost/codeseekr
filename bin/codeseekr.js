@@ -3163,7 +3163,7 @@ import * as sqliteVec from "sqlite-vec";
 function vecToBlob(v) {
   return Buffer.from(new Float32Array(v).buffer);
 }
-var STRUCTURAL_VERSION = 2;
+var STRUCTURAL_VERSION = 3;
 var Store = class {
   db;
   vectorReady = false;
@@ -4407,6 +4407,24 @@ import { createRequire } from "node:module";
 import Parser from "web-tree-sitter";
 
 // src/chunking/languages.ts
+var KOTLIN_EDGE_STOPLIST = /* @__PURE__ */ new Set([
+  "apply",
+  "let",
+  "run",
+  "also",
+  "with",
+  "takeIf",
+  "takeUnless",
+  "use",
+  "lazy",
+  "repeat",
+  "runCatching",
+  "synchronized"
+]);
+var SWIFT_EDGE_STOPLIST = /* @__PURE__ */ new Set([
+  "withExtendedLifetime",
+  "autoreleasepool"
+]);
 var JS_TS_DEFS = /* @__PURE__ */ new Set([
   "function_declaration",
   "generator_function_declaration",
@@ -4473,7 +4491,8 @@ var SPECS = {
     name: "kotlin",
     grammar: "tree-sitter-kotlin",
     defTypes: /* @__PURE__ */ new Set(["class_declaration", "function_declaration", "object_declaration"]),
-    callTypes: /* @__PURE__ */ new Set(["call_expression"])
+    callTypes: /* @__PURE__ */ new Set(["call_expression"]),
+    edgeStoplist: KOTLIN_EDGE_STOPLIST
   },
   ruby: {
     name: "ruby",
@@ -4552,7 +4571,8 @@ var SPECS = {
       "protocol_declaration",
       "property_declaration"
     ]),
-    callTypes: /* @__PURE__ */ new Set(["call_expression"])
+    callTypes: /* @__PURE__ */ new Set(["call_expression"]),
+    edgeStoplist: SWIFT_EDGE_STOPLIST
   }
 };
 var EXT_TO_LANG = {
@@ -4722,7 +4742,7 @@ function astChunks(source, relPath, absPath, spec, lang, opts) {
       } else {
         if (spec.callTypes.has(child.type)) {
           const callee = calleeLeaf(child);
-          if (callee && callee.length >= 2) {
+          if (callee && callee.length >= 2 && !spec.edgeStoplist?.has(callee)) {
             callEdges.push({
               relPath,
               calleeName: callee,
@@ -5442,30 +5462,41 @@ var HybridSearch = class {
    * dense + sparse candidates into a single ranked result set. Dedup is inherent
    * (same chunkId accumulates contributions from every query). Path-weighted and
    * capped to maxPerFile chunks per file.
+   *
+   * Multi-repo scope (several named repos, or no filter over a multi-repo
+   * store) runs each retriever per repo and fuses within-repo ranks, so a
+   * dominant repo can no longer exhaust the candidate budget and starve the
+   * others: every repo's best hit enters the fusion at rank 1. Genuinely
+   * better matches still win — they collect contributions from both arms and
+   * multiple queries, which single-repo junk does not.
    */
   runRRFMulti(queries, limit, repoIds, mode = "hybrid") {
     const k = Math.max(this.cfg.search.candidates, limit);
     const rrfK = this.cfg.search.rrfK;
     const useDense = mode !== "keyword";
     const useSparse = mode !== "semantic" || queries.every((q) => !q.vec);
+    const scope = repoIds ?? this.store.listRepos().map((r) => r.id);
+    const pools = scope.length > 1 ? scope.map((id) => [id]) : [repoIds];
     const fused = /* @__PURE__ */ new Map();
     for (const { text, vec } of queries) {
-      const dense = useDense && vec ? this.store.denseSearch(vec, k, repoIds) : [];
-      const sparse = useSparse ? this.store.bm25Search(text, k, repoIds) : [];
-      dense.forEach((hit, i) => {
-        const rank = i + 1;
-        const e = fused.get(hit.chunkId) ?? { score: 0 };
-        e.score += 1 / (rrfK + rank);
-        e.denseRank = e.denseRank === void 0 ? rank : Math.min(e.denseRank, rank);
-        fused.set(hit.chunkId, e);
-      });
-      sparse.forEach((hit, i) => {
-        const rank = i + 1;
-        const e = fused.get(hit.chunkId) ?? { score: 0 };
-        e.score += 1 / (rrfK + rank);
-        e.bm25Rank = e.bm25Rank === void 0 ? rank : Math.min(e.bm25Rank, rank);
-        fused.set(hit.chunkId, e);
-      });
+      for (const pool2 of pools) {
+        const dense = useDense && vec ? this.store.denseSearch(vec, k, pool2) : [];
+        const sparse = useSparse ? this.store.bm25Search(text, k, pool2) : [];
+        dense.forEach((hit, i) => {
+          const rank = i + 1;
+          const e = fused.get(hit.chunkId) ?? { score: 0 };
+          e.score += 1 / (rrfK + rank);
+          e.denseRank = e.denseRank === void 0 ? rank : Math.min(e.denseRank, rank);
+          fused.set(hit.chunkId, e);
+        });
+        sparse.forEach((hit, i) => {
+          const rank = i + 1;
+          const e = fused.get(hit.chunkId) ?? { score: 0 };
+          e.score += 1 / (rrfK + rank);
+          e.bm25Rank = e.bm25Rank === void 0 ? rank : Math.min(e.bm25Rank, rank);
+          fused.set(hit.chunkId, e);
+        });
+      }
     }
     const candidates = [...fused.entries()];
     const chunkMap = this.store.getChunks(candidates.map(([id]) => id));
@@ -5475,7 +5506,9 @@ var HybridSearch = class {
       if (!chunk) return null;
       const adjusted = meta.score * pathWeight(chunk.relPath, docPenalty, testPenalty);
       return { chunk, meta, adjusted };
-    }).filter((x) => x !== null).sort((a, b) => b.adjusted - a.adjusted);
+    }).filter((x) => x !== null).sort(
+      (a, b) => b.adjusted - a.adjusted || (a.meta.denseRank ?? Infinity) - (b.meta.denseRank ?? Infinity) || a.chunk.id - b.chunk.id
+    );
     const perFile = /* @__PURE__ */ new Map();
     const results = [];
     for (const { chunk, meta, adjusted } of scored) {
@@ -5547,6 +5580,35 @@ var HybridSearch = class {
   }
 };
 
+// src/search/resolve.ts
+function resolveCallee(defs, fromRelPath) {
+  if (defs.length === 0) return void 0;
+  const sameFile = defs.find((d) => d.relPath === fromRelPath);
+  if (sameFile) return sameFile;
+  let best;
+  let bestShared = 0;
+  let tied = false;
+  for (const d of defs) {
+    const shared = sharedDirSegments(d.relPath, fromRelPath);
+    if (shared > bestShared) {
+      best = d;
+      bestShared = shared;
+      tied = false;
+    } else if (shared === bestShared && shared > 0) {
+      tied = true;
+    }
+  }
+  if (best && !tied) return best;
+  return defs.length === 1 ? defs[0] : void 0;
+}
+function sharedDirSegments(a, b) {
+  const as = a.split("/").slice(0, -1);
+  const bs = b.split("/").slice(0, -1);
+  let n = 0;
+  while (n < as.length && n < bs.length && as[n] === bs[n]) n++;
+  return n;
+}
+
 // src/search/context.ts
 var DEFAULT_HITS = 3;
 var MAX_HITS = 10;
@@ -5598,7 +5660,7 @@ function enrichHit(store, hit, callerCap, calleeCap) {
     out.callees = edges.map((e) => {
       const ref = { name: e.calleeName, line: e.line };
       const defs2 = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP);
-      const local = defs2.find((d) => d.relPath === hit.relPath) ?? defs2[0];
+      const local = resolveCallee(defs2, hit.relPath);
       if (local) ref.definition = toSymbolRef(local);
       return ref;
     });

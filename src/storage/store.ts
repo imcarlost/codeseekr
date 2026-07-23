@@ -16,9 +16,10 @@ function vecToBlob(v: number[]): Buffer {
  * as changed and is re-parsed on the next run without any user action (D5).
  *
  * History: 1 = initial extraction · 2 = fieldless-grammar fallbacks (kotlin
- * previously produced zero symbols/call edges).
+ * previously produced zero symbols/call edges) · 3 = scope-function edge
+ * stoplist (kotlin `apply`/`let`/... no longer produce false call edges).
  */
-export const STRUCTURAL_VERSION = 2;
+export const STRUCTURAL_VERSION = 3;
 
 export interface DenseHit {
   chunkId: number;
