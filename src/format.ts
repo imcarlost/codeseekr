@@ -129,25 +129,32 @@ export function formatContext(bundle: ContextBundle, opts: { full?: boolean; sni
 }
 
 /**
- * Render a fused search result: the output contract first (dim boilerplate),
- * then a one-line size summary, then symbol-complete bodies grouped by file.
+ * Render a fused search result. Two distinct renderings share the same data:
  *
- * Structure per block: the symbol name gets its own heading line, metadata
- * (language/kind/lines) sits on a dim sub-line, the body is fenced with a
- * right-aligned line-number gutter (mirroring the Read tool's output, so
- * "treat each block as a Read" is literal), and the 1-hop graph refs render
- * as short bullet lists — one ref per line, never comma run-ons. Locations
- * inside the block's own file collapse to `(this file:N)` so long repo paths
- * are never repeated under the file that just printed them.
+ * - `color: false` (pipes, tests, agents) — the **output contract**: the dim
+ *   boilerplate line, a size summary, then symbol-complete bodies as Markdown
+ *   (`## file`, `### symbol`, language-tagged code fences with a line-number
+ *   gutter). This layout is byte-identical to what agents consume and must not
+ *   drift; "treat each block as a Read" is literal.
  *
- * `color: true` adds TTY-only decoration (cyan file headings, bold symbol
- * headings, dim gutter/refs, yellow warnings); plain output — pipes, tests,
- * agents — carries the identical layout with no ANSI.
+ * - `color: true` (interactive TTY) — a **human dashboard** that drops the raw
+ *   Markdown syntax (no literal `##`/`###`/```` ``` ````) in favor of the same
+ *   visual vocabulary as the indexing dashboard: `›` arrows, dim `·`
+ *   separators, cyan repo accents, bold symbol names, and a fence-free
+ *   line-number gutter. Denser and easier to scan; never fed to an agent.
+ *
+ * In both, 1-hop graph refs render as short bullet lists (one ref per line,
+ * never comma run-ons) and locations inside the block's own file collapse to
+ * `(this file:N)` so long repo paths are never repeated.
  */
 export function formatFused(res: FusedResult, opts: { color?: boolean } = {}): string {
   if (res.files.length === 0) return `No results for "${res.query}".`;
-  const c: Styler = opts.color ? style : plain;
+  return opts.color ? formatFusedPretty(res) : formatFusedPlain(res);
+}
 
+/** Agent/pipe rendering: stable Markdown, the treat-as-Read output contract. */
+function formatFusedPlain(res: FusedResult): string {
+  const c = plain;
   const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
   const head: string[] = [c.dim(res.contract)];
   if (res.degraded) head.push(c.yellow(`[degraded: ${res.degraded}] ${res.hint ?? ""}`));
@@ -165,23 +172,61 @@ export function formatFused(res: FusedResult, opts: { color?: boolean } = {}): s
       lines.push(c.dim(`${b.language} ${b.kind} · lines ${b.startLine}-${b.endLine}`));
       lines.push(numberedFence(b.body, b.language, b.startLine, c));
       if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
-      lines.push(...formatBlockRefs(b, f, c));
+      lines.push(...formatBlockRefs(b, f, c, false));
     }
     return lines.join("\n");
   });
   return [head.join("\n"), ...sections].join("\n\n");
 }
 
-/** The graph refs under a fused block: one bullet per ref, grouped by label. */
-function formatBlockRefs(b: FusedBlock, f: FusedFileGroup, c: Styler): string[] {
+/** Interactive TTY rendering: a scannable dashboard, no raw Markdown syntax. */
+function formatFusedPretty(res: FusedResult): string {
+  const c = style;
+  const dot = `  ${c.dim(GLYPH.dot)}  `;
+  const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
+
+  const head: string[] = [
+    `${c.cyan(c.bold("codeseekr"))}${dot}${c.bold(String(blockCount))} ${c.dim(plural(blockCount, "block"))}` +
+      `${dot}${c.bold(String(res.files.length))} ${c.dim(plural(res.files.length, "file"))}`,
+    c.dim("verbatim on-disk source — each block is a Read already performed"),
+  ];
+  if (res.degraded) head.push(c.yellow(`${GLYPH.warn} degraded: ${res.degraded} ${res.hint ?? ""}`.trimEnd()));
+
+  const sections = res.files.map((f) => {
+    // Repo name pops (cyan bold); the path recedes (dim), like the dashboard's
+    // "bold repo · dim rest" header.
+    const lines: string[] = [`${c.dim(GLYPH.arrow)} ${c.cyan(c.bold(f.repo))}${c.dim("/" + f.relPath)}`];
+    for (const b of f.blocks) {
+      lines.push("");
+      lines.push(
+        `  ${c.bold(b.symbol ?? "(top-level)")}${dot}` +
+          `${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`L${b.startLine}-${b.endLine}`)}`,
+      );
+      lines.push(numberedBody(b.body, b.startLine, c));
+      if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
+      lines.push(...formatBlockRefs(b, f, c, true));
+    }
+    return lines.join("\n");
+  });
+  return [head.join("\n"), ...sections].join("\n\n");
+}
+
+/**
+ * The graph refs under a fused block: one bullet per ref, grouped by label.
+ * `pretty` colors the group labels (green when covered) and indents to sit
+ * under the block; plain keeps the flush, uncolored contract layout.
+ */
+function formatBlockRefs(b: FusedBlock, f: FusedFileGroup, c: Styler, pretty: boolean): string[] {
   const loc = (relPath: string, line: number): string =>
     relPath === f.relPath ? `this file:${line}` : `${relPath}:${line}`;
-  const item = (text: string): string => c.dim(`  ${GLYPH.arrow} ${text}`);
+  const pad = pretty ? "  " : "";
+  const label = (text: string): string => c.dim(`${pad}${text}`);
+  const item = (text: string): string => c.dim(`${pad}  ${GLYPH.arrow} ${text}`);
   const lines: string[] = [];
 
   if (b.callers.length > 0) {
     const total = b.callers.reduce((s, x) => s + x.count, 0);
-    lines.push(c.dim(`called by (${total})`));
+    lines.push(label(`called by (${total})`));
     for (const x of b.callers) {
       lines.push(
         item(`${x.callerNamePath ?? "<top-level>"} (${loc(x.relPath, x.line)}${x.count > 1 ? ` ×${x.count}` : ""})`),
@@ -190,16 +235,16 @@ function formatBlockRefs(b: FusedBlock, f: FusedFileGroup, c: Styler): string[] 
   }
   if (b.symbol) {
     if (b.coverage.covered) {
-      lines.push(c.dim("covered by"));
+      lines.push(pretty ? `${pad}${c.green(GLYPH.ok)} ${c.dim("covered by")}` : label("covered by"));
       for (const t of b.coverage.tests) {
         lines.push(item(`${t.callerNamePath ?? "<top-level>"} (${loc(t.relPath, t.line)})`));
       }
     } else {
-      lines.push(c.dim("no covering tests found"));
+      lines.push(label("no covering tests found"));
     }
   }
   if (b.callees.length > 0) {
-    lines.push(c.dim("calls"));
+    lines.push(label("calls"));
     for (const x of b.callees) {
       lines.push(
         item(x.definition ? `${x.name} (${loc(x.definition.relPath, x.definition.startLine)})` : `${x.name} (external)`),
@@ -207,7 +252,7 @@ function formatBlockRefs(b: FusedBlock, f: FusedFileGroup, c: Styler): string[] 
     }
   }
   if (b.definitions.length > 0) {
-    lines.push(c.dim("also defined"));
+    lines.push(label("also defined"));
     for (const d of b.definitions) {
       lines.push(item(`${d.namePath} (${loc(d.relPath, d.startLine)})`));
     }
@@ -223,6 +268,15 @@ function numberedFence(body: string, language: string, startLine: number, c: Sty
     .map((line, i) => c.dim(`${String(startLine + i).padStart(width)} │ `) + line)
     .join("\n");
   return "```" + language + "\n" + numbered + "\n```";
+}
+
+/** Fence-free line-number gutter for the pretty TTY view (indented under block). */
+function numberedBody(body: string, startLine: number, c: Styler): string {
+  const lines = body.split("\n");
+  const width = String(startLine + lines.length - 1).length;
+  return lines
+    .map((line, i) => `  ${c.dim(`${String(startLine + i).padStart(width)} │`)} ${line}`)
+    .join("\n");
 }
 
 function plural(n: number, word: string): string {

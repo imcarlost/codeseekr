@@ -6576,7 +6576,10 @@ function clip(s, cols) {
 // src/format.ts
 function formatFused(res, opts = {}) {
   if (res.files.length === 0) return `No results for "${res.query}".`;
-  const c = opts.color ? style : plain;
+  return opts.color ? formatFusedPretty(res) : formatFusedPlain(res);
+}
+function formatFusedPlain(res) {
+  const c = plain;
   const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
   const head = [c.dim(res.contract)];
   if (res.degraded) head.push(c.yellow(`[degraded: ${res.degraded}] ${res.hint ?? ""}`));
@@ -6593,19 +6596,45 @@ function formatFused(res, opts = {}) {
       lines.push(c.dim(`${b.language} ${b.kind} \xB7 lines ${b.startLine}-${b.endLine}`));
       lines.push(numberedFence(b.body, b.language, b.startLine, c));
       if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
-      lines.push(...formatBlockRefs(b, f, c));
+      lines.push(...formatBlockRefs(b, f, c, false));
     }
     return lines.join("\n");
   });
   return [head.join("\n"), ...sections].join("\n\n");
 }
-function formatBlockRefs(b, f, c) {
+function formatFusedPretty(res) {
+  const c = style;
+  const dot = `  ${c.dim(GLYPH.dot)}  `;
+  const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
+  const head = [
+    `${c.cyan(c.bold("codeseekr"))}${dot}${c.bold(String(blockCount))} ${c.dim(plural(blockCount, "block"))}${dot}${c.bold(String(res.files.length))} ${c.dim(plural(res.files.length, "file"))}`,
+    c.dim("verbatim on-disk source \u2014 each block is a Read already performed")
+  ];
+  if (res.degraded) head.push(c.yellow(`${GLYPH.warn} degraded: ${res.degraded} ${res.hint ?? ""}`.trimEnd()));
+  const sections = res.files.map((f) => {
+    const lines = [`${c.dim(GLYPH.arrow)} ${c.cyan(c.bold(f.repo))}${c.dim("/" + f.relPath)}`];
+    for (const b of f.blocks) {
+      lines.push("");
+      lines.push(
+        `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`L${b.startLine}-${b.endLine}`)}`
+      );
+      lines.push(numberedBody(b.body, b.startLine, c));
+      if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
+      lines.push(...formatBlockRefs(b, f, c, true));
+    }
+    return lines.join("\n");
+  });
+  return [head.join("\n"), ...sections].join("\n\n");
+}
+function formatBlockRefs(b, f, c, pretty) {
   const loc = (relPath, line) => relPath === f.relPath ? `this file:${line}` : `${relPath}:${line}`;
-  const item = (text) => c.dim(`  ${GLYPH.arrow} ${text}`);
+  const pad = pretty ? "  " : "";
+  const label = (text) => c.dim(`${pad}${text}`);
+  const item = (text) => c.dim(`${pad}  ${GLYPH.arrow} ${text}`);
   const lines = [];
   if (b.callers.length > 0) {
     const total = b.callers.reduce((s, x) => s + x.count, 0);
-    lines.push(c.dim(`called by (${total})`));
+    lines.push(label(`called by (${total})`));
     for (const x of b.callers) {
       lines.push(
         item(`${x.callerNamePath ?? "<top-level>"} (${loc(x.relPath, x.line)}${x.count > 1 ? ` \xD7${x.count}` : ""})`)
@@ -6614,16 +6643,16 @@ function formatBlockRefs(b, f, c) {
   }
   if (b.symbol) {
     if (b.coverage.covered) {
-      lines.push(c.dim("covered by"));
+      lines.push(pretty ? `${pad}${c.green(GLYPH.ok)} ${c.dim("covered by")}` : label("covered by"));
       for (const t of b.coverage.tests) {
         lines.push(item(`${t.callerNamePath ?? "<top-level>"} (${loc(t.relPath, t.line)})`));
       }
     } else {
-      lines.push(c.dim("no covering tests found"));
+      lines.push(label("no covering tests found"));
     }
   }
   if (b.callees.length > 0) {
-    lines.push(c.dim("calls"));
+    lines.push(label("calls"));
     for (const x of b.callees) {
       lines.push(
         item(x.definition ? `${x.name} (${loc(x.definition.relPath, x.definition.startLine)})` : `${x.name} (external)`)
@@ -6631,7 +6660,7 @@ function formatBlockRefs(b, f, c) {
     }
   }
   if (b.definitions.length > 0) {
-    lines.push(c.dim("also defined"));
+    lines.push(label("also defined"));
     for (const d of b.definitions) {
       lines.push(item(`${d.namePath} (${loc(d.relPath, d.startLine)})`));
     }
@@ -6643,6 +6672,11 @@ function numberedFence(body, language, startLine, c) {
   const width = String(startLine + lines.length - 1).length;
   const numbered = lines.map((line, i) => c.dim(`${String(startLine + i).padStart(width)} \u2502 `) + line).join("\n");
   return "```" + language + "\n" + numbered + "\n```";
+}
+function numberedBody(body, startLine, c) {
+  const lines = body.split("\n");
+  const width = String(startLine + lines.length - 1).length;
+  return lines.map((line, i) => `  ${c.dim(`${String(startLine + i).padStart(width)} \u2502`)} ${line}`).join("\n");
 }
 function plural(n, word) {
   return n === 1 ? word : `${word}s`;
