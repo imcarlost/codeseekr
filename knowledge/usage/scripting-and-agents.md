@@ -44,10 +44,12 @@ With `--json`, `doctor` emits the full diagnostic: every check plus the chosen `
 
 | Exit | stdout | Meaning |
 | ---- | ------ | ------- |
-| `0` | array of hits | results returned |
-| `10` | `{error,code,next}` | platform unsupported |
-| `20` | `{error,code,next}` | embedding runtime not provisioned (`setup`) |
-| `30` | `{error,code,next}` | nothing indexed (`index <path>`) |
+| `0` | result blocks | results returned |
+| `10` | status + next-step hint | platform unsupported |
+| `20` | status + next-step hint | embedding runtime not provisioned (`setup`) |
+| `30` | status + next-step hint | nothing indexed (`index <path>`) |
+
+The **exit code is the signal**; on failure stdout carries a human-readable status line and a `next:` hint (add `--debug` for a `{error,code,next}` JSON object instead).
 
 Staleness (`40`) is intentionally **not** a `search` failure: a slightly stale index still returns useful hits, so search proceeds. Refresh explicitly with `reindex` when you need the latest edits reflected.
 
@@ -55,11 +57,11 @@ Staleness (`40`) is intentionally **not** a `search` failure: a slightly stale i
 
 The canonical sequence an agent follows:
 
-1. Run `search "<query>" --repo <name> --agent` and check the exit code.
+1. Run `search "<query>" --repo <name>` and check the exit code.
 2. On `0`, parse the hits — done. On `20`/`30`, run the one-time fix (`setup`, then `index`) and re-run the search. On `10`, codeseekr can't run here.
 
 So a first-ever run is `search` (exit 20), `setup`, `search` (exit 30), `index`, `search`; the slow part is the one-time model download, not an error. `doctor` remains available for a full health breakdown, but isn't required before searching.
 
-Search `--agent` returns the fused bundle as JSON: a `contract` string, then `files[]`, each with `repo`/`relPath`/`absPath` and `blocks[]` — symbol-complete on-disk bodies with `symbol`, `startLine`/`endLine`, `body`, optional `truncated` (with an exact `Read … offset=` continuation hint), plus `callers`, `callees`, `coverage`, and `definitions`. It carries everything the human-readable view shows (that view is the default; `--agent` is the machine variant). Treat each block as a completed `Read`; drop `--repo` to search every indexed project. None of `status`, `doctor`, or `reindex --dry-run` load the model, so they're cheap to poll.
+Search has no separate JSON mode — its default output **is** the machine contract. It opens with a `contract` line, then a section per file (`## repo/relPath`), and under each a symbol-complete on-disk body (line-numbered like `Read`) followed by its graph as short bullet lists: `called by`, `covered by` / `no covering tests found`, `calls`, and `also defined`. A truncated block ends in an exact `Read <absPath> offset=<line>` continuation hint. Treat each block as a completed `Read`; drop `--repo` to search every indexed project. None of `status`, `doctor`, or `reindex --dry-run` load the model, so they're cheap to poll.
 
 > The Claude Code plugin bundles a **skill** that encodes exactly this runbook (CLI resolution, the global-data-dir convention, and the search-first branch). See [Claude Code Integration](../plugin/claude-code-integration.md).

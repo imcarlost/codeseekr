@@ -5769,10 +5769,17 @@ var CALLER_CAP = 5;
 var CALLEE_CAP = 5;
 var DEFINITIONS_CAP = 3;
 var DEFINITIONS_NOISE_LIMIT = 6;
+var FULL_CAP = 50;
 async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   const limit = opts.limit ?? DEFAULT_LIMIT;
   const mode = opts.mode ?? "hybrid";
-  const maxLines = opts.maxBlockLines ?? cfg.search.maxBlockLines;
+  const caps = opts.full ? { maxLines: 0, callers: FULL_CAP, callees: FULL_CAP, definitions: FULL_CAP, suppressCommonDefinitions: false } : {
+    maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
+    callers: CALLER_CAP,
+    callees: CALLEE_CAP,
+    definitions: DEFINITIONS_CAP,
+    suppressCommonDefinitions: true
+  };
   const degraded = searcher.isDegraded(mode);
   const allQueries = [query, ...opts.queries ?? []];
   const results = allQueries.length > 1 ? await searcher.searchMulti(allQueries, { limit, repos: opts.repos, mode }) : await searcher.search(query, { limit, repos: opts.repos, mode });
@@ -5784,7 +5791,7 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
     const start = sym?.startLine ?? hit.startLine;
     const key = blockKey(hit.repoId, hit.relPath, start);
     if (seen.has(key)) continue;
-    const block = buildBlock(store, cfg, hit, sym, maxLines);
+    const block = buildBlock(store, cfg, hit, sym, caps);
     seen.set(key, block);
     const gk = `${hit.repoId}\0${hit.relPath}`;
     let group = groups.get(gk);
@@ -5803,11 +5810,11 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   }
   return out;
 }
-function buildBlock(store, cfg, hit, sym, maxLines) {
+function buildBlock(store, cfg, hit, sym, caps) {
   const startLine = sym?.startLine ?? hit.startLine;
   const symbolEndLine = sym?.endLine ?? hit.endLine;
   const symbolPath = sym?.namePath ?? hit.symbol;
-  const { body, endLine, truncated } = readBody(hit.absPath, startLine, symbolEndLine, maxLines, hit.content);
+  const { body, endLine, truncated } = readBody(hit.absPath, startLine, symbolEndLine, caps.maxLines, hit.content);
   const block = {
     symbol: symbolPath,
     kind: sym?.kind ?? hit.kind,
@@ -5825,7 +5832,7 @@ function buildBlock(store, cfg, hit, sym, maxLines) {
   const leaf = symbolPath?.split(".").pop();
   if (!leaf) return block;
   const repoIds = [hit.repoId];
-  const callerGroups = store.getCallersOf(leaf, repoIds, CALLER_CAP * 3);
+  const callerGroups = store.getCallersOf(leaf, repoIds, caps.callers * 3);
   for (const g of callerGroups) {
     const ref = {
       callerNamePath: g.callerNamePath,
@@ -5835,13 +5842,13 @@ function buildBlock(store, cfg, hit, sym, maxLines) {
       count: g.count
     };
     if (pathClass(g.relPath) === "test") {
-      if (block.coverage.tests.length < CALLER_CAP) block.coverage.tests.push(ref);
-    } else if (block.callers.length < CALLER_CAP) {
+      if (block.coverage.tests.length < caps.callers) block.coverage.tests.push(ref);
+    } else if (block.callers.length < caps.callers) {
       block.callers.push(ref);
     }
   }
   block.coverage.covered = block.coverage.tests.length > 0;
-  const edges = store.getCallEdgesInRange(hit.repoId, hit.relPath, startLine, symbolEndLine, CALLEE_CAP);
+  const edges = store.getCallEdgesInRange(hit.repoId, hit.relPath, startLine, symbolEndLine, caps.callees);
   block.callees = edges.map((e) => {
     const ref = { name: e.calleeName, line: e.line };
     const defs = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP + 2);
@@ -5849,8 +5856,9 @@ function buildBlock(store, cfg, hit, sym, maxLines) {
     if (local) ref.definition = toSymbolRef(local);
     return ref;
   });
-  const sameLeaf = store.getSymbolsByName(leaf, repoIds, DEFINITIONS_NOISE_LIMIT + 1);
-  block.definitions = sameLeaf.length > DEFINITIONS_NOISE_LIMIT ? [] : sameLeaf.filter((s) => !(s.relPath === hit.relPath && s.startLine === startLine)).slice(0, DEFINITIONS_CAP).map(toSymbolRef);
+  const defsFetch = caps.suppressCommonDefinitions ? DEFINITIONS_NOISE_LIMIT + 1 : caps.definitions + 1;
+  const sameLeaf = store.getSymbolsByName(leaf, repoIds, defsFetch);
+  block.definitions = caps.suppressCommonDefinitions && sameLeaf.length > DEFINITIONS_NOISE_LIMIT ? [] : sameLeaf.filter((s) => !(s.relPath === hit.relPath && s.startLine === startLine)).slice(0, caps.definitions).map(toSymbolRef);
   return block;
 }
 function readBody(absPath, startLine, endLine, maxLines, fallback) {
@@ -6703,7 +6711,7 @@ program2.command("index").description("Index one or more repositories. Increment
     if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
   }
 });
-program2.command("search").description("Graph-fused semantic search: symbol-complete bodies grouped by file, with callers, callees, and test coverage per hit.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--agent", "output the full fused bundle as JSON (for agents/scripts); default is the human-readable view").option("--full", "no per-block line cap (default: bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
+program2.command("search").description("Graph-fused semantic search: symbol-complete bodies grouped by file, with callers, callees, and test coverage per hit.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--full", "exhaustive view: uncap block bodies and lift the caller/callee/definition caps (default: bodies truncate at the configured cap with a continuation hint, graph refs are capped)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
     const mode = opts.mode;
@@ -6713,7 +6721,7 @@ program2.command("search").description("Graph-fused semantic search: symbol-comp
     const r = seekr.searchReadiness();
     if (r.code !== 0) {
       process.exitCode = r.code;
-      if (opts.agent || opts.debug) {
+      if (opts.debug) {
         console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
       } else {
         console.log(r.status);
@@ -6736,13 +6744,9 @@ program2.command("search").description("Graph-fused semantic search: symbol-comp
       repos: opts.repo,
       mode,
       queries: extraQueries,
-      ...opts.full ? { maxBlockLines: 0 } : {}
+      ...opts.full ? { full: true } : {}
     });
-    if (opts.agent) {
-      console.log(JSON.stringify(fused, (k, v) => k === "score" ? void 0 : v, 2));
-    } else {
-      console.log(formatFused(fused, { color: supportsColor(process.stdout) }));
-    }
+    console.log(formatFused(fused, { color: supportsColor(process.stdout) }));
   } catch (err) {
     fail(err.message);
   } finally {

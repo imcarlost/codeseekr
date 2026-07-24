@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { SearchResult } from "../src/index.js";
-import { formatResults, fence, toJsonResult, preview } from "../src/format.js";
+import { formatResults, fence, preview } from "../src/format.js";
 
 // --- format.ts -------------------------------------------------------------
 
@@ -53,63 +53,7 @@ test("fence: wraps content in a language-tagged code fence", () => {
   assert.equal(fence("x", "py"), "```py\nx\n```");
 });
 
-// --- toJsonResult / preview ------------------------------------------------
-
-const hitFull: SearchResult = {
-  id: 1,
-  repoId: 42,
-  repoName: "myrepo",
-  relPath: "src/auth.ts",
-  absPath: "/abs/src/auth.ts",
-  startLine: 1,
-  endLine: 6,
-  symbol: "verifyJwt",
-  language: "typescript",
-  kind: "function_declaration",
-  score: 0.9,
-  denseRank: 1,
-  bm25Rank: 2,
-  content: "a\nb\nc\nd\ne\nf",
-} as SearchResult;
-
-test("toJsonResult: drops internal fields (id, repoId, repoName, score, denseRank, bm25Rank)", () => {
-  const r = toJsonResult(hitFull);
-  assert.ok(!("id" in r), "should not include id");
-  assert.ok(!("repoId" in r), "should not include repoId");
-  assert.ok(!("repoName" in r), "should not include repoName");
-  assert.ok(!("score" in r), "should not include score");
-  assert.ok(!("denseRank" in r), "should not include denseRank");
-  assert.ok(!("bm25Rank" in r), "should not include bm25Rank");
-});
-
-test("toJsonResult: retains agent-facing fields", () => {
-  const r = toJsonResult(hitFull, { full: true });
-  assert.equal(r.relPath, "src/auth.ts");
-  assert.equal(r.absPath, "/abs/src/auth.ts");
-  assert.equal(r.startLine, 1);
-  assert.equal(r.endLine, 6);
-  assert.equal(r.symbol, "verifyJwt");
-  assert.equal(r.kind, "function_declaration");
-  assert.equal(r.language, "typescript");
-  assert.equal(r.content, "a\nb\nc\nd\ne\nf");
-});
-
-test("toJsonResult: snippets by default (first 4 lines + elision)", () => {
-  const r = toJsonResult(hitFull);
-  assert.match(r.content, /… \+2 more lines/);
-  assert.ok(r.content.startsWith("a\nb\nc\nd"));
-});
-
-test("toJsonResult: full content when opts.full=true", () => {
-  const r = toJsonResult(hitFull, { full: true });
-  assert.equal(r.content, "a\nb\nc\nd\ne\nf");
-});
-
-test("toJsonResult: omits symbol key when undefined", () => {
-  const noSym = { ...hitFull, symbol: undefined };
-  const r = toJsonResult(noSym as SearchResult);
-  assert.ok(!("symbol" in r), "symbol key should be absent when undefined");
-});
+// --- preview ---------------------------------------------------------------
 
 test("preview: returns content unchanged when it fits within n lines", () => {
   assert.equal(preview("a\nb", 4), "a\nb");

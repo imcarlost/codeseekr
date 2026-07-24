@@ -23,7 +23,7 @@ Codeseekr turns one or more repositories into a searchable index, then answers n
 - **Local-first.** No code or query ever leaves the machine. There is no cloud provider and no network dependency at query time.
 - **Self-contained.** End users install nothing beyond Node, Python, and the plugin; the embedding runtime provisions itself on first use.
 - **Warm by default.** A shared embedding daemon loads the model once and is reused across calls, so searches stay sub-second instead of paying a model reload each time.
-- **Token-efficient results.** Results are sized for an agent's context window: top hits carry their full source (an AST chunk is usually the whole answer), the rest are previewed; `--full` expands every hit.
+- **Token-efficient results.** Results are sized for an agent's context window: each hit is a symbol-complete body (verbatim from disk) with a capped 1-hop call graph, and long bodies truncate at a line cap with a continuation hint. `--full` lifts the body and graph caps for an exhaustive view.
 - **Single or multi-repo.** Register as many repositories as you like under one index and search across all of them or filter to specific repos.
 
 ## Source layout

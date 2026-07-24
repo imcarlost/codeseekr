@@ -255,12 +255,13 @@ function runCliSmoke(catalog) {
   const entry = catalog.repos[0];
   process.stderr.write(`\n▶ --cli-smoke: one real CLI query against ${entry.name}\n`);
   try {
-    const out = execFileSync(process.execPath, [cli, "search", "parse options", "--repo", entry.name, "--json", "-m", "keyword"], {
+    const out = execFileSync(process.execPath, [cli, "search", "parse options", "--repo", entry.name, "-m", "keyword"], {
       encoding: "utf8",
       env: { ...process.env },
     });
-    const parsed = JSON.parse(out);
-    process.stderr.write(`  CLI returned ${Array.isArray(parsed) ? parsed.length : "?"} result(s) — wiring OK\n`);
+    // Search emits Markdown blocks (one `### symbol` heading each), not JSON.
+    const blocks = (out.match(/^### /gm) ?? []).length;
+    process.stderr.write(`  CLI returned ${blocks} block(s) — wiring OK\n`);
   } catch (err) {
     process.stderr.write(`  CLI smoke failed (non-fatal): ${err.message}\n`);
   }

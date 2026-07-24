@@ -88,12 +88,14 @@ test("SKILL.md: documents --mode and the CLI accepts the three modes it advertis
   }
 });
 
-test("SKILL.md: JSON shape documents slim fields (no score/denseRank/bm25Rank/repoId)", () => {
+test("SKILL.md: result anatomy documents the block surface, not internal ranking fields", () => {
   assert.ok(SKILL.includes("relPath"), "SKILL should document relPath");
   assert.ok(SKILL.includes("absPath"), "SKILL should document absPath");
   assert.ok(!SKILL.includes("denseRank"), "SKILL should not advertise denseRank (debug only)");
   assert.ok(!SKILL.includes("bm25Rank"), "SKILL should not advertise bm25Rank (debug only)");
   assert.ok(!SKILL.includes('"score"'), 'SKILL should not advertise raw score field');
+  // The removed JSON/agent output mode should not be advertised on `search`.
+  assert.ok(!/search[^\n]*--agent/.test(SKILL), "SKILL should not document a removed `search --agent` flag");
 });
 
 test("SKILL.md: doctor exit-code table matches the CLI (fresh dir → 20 → setup)", { skip: !nativeOK }, () => {
@@ -105,14 +107,11 @@ test("SKILL.md: doctor exit-code table matches the CLI (fresh dir → 20 → set
   assert.ok(row20 && /setup/.test(row20), "SKILL table row for code 20 should point at setup");
 });
 
-test("search --json self-reports readiness with a structured error + matching exit code", { skip: !nativeOK }, () => {
-  const r = cli(["search", "anything", "--json"], freshDataDir());
-  const j = JSON.parse(r.stdout);
+test("search self-reports readiness with a matching exit code and a next-step hint", { skip: !nativeOK }, () => {
+  const r = cli(["search", "anything"], freshDataDir());
   // Fresh data dir → runtime not provisioned takes precedence over not-indexed.
-  assert.equal(j.code, 20, `expected readiness code 20 on a fresh data dir, got ${j.code}`);
   assert.equal(r.status, 20, `exit code should mirror the readiness code, got ${r.status}`);
-  assert.equal(j.next, "codeseekr setup");
-  assert.ok("error" in j, "structured search error should carry an `error` field");
+  assert.match(r.stdout, /codeseekr setup/, "readiness failure should point the caller at `codeseekr setup`");
 });
 
 test("index without a runtime runs phase 1, exits 20, and leaves a keyword-searchable index", { skip: !nativeOK }, () => {
@@ -123,11 +122,10 @@ test("index without a runtime runs phase 1, exits 20, and leaves a keyword-searc
   assert.equal(r.status, 20, `index on an unprovisioned runtime should exit 20, got ${r.status}`);
   assert.match(r.stderr, /codeseekr setup/, "index should point the user at `codeseekr setup`");
   // The relaxed contract: phase 1 ran, so keyword search works NOW.
-  const search = cli(["search", "alphaOmega", "--mode", "keyword", "--json"], dataDir);
+  const search = cli(["search", "alphaOmega", "--mode", "keyword"], dataDir);
   assert.equal(search.status, 0, `keyword search should work on the structural index: ${search.stdout}${search.stderr}`);
-  const fused = JSON.parse(search.stdout);
-  assert.ok(fused.files.length > 0, "keyword search returns the indexed function");
-  assert.ok(fused.contract, "fused output carries the treat-as-Read contract");
+  assert.match(search.stdout, /alphaOmega/, "keyword search returns the indexed function");
+  assert.match(search.stdout, /Treat each block as a Read/, "output carries the treat-as-Read contract");
 });
 
 test("SKILL.md: status --json exposes the fields it tells agents to parse", { skip: !nativeOK }, () => {

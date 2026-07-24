@@ -28,14 +28,14 @@ Don't default to grep for every lookup — for anything conceptual or spanning f
 **Search first.** Exit codes tell you what's needed — no need for a `doctor` preflight:
 
 ```bash
-codeseekr search "your query" --repo "$REPO" --agent    # $REPO = project folder basename
+codeseekr search "your query" --repo "$REPO"    # $REPO = project folder basename
 ```
 
-**Always pass `--agent`** — it emits the full result bundle as JSON for you to parse. Without it, `search` prints the human-readable terminal view (pretty on a TTY, Markdown when piped), which is meant for people, not parsing.
+`search` prints one result: symbol-complete code blocks with their call graph. Piped (as you get it), it's plain Markdown; on a human's terminal it's colorized. There is no JSON mode — the blocks themselves are the answer (see [the output contract](#the-output-contract--treat-blocks-as-reads) below).
 
 | Exit | Meaning | Action |
 |---|---|---|
-| `0` | hits returned | parse JSON — done |
+| `0` | hits returned | read the blocks — done |
 | `10` | not Apple Silicon / Node < 24 | fall back to grep |
 | `20` | nothing indexed AND runtime not provisioned | `codeseekr setup`, then index |
 | `30` | repo not indexed | `codeseekr index .`, then re-run search |
@@ -45,7 +45,7 @@ codeseekr search "your query" --repo "$REPO" --agent    # $REPO = project folder
 
 First-ever run: **search → 20 → setup → search → 30 → index → search**.
 
-**Two-phase indexing:** `index` runs a fast structural pass first (parse + BM25 + symbols — seconds, no model), then embeds. If the runtime isn't provisioned, `index` still runs phase 1, warns, and exits `20` — from that moment keyword search works; run `setup` then `index` again to finish embedding. While embeddings are pending, search runs BM25-only and prints `mode: keyword-only` on stderr (the same token appears as `searchMode` in `status --json` and `degraded` in search's `--agent` JSON).
+**Two-phase indexing:** `index` runs a fast structural pass first (parse + BM25 + symbols — seconds, no model), then embeds. If the runtime isn't provisioned, `index` still runs phase 1, warns, and exits `20` — from that moment keyword search works; run `setup` then `index` again to finish embedding. While embeddings are pending, search runs BM25-only and prints `mode: keyword-only` on stderr (the same token appears as `searchMode` in `status --json` and as a `degraded: keyword-only` note in search's output).
 
 ## The output contract — treat blocks as Reads
 
@@ -62,12 +62,12 @@ Every search result opens with this contract, and it is literal:
 
 ```bash
 # WRONG — the search located it, then we re-derive it by hand
-codeseekr search "max PIN attempts constant" --repo "$REPO" --agent   # returns the constant, value 5
+codeseekr search "max PIN attempts constant" --repo "$REPO"   # returns the constant, value 5
 grep -rn "PIN_ATTEMPTS_MAX" .                                         # re-finding what we have
 cat Constants.kt                                                      # re-reading what we have
 
 # RIGHT — the block + line number is the answer
-codeseekr search "max PIN attempts constant" --repo "$REPO" --agent
+codeseekr search "max PIN attempts constant" --repo "$REPO"
 # → block Constants.kt:43  const val PIN_ATTEMPTS_MAX = 5   ✅ done
 ```
 
@@ -75,53 +75,49 @@ codeseekr search "max PIN attempts constant" --repo "$REPO" --agent
 
 ```bash
 # Current repo
-codeseekr search "JWT validation" --repo "$REPO" --agent
+codeseekr search "JWT validation" --repo "$REPO"
 
 # Multiple repos — one call, not a loop (results are balanced per repo)
-codeseekr search "retry logic" --repo api web mobile --agent
+codeseekr search "retry logic" --repo api web mobile
 
 # Fuse two related phrasings into one deduped result set
-codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO" --agent
+codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO"
 
 # Everything in the index (omit --repo)
-codeseekr search "rate limiting" --agent
+codeseekr search "rate limiting"
 
-# Lift the per-block line cap when you need a huge symbol whole
-codeseekr search "hybrid retriever class" --repo "$REPO" --full --agent
+# Exhaustive view: uncap bodies AND lift the caller/callee/definition caps
+codeseekr search "hybrid retriever class" --repo "$REPO" --full
 ```
 
-**`--agent` JSON shape:**
-```jsonc
-{
-  "query": "JWT validation",
-  "contract": "Each block below is verbatim, current on-disk source. …",
-  "files": [
-    {
-      "repo": "api", "relPath": "src/auth.ts", "absPath": "/abs/path/src/auth.ts",
-      "blocks": [
-        {
-          "symbol": "AuthService.verifyJwt", "kind": "method_definition", "language": "typescript",
-          "startLine": 10, "endLine": 30,
-          "body": "async verifyJwt(token: string) { … }",       // symbol-complete, from disk
-          "truncated": { "atLine": 90, "symbolEndLine": 210,     // only when the cap cut it
-                         "hint": "truncated at line 90 of 210 — continue with: Read /abs/path/src/auth.ts offset=91" },
-          "callers":  [ { "callerNamePath": "AuthMiddleware.handle", "relPath": "src/middleware.ts",
-                          "absPath": "/abs/src/middleware.ts", "line": 42, "count": 2 } ],
-          "coverage": { "covered": true, "tests": [ { "callerNamePath": "authTest", "relPath": "tests/auth.test.ts",
-                                                      "absPath": "/abs/tests/auth.test.ts", "line": 12, "count": 1 } ] },
-          "callees":  [ { "name": "decodeToken", "line": 12, "definition": { /* absent = external */ } } ],
-          "definitions": [ /* other defs of the same leaf name: overloads, protocol impls */ ]
-        }
-      ]
-    }
-  ],
-  "degraded": "keyword-only"   // present only while embeddings are pending
-}
+**Result anatomy.** The output opens with the contract line and a `N blocks across M files` summary, then a section per file. Each block is a line-numbered body followed by its refs (piped output shown; a terminal adds color):
+
+````text
+## api/src/auth.ts
+
+### AuthService.verifyJwt
+typescript method_definition · lines 10-30
+```typescript
+10 │ async verifyJwt(token: string) {
+…
+30 │ }
 ```
+called by (2)
+  › AuthMiddleware.handle (src/middleware.ts:42 ×2)
+covered by
+  › authTest (tests/auth.test.ts:12)
+calls
+  › decodeToken (external)
+also defined
+  › OtherAuth.verifyJwt (src/other.ts:88)
+````
 
-`absPath` is the real absolute path — pass it to `Read` only when following a truncation hint.
+- The `### symbol` line names the enclosing symbol; the dim line under it is `<language> <kind> · lines <start>-<end>`.
+- The `## repo/path` header above a block is its file; `(this file:N)` in a ref points back into that same file, any other ref carries its own `relPath:line`.
+- A **truncated** block ends in a `⚠` line with an exact `Read <absPath> offset=<line>` continuation hint — follow it, never re-read from the top. That hint is the only place an absolute path appears; every other location is repo-relative.
+- `covered by` vs `no covering tests found`, and `(external)` on a callee, mean exactly what they say.
 
-Add `--debug` to get raw ranked chunk objects with internal ranking metadata (bypasses graph fusion) — useful for evaluating retrieval quality, not for answering questions.
+Add `--debug` to get raw ranked chunk objects with internal ranking metadata as JSON (bypasses graph fusion) — useful for evaluating retrieval quality, not for answering questions.
 
 ### Search modes (`-m` / `--mode`)
 
@@ -135,10 +131,10 @@ Search fuses two retrievers by default: **dense** (vector/semantic, matches by m
 
 ```bash
 # Force semantic: concept matters, the literal words don't
-codeseekr search "guard against replay attacks" --mode semantic --repo "$REPO" --agent
+codeseekr search "guard against replay attacks" --mode semantic --repo "$REPO"
 
 # Force keyword: you know the exact identifier — fast, no model load
-codeseekr search "PIN_ATTEMPTS_MAX" --mode keyword --repo "$REPO" --agent
+codeseekr search "PIN_ATTEMPTS_MAX" --mode keyword --repo "$REPO"
 ```
 
 **`-k` (result count):** Default of 5 is sufficient for most queries. Raise `-k` only when searching 3+ repos with an intentionally broad query, or when the top results clearly miss the concept. If the top hits already name the right files, refine the query instead.
@@ -149,11 +145,11 @@ codeseekr search "PIN_ATTEMPTS_MAX" --mode keyword --repo "$REPO" --agent
 
 ```bash
 # RIGHT — one fused, deduped result set
-codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO" --agent
+codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO"
 
 # WRONG — serial narrow searches, each paying full latency, overlapping results
-codeseekr search "PIN max attempts" --repo "$REPO" --agent
-codeseekr search "PIN blocked storage" --repo "$REPO" --agent
+codeseekr search "PIN max attempts" --repo "$REPO"
+codeseekr search "PIN blocked storage" --repo "$REPO"
 ```
 
 ## Multi-repo searches
@@ -162,11 +158,11 @@ When the user mentions several projects or asks about "all repos", batch into on
 
 ```bash
 # RIGHT
-codeseekr search "feature flags" --repo service-a service-b dashboard --agent
+codeseekr search "feature flags" --repo service-a service-b dashboard
 
 # WRONG — loses cross-repo ranking, triples latency
-codeseekr search "feature flags" --repo service-a --agent
-codeseekr search "feature flags" --repo service-b --agent
+codeseekr search "feature flags" --repo service-a
+codeseekr search "feature flags" --repo service-b
 ```
 
 ## Maintenance

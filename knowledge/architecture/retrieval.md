@@ -69,4 +69,4 @@ fused path (`search` / `searchMulti`), where there is nothing to starve.
 
 ## Result shape
 
-Each result carries `repoName`, `relPath`, `startLine`/`endLine`, `symbol`, `kind`, `score`, the `content`, and the `denseRank`/`bm25Rank` it held in each retriever. Top hits include full source; lower hits are previewed unless you pass `--full`. See the [CLI Reference](../usage/cli-reference.md) and [Scripting &amp; Agents](../usage/scripting-and-agents.md).
+Each result carries `repoName`, `relPath`, `startLine`/`endLine`, `symbol`, `kind`, `score`, the `content`, and the `denseRank`/`bm25Rank` it held in each retriever. Bodies are symbol-complete but capped at `search.maxBlockLines` (default 80) with a continuation hint, and the 1-hop graph is capped per block; `--full` lifts both. See the [CLI Reference](../usage/cli-reference.md) and [Scripting &amp; Agents](../usage/scripting-and-agents.md).
