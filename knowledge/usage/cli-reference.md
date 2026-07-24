@@ -48,7 +48,7 @@ codeseekr search "PIN lockout" -q "maximum attempts"  # fuse extra phrasings, on
 codeseekr search "rate limiting" --json               # machine-readable output
 ```
 
-Search output is **graph-fused**: every top-k chunk is resolved to its innermost enclosing symbol and returned as a symbol-complete body read verbatim from disk, grouped by file. Each block carries its 1-hop call graph — production callers, callees resolved to local definitions (same file, then same module; ambiguous stays `(external)`), other definitions of the same name, and test coverage (`covered by …` / `no covering tests found`). The result opens with an output contract: treat each block as a `Read` already performed. Bodies are capped at `search.maxBlockLines` (default 80); a truncated block carries an exact `Read <absPath> offset=<line>` continuation hint — never whole files.
+Search output is **graph-fused**: every top-k chunk is resolved to its innermost enclosing symbol and returned as a symbol-complete body read verbatim from disk (line-numbered like `Read` output), grouped by file. Each block carries its 1-hop call graph as short bullet lists — production callers, callees resolved to local definitions (same file, then same module; ambiguous stays `(external)`), other definitions of the same name, and test coverage (`covered by …` / `no covering tests found`). Locations in the block's own file collapse to `(this file:N)` so long paths are never repeated. The result opens with an output contract: treat each block as a `Read` already performed. Bodies are capped at `search.maxBlockLines` (default 80); a truncated block carries an exact `Read <absPath> offset=<line>` continuation hint — never whole files.
 
 | Flag | Meaning |
 | ---- | ------- |

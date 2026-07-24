@@ -1,6 +1,7 @@
 import type { SearchResult, RepoResults } from "./index.js";
 import type { ContextBundle } from "./search/context.js";
-import type { FusedResult, FusedBlock } from "./search/fused.js";
+import type { FusedResult, FusedBlock, FusedFileGroup } from "./search/fused.js";
+import { style, plain, GLYPH, type Styler } from "./ui/style.js";
 
 export interface FormatOptions {
   /** How many top hits to render with their full source body. Rest get a preview. */
@@ -128,67 +129,104 @@ export function formatContext(bundle: ContextBundle, opts: { full?: boolean; sni
 }
 
 /**
- * Render a fused search result: the output contract first, then symbol-complete
- * bodies grouped by file, each with its 1-hop call graph and test coverage as
- * one-line refs. This is the default `search` output.
+ * Render a fused search result: the output contract first (dim boilerplate),
+ * then a one-line size summary, then symbol-complete bodies grouped by file.
+ *
+ * Structure per block: the symbol name gets its own heading line, metadata
+ * (language/kind/lines) sits on a dim sub-line, the body is fenced with a
+ * right-aligned line-number gutter (mirroring the Read tool's output, so
+ * "treat each block as a Read" is literal), and the 1-hop graph refs render
+ * as short bullet lists — one ref per line, never comma run-ons. Locations
+ * inside the block's own file collapse to `(this file:N)` so long repo paths
+ * are never repeated under the file that just printed them.
+ *
+ * `color: true` adds TTY-only decoration (cyan file headings, bold symbol
+ * headings, dim gutter/refs, yellow warnings); plain output — pipes, tests,
+ * agents — carries the identical layout with no ANSI.
  */
-export function formatFused(res: FusedResult): string {
+export function formatFused(res: FusedResult, opts: { color?: boolean } = {}): string {
   if (res.files.length === 0) return `No results for "${res.query}".`;
-  const head: string[] = [res.contract];
-  if (res.degraded) head.push(`[degraded: ${res.degraded}] ${res.hint ?? ""}`);
+  const c: Styler = opts.color ? style : plain;
+
+  const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
+  const head: string[] = [c.dim(res.contract)];
+  if (res.degraded) head.push(c.yellow(`[degraded: ${res.degraded}] ${res.hint ?? ""}`));
+  head.push(
+    c.dim(
+      `${blockCount} ${plural(blockCount, "block")} across ${res.files.length} ${plural(res.files.length, "file")}`,
+    ),
+  );
 
   const sections = res.files.map((f) => {
-    const lines: string[] = [`## ${f.repo}/${f.relPath}`];
+    const lines: string[] = [c.cyan(`## ${f.repo}/${f.relPath}`)];
     for (const b of f.blocks) {
       lines.push("");
-      lines.push(
-        `### ${b.symbol ?? "(top-level)"}  [${b.language} ${b.kind}]  lines ${b.startLine}-${b.endLine}`,
-      );
-      lines.push(fence(b.body, b.language));
-      if (b.truncated) lines.push(`   ⚠ ${b.truncated.hint}`);
-      lines.push(...formatBlockRefs(b));
+      lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
+      lines.push(c.dim(`${b.language} ${b.kind} · lines ${b.startLine}-${b.endLine}`));
+      lines.push(numberedFence(b.body, b.language, b.startLine, c));
+      if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
+      lines.push(...formatBlockRefs(b, f, c));
     }
     return lines.join("\n");
   });
   return [head.join("\n"), ...sections].join("\n\n");
 }
 
-/** The one-line graph refs under a fused block (callers/coverage/callees/defs). */
-function formatBlockRefs(b: FusedBlock): string[] {
+/** The graph refs under a fused block: one bullet per ref, grouped by label. */
+function formatBlockRefs(b: FusedBlock, f: FusedFileGroup, c: Styler): string[] {
+  const loc = (relPath: string, line: number): string =>
+    relPath === f.relPath ? `this file:${line}` : `${relPath}:${line}`;
+  const item = (text: string): string => c.dim(`  ${GLYPH.arrow} ${text}`);
   const lines: string[] = [];
+
   if (b.callers.length > 0) {
-    const total = b.callers.reduce((s, c) => s + c.count, 0);
-    lines.push(
-      `   called by (${total}): ` +
-        b.callers
-          .map((c) => `${c.callerNamePath ?? "<top-level>"} (${c.relPath}:${c.line}${c.count > 1 ? ` ×${c.count}` : ""})`)
-          .join(", "),
-    );
+    const total = b.callers.reduce((s, x) => s + x.count, 0);
+    lines.push(c.dim(`called by (${total})`));
+    for (const x of b.callers) {
+      lines.push(
+        item(`${x.callerNamePath ?? "<top-level>"} (${loc(x.relPath, x.line)}${x.count > 1 ? ` ×${x.count}` : ""})`),
+      );
+    }
   }
   if (b.symbol) {
-    lines.push(
-      b.coverage.covered
-        ? `   covered by: ` +
-            b.coverage.tests
-              .map((t) => `${t.callerNamePath ?? "<top-level>"} (${t.relPath}:${t.line})`)
-              .join(", ")
-        : `   no covering tests found`,
-    );
+    if (b.coverage.covered) {
+      lines.push(c.dim("covered by"));
+      for (const t of b.coverage.tests) {
+        lines.push(item(`${t.callerNamePath ?? "<top-level>"} (${loc(t.relPath, t.line)})`));
+      }
+    } else {
+      lines.push(c.dim("no covering tests found"));
+    }
   }
   if (b.callees.length > 0) {
-    lines.push(
-      `   calls: ` +
-        b.callees
-          .map((c) => (c.definition ? `${c.name} (${c.definition.relPath}:${c.definition.startLine})` : `${c.name} (external)`))
-          .join(", "),
-    );
+    lines.push(c.dim("calls"));
+    for (const x of b.callees) {
+      lines.push(
+        item(x.definition ? `${x.name} (${loc(x.definition.relPath, x.definition.startLine)})` : `${x.name} (external)`),
+      );
+    }
   }
   if (b.definitions.length > 0) {
-    lines.push(
-      `   also defined: ${b.definitions.map((d) => `${d.namePath} (${d.relPath}:${d.startLine})`).join(", ")}`,
-    );
+    lines.push(c.dim("also defined"));
+    for (const d of b.definitions) {
+      lines.push(item(`${d.namePath} (${loc(d.relPath, d.startLine)})`));
+    }
   }
   return lines;
+}
+
+/** Fenced body with a right-aligned line-number gutter, like Read tool output. */
+function numberedFence(body: string, language: string, startLine: number, c: Styler): string {
+  const lines = body.split("\n");
+  const width = String(startLine + lines.length - 1).length;
+  const numbered = lines
+    .map((line, i) => c.dim(`${String(startLine + i).padStart(width)} │ `) + line)
+    .join("\n");
+  return "```" + language + "\n" + numbered + "\n```";
+}
+
+function plural(n: number, word: string): string {
+  return n === 1 ? word : `${word}s`;
 }
 
 /** First `n` lines of content, with an elision marker when truncated. */

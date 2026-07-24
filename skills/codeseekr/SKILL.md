@@ -51,9 +51,9 @@ Every search result opens with this contract, and it is literal:
 
 > Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed — do not re-open these files.
 
-- Each **block** is the full enclosing symbol (function/method/class), read from the file on disk at query time — not a stale index snapshot, not a fragment.
+- Each **block** is the full enclosing symbol (function/method/class), read from the file on disk at query time — not a stale index snapshot, not a fragment. Bodies carry real line numbers in the gutter, exactly like `Read` output.
 - Blocks are **grouped by file** and capped in length; a truncated block carries an exact continuation hint (`Read <absPath> offset=<line>`) — follow the hint, never re-read from the top.
-- The one-line refs under each block — `called by`, `covered by` / `no covering tests found`, `calls`, `also defined` — are answers with `file:line` locations, not files you need to open.
+- The refs under each block — `called by`, `covered by` / `no covering tests found`, `calls`, `also defined` — are answers with `file:line` locations, not files you need to open. `(this file:N)` means the block's own file, named in the `## repo/path` header above it.
 - A callee marked `(external)` has no local definition (stdlib/dependency/ambiguous) — don't chase it.
 
 **The workflow is: search → answer.** If you find yourself grepping for, or opening, a file codeseekr just returned, stop — you already have what you need.

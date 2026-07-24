@@ -3273,12 +3273,12 @@ var Store = class {
       );
     `);
     const repoCols = new Set(
-      this.db.prepare("PRAGMA table_info(repos)").all().map((c2) => c2.name)
+      this.db.prepare("PRAGMA table_info(repos)").all().map((c) => c.name)
     );
     if (!repoCols.has("skip_exts")) this.db.exec("ALTER TABLE repos ADD COLUMN skip_exts TEXT");
     if (!repoCols.has("excludes")) this.db.exec("ALTER TABLE repos ADD COLUMN excludes TEXT");
     const fileCols = new Set(
-      this.db.prepare("PRAGMA table_info(files)").all().map((c2) => c2.name)
+      this.db.prepare("PRAGMA table_info(files)").all().map((c) => c.name)
     );
     if (!fileCols.has("structural_version")) {
       this.db.exec("ALTER TABLE files ADD COLUMN structural_version INTEGER");
@@ -3436,20 +3436,20 @@ var Store = class {
       const insFts = this.db.prepare(
         "INSERT INTO fts_chunks(rowid, content, symbol) VALUES(?, ?, ?)"
       );
-      for (const c2 of chunks) {
+      for (const c of chunks) {
         const info = insChunk.run(
           repoId,
           fileId,
-          c2.relPath,
-          c2.language,
-          c2.startLine,
-          c2.endLine,
-          c2.symbol ?? null,
-          c2.kind,
-          c2.content
+          c.relPath,
+          c.language,
+          c.startLine,
+          c.endLine,
+          c.symbol ?? null,
+          c.kind,
+          c.content
         );
         const chunkId = Number(info.lastInsertRowid);
-        insFts.run(chunkId, c2.content, c2.symbol ?? "");
+        insFts.run(chunkId, c.content, c.symbol ?? "");
       }
       const insSym = this.db.prepare(
         `INSERT INTO symbols(repo_id, file_id, rel_path, name, name_path, kind, language, start_line, end_line, signature)
@@ -4294,26 +4294,26 @@ var WarmEmbedder = class {
       };
       const timer = setTimeout(
         () => finish(() => {
-          c2.destroy();
+          c.destroy();
           reject(new Error("handshake timeout"));
         }),
         HANDSHAKE_TIMEOUT_MS
       );
-      const c2 = net.connect(this.socket);
-      c2.setEncoding("utf8");
+      const c = net.connect(this.socket);
+      c.setEncoding("utf8");
       const onConnectError = (e) => {
         if (handshook) return;
         finish(() => {
-          c2.destroy();
+          c.destroy();
           reject(e);
         });
       };
-      c2.once("error", onConnectError);
-      c2.once("close", () => {
+      c.once("error", onConnectError);
+      c.once("close", () => {
         if (!handshook) finish(() => reject(new Error("connection closed before handshake")));
       });
-      c2.once("connect", () => {
-        const rl = createInterface2({ input: c2 });
+      c.once("connect", () => {
+        const rl = createInterface2({ input: c });
         rl.on("error", () => {
         });
         rl.on("line", (line) => {
@@ -4328,7 +4328,7 @@ var WarmEmbedder = class {
           if (!handshook) {
             if (msg.type === "fatal") {
               finish(() => {
-                c2.destroy();
+                c.destroy();
                 reject(new Error(msg.error ?? "daemon fatal"));
               });
               return;
@@ -4336,18 +4336,18 @@ var WarmEmbedder = class {
             if (msg.type !== "ready") return;
             if (msg.model && msg.model !== this.model) {
               finish(() => {
-                c2.destroy();
+                c.destroy();
                 reject(new Error(`daemon serves ${msg.model}, wanted ${this.model}`));
               });
               return;
             }
             handshook = true;
-            this.conn = c2;
+            this.conn = c;
             this.rl = rl;
             this.dim = msg.dim ?? 0;
-            c2.removeListener("error", onConnectError);
-            c2.on("error", (e) => this.onClose(e));
-            c2.on("close", () => this.onClose(new Error("warm embedding connection closed")));
+            c.removeListener("error", onConnectError);
+            c.on("error", (e) => this.onClose(e));
+            c.on("close", () => this.onClose(new Error("warm embedding connection closed")));
             finish(() => resolve(this.dim));
             return;
           }
@@ -4827,13 +4827,13 @@ function nodeName(node) {
     const n = node.childForFieldName(field);
     if (n) return n.text.split(/\s|\(/)[0];
   }
-  for (const c2 of node.namedChildren) {
-    if (IDENTIFIER_TYPES.has(c2.type)) return c2.text;
+  for (const c of node.namedChildren) {
+    if (IDENTIFIER_TYPES.has(c.type)) return c.text;
   }
   return void 0;
 }
 function firstNamedChild(node, types) {
-  for (const c2 of node.namedChildren) if (types.includes(c2.type)) return c2;
+  for (const c of node.namedChildren) if (types.includes(c.type)) return c;
   return void 0;
 }
 function calleeLeaf(callNode) {
@@ -4888,7 +4888,7 @@ function leadingDocComment(node) {
     prev = prev.previousNamedSibling;
   }
   if (comments.length === 0) return null;
-  return { text: comments.map((c2) => c2.text).join("\n"), startPosition: { row: startRow } };
+  return { text: comments.map((c) => c.text).join("\n"), startPosition: { row: startRow } };
 }
 function signatureOf(node) {
   const body = node.childForFieldName("body");
@@ -4908,8 +4908,8 @@ function addGapChunks(source, relPath, absPath, language, covered, opts, out) {
     if (runStart < 0) return;
     const text = lines.slice(runStart, endExclusive).join("\n");
     if (text.trim().length >= opts.minChars) {
-      for (const c2 of lineChunks(text, relPath, absPath, language, runStart, endExclusive, opts)) {
-        out.push(c2);
+      for (const c of lineChunks(text, relPath, absPath, language, runStart, endExclusive, opts)) {
+        out.push(c);
       }
     }
     runStart = -1;
@@ -4940,9 +4940,9 @@ function emitDefOverflow(def, symbolPath, covered, out, relPath, absPath, langua
     if (runStart < 0) return;
     const text = lines.slice(runStart, endExclusive).join("\n");
     if (text.trim().length >= opts.minChars) {
-      for (const c2 of lineChunks(text, relPath, absPath, language, startRow + runStart, endExclusive, opts, symbol, def.type)) {
-        out.push(c2);
-        covered.push([c2.startLine - 1, c2.endLine - 1]);
+      for (const c of lineChunks(text, relPath, absPath, language, startRow + runStart, endExclusive, opts, symbol, def.type)) {
+        out.push(c);
+        covered.push([c.startLine - 1, c.endLine - 1]);
       }
     }
     runStart = -1;
@@ -5154,8 +5154,8 @@ function resolvePromptStyle(model, configured) {
   if (m.includes("gemma")) return "gemma";
   return "plain";
 }
-function formatQueryText(query, style, instruction) {
-  switch (style) {
+function formatQueryText(query, style2, instruction) {
+  switch (style2) {
     case "qwen-instruct": {
       const ins = instruction?.trim();
       return ins ? `Instruct: ${ins}
@@ -5169,8 +5169,8 @@ Query: ${query}` : query;
       return query;
   }
 }
-function formatDocText(text, style) {
-  switch (style) {
+function formatDocText(text, style2) {
+  switch (style2) {
     case "e5":
       return `passage: ${text}`;
     case "gemma":
@@ -5352,7 +5352,7 @@ var Indexer = class {
     const knownDims = this.store.getMeta("embedding_dims");
     const dims = knownDims ? Number(knownDims) : this.store.cacheDimsFor(model) ?? await this.embedder.dimensions();
     this.store.ensureVectorTable(dims, model);
-    const style = resolvePromptStyle(model, this.cfg.embedding.promptStyle);
+    const style2 = resolvePromptStyle(model, this.cfg.embedding.promptStyle);
     const batchSize = this.cfg.embedding.batchSize;
     const total = pendingIds.length;
     let done = 0;
@@ -5402,9 +5402,9 @@ var Indexer = class {
     };
     for (let i = 0; i < pendingIds.length; i += EMBED_WINDOW) {
       const slice = pendingIds.slice(i, i + EMBED_WINDOW);
-      const byId = new Map(this.store.getPendingChunks(slice).map((c2) => [c2.id, c2]));
-      const window = slice.map((id) => byId.get(id)).filter((c2) => c2 !== void 0);
-      const texts = window.map((c2) => embedText(c2, style));
+      const byId = new Map(this.store.getPendingChunks(slice).map((c) => [c.id, c]));
+      const window = slice.map((id) => byId.get(id)).filter((c) => c !== void 0);
+      const texts = window.map((c) => embedText(c, style2));
       const hashes = texts.map(sha256);
       const cached = lookupCache ? this.store.getCachedEmbeddings(model, hashes) : /* @__PURE__ */ new Map();
       const hitRows = [];
@@ -5447,10 +5447,10 @@ var Indexer = class {
   }
   /** Idempotent D7 seeding (meta-flag-guarded inside the store). */
   seedCache() {
-    const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
+    const style2 = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
     this.store.seedEmbedCacheFrom(
       this.embedder.model,
-      (relPath, symbol, content) => embedText({ relPath, symbol, content }, style),
+      (relPath, symbol, content) => embedText({ relPath, symbol, content }, style2),
       sha256
     );
   }
@@ -5486,10 +5486,10 @@ var Indexer = class {
     return { repo, scanned: files.length, changed, deleted };
   }
 };
-function embedText(c2, style) {
-  const header = c2.symbol ? `${c2.relPath} :: ${c2.symbol}` : c2.relPath;
+function embedText(c, style2) {
+  const header = c.symbol ? `${c.relPath} :: ${c.symbol}` : c.relPath;
   return formatDocText(`${header}
-${c2.content}`, style);
+${c.content}`, style2);
 }
 function sha256(s) {
   return crypto2.createHash("sha256").update(s).digest("hex");
@@ -5710,8 +5710,8 @@ var HybridSearch = class {
     console.error(`mode: keyword-only (${why})`);
   }
   formatQuery(query) {
-    const style = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
-    return formatQueryText(query, style, this.cfg.embedding.queryInstruction);
+    const style2 = resolvePromptStyle(this.embedder.model, this.cfg.embedding.promptStyle);
+    return formatQueryText(query, style2, this.cfg.embedding.queryInstruction);
   }
   /** undefined → no SQL filter (all repos). Named repos not found are silently skipped. */
   resolveRepoIds(names) {
@@ -6091,7 +6091,7 @@ var Codeseekr = class {
   /** Fetch full chunks by id (for expanding previewed search hits). */
   getChunks(ids) {
     const map = this.store.getChunks(ids);
-    return ids.map((id) => map.get(id)).filter((c2) => c2 !== void 0);
+    return ids.map((id) => map.get(id)).filter((c) => c !== void 0);
   }
   listRepos() {
     return this.store.listRepos();
@@ -6309,19 +6309,64 @@ var Codeseekr = class {
   }
 };
 
+// src/ui/style.ts
+var ESC = "\x1B[";
+function supportsColor(stream) {
+  const force = process.env.FORCE_COLOR;
+  if (force !== void 0 && force !== "" && force !== "0" && force !== "false") return true;
+  if (force === "0" || force === "false") return false;
+  if (process.env.NO_COLOR) return false;
+  return Boolean(stream.isTTY);
+}
+var plain = /* @__PURE__ */ (() => {
+  const id = (s) => s;
+  return { dim: id, bold: id, cyan: id, green: id, yellow: id, red: id };
+})();
+function makeStyler(on) {
+  if (!on) return plain;
+  const wrap = (code) => (s) => `${ESC}${code}m${s}${ESC}0m`;
+  return {
+    dim: wrap(2),
+    bold: wrap(1),
+    cyan: wrap(36),
+    green: wrap(32),
+    yellow: wrap(33),
+    red: wrap(31)
+  };
+}
+var style = makeStyler(supportsColor(process.stdout));
+var stderrStyle = makeStyler(supportsColor(process.stderr));
+var GLYPH = {
+  ok: "\u2713",
+  bad: "\u2717",
+  dot: "\u2022",
+  warn: "\u26A0",
+  arrow: "\u203A"
+};
+function makeLines(c) {
+  return {
+    okLine: (msg) => `${c.green(GLYPH.ok)} ${msg}`,
+    failLine: (msg) => `${c.red(GLYPH.bad)} ${msg}`,
+    noteLine: (msg) => `${c.dim(GLYPH.dot)} ${msg}`,
+    warnLine: (msg) => `${c.yellow(GLYPH.warn)} ${msg}`,
+    /** Uniform "what to do next" line (replaces Next:/next:/— run variants). */
+    hintLine: (msg) => c.dim(`next: ${msg}`),
+    heading: (title, subtitle) => subtitle ? `${c.bold(title)} ${c.dim(subtitle)}` : c.bold(title)
+  };
+}
+var { okLine, failLine, noteLine, warnLine, hintLine, heading } = makeLines(style);
+var stderrLines = makeLines(stderrStyle);
+function kvRows(pairs) {
+  if (pairs.length === 0) return [];
+  const width = Math.max(...pairs.map(([label]) => label.length));
+  return pairs.map(([label, value]) => `${label.padEnd(width)} : ${value}`);
+}
+
 // src/ui/progress.ts
 var SPINNER = ["\u280B", "\u2819", "\u2839", "\u2838", "\u283C", "\u2834", "\u2826", "\u2827", "\u2807", "\u280F"];
 var BAR_FILL = "\u2588";
 var BAR_EMPTY = "\u2591";
-var ESC = "\x1B[";
-var c = {
-  dim: (s) => `${ESC}2m${s}${ESC}0m`,
-  bold: (s) => `${ESC}1m${s}${ESC}0m`,
-  cyan: (s) => `${ESC}36m${s}${ESC}0m`,
-  green: (s) => `${ESC}32m${s}${ESC}0m`,
-  yellow: (s) => `${ESC}33m${s}${ESC}0m`,
-  red: (s) => `${ESC}31m${s}${ESC}0m`
-};
+var ESC2 = "\x1B[";
 var RATE_WINDOW_MS = 15e3;
 var IndexDashboard = class {
   constructor(opts) {
@@ -6354,8 +6399,8 @@ var IndexDashboard = class {
     this.startedAt = Date.now();
     if (this.opts.healthUrl) void this.ping();
     if (this.tty) {
-      this.out.write(`${ESC}?25l`);
-      process.once("exit", () => this.out.write(`${ESC}?25h`));
+      this.out.write(`${ESC2}?25l`);
+      process.once("exit", () => this.out.write(`${ESC2}?25h`));
       this.timer = setInterval(() => this.tick(), 120);
       this.timer.unref?.();
     }
@@ -6372,7 +6417,7 @@ var IndexDashboard = class {
       this.out.write(line + "\n");
       return;
     }
-    if (this.painted > 0) this.out.write(`${ESC}${this.painted}A${ESC}0J`);
+    if (this.painted > 0) this.out.write(`${ESC2}${this.painted}A${ESC2}0J`);
     this.painted = 0;
     this.out.write(line + "\n");
     this.render();
@@ -6381,9 +6426,9 @@ var IndexDashboard = class {
   stop() {
     if (this.timer) clearInterval(this.timer);
     if (this.tty) {
-      if (this.painted > 0) this.out.write(`${ESC}${this.painted}A${ESC}0J`);
+      if (this.painted > 0) this.out.write(`${ESC2}${this.painted}A${ESC2}0J`);
       this.painted = 0;
-      this.out.write(`${ESC}?25h`);
+      this.out.write(`${ESC2}?25h`);
     }
   }
   // ---- internals ----------------------------------------------------------
@@ -6443,8 +6488,8 @@ var IndexDashboard = class {
     if (!this.tty) return;
     const lines = this.build();
     let s = "";
-    if (this.painted > 0) s += `${ESC}${this.painted}A`;
-    s += lines.map((l) => `\r${ESC}2K${l}`).join("\n") + "\n";
+    if (this.painted > 0) s += `${ESC2}${this.painted}A`;
+    s += lines.map((l) => `\r${ESC2}2K${l}`).join("\n") + "\n";
     this.out.write(s);
     this.painted = lines.length;
   }
@@ -6460,24 +6505,24 @@ var IndexDashboard = class {
     const remaining = total - done;
     const rate = this.rate();
     const eta = rate > 0 && remaining > 0 ? remaining / rate : NaN;
-    const spin = c.cyan(SPINNER[this.frame]);
+    const spin = stderrStyle.cyan(SPINNER[this.frame]);
     const endpoint = this.opts.healthUrl ? `${this.opts.endpoint} ${this.healthDot()}` : this.opts.endpoint;
     const phaseLabel = embedding ? "phase 2 \xB7 embedding" : "phase 1 \xB7 structure";
-    const header = `${spin} ${c.bold(p?.repo ?? "\u2026")}  ${c.dim("\xB7")}  ${c.yellow(phaseLabel)}  ${c.dim("\xB7")}  ${this.opts.provider} ${c.cyan(this.opts.model)}  ${c.dim("\xB7")}  ${endpoint}`;
+    const header = `${spin} ${stderrStyle.bold(p?.repo ?? "\u2026")}  ${stderrStyle.dim("\xB7")}  ${stderrStyle.yellow(phaseLabel)}  ${stderrStyle.dim("\xB7")}  ${this.opts.provider} ${stderrStyle.cyan(this.opts.model)}  ${stderrStyle.dim("\xB7")}  ${endpoint}`;
     const barW = clamp(cols - 34, 12, 32);
     const filled = Math.round(pct * barW);
-    const bar = c.cyan(BAR_FILL.repeat(filled)) + c.dim(BAR_EMPTY.repeat(barW - filled));
-    const barLine = `  ${bar} ${c.bold(`${Math.round(pct * 100)}%`)}  ${c.dim(`${fmtNum(done)}/${fmtNum(total)} ${unit}`)}`;
+    const bar = stderrStyle.cyan(BAR_FILL.repeat(filled)) + stderrStyle.dim(BAR_EMPTY.repeat(barW - filled));
+    const barLine = `  ${bar} ${stderrStyle.bold(`${Math.round(pct * 100)}%`)}  ${stderrStyle.dim(`${fmtNum(done)}/${fmtNum(total)} ${unit}`)}`;
     const rateLabel = rate > 0 ? `${fmtNum(Math.round(rate * 60))} ${unit}/min` : `\u2014 ${unit}/min`;
-    const stats = `  ${c.bold(fmtNum(p?.chunks ?? 0))} chunks  ${c.dim("\xB7")}  ${rateLabel}  ${c.dim("\xB7")}  ETA ${fmtDur(eta)}  ${c.dim("\xB7")}  elapsed ${fmtDur(elapsed)}`;
-    const res = `  ${c.dim("rss")} ${rssColor(this.rss)}  ${c.dim(`(peak ${fmtBytes(this.peakRss)})`)}  ${c.dim("\xB7")}  ${c.dim("heap")} ${fmtBytes(process.memoryUsage().heapUsed)}`;
-    const file = clip(`  ${c.dim("\u203A")} ${p?.currentFile ?? ""}`, cols);
+    const stats = `  ${stderrStyle.bold(fmtNum(p?.chunks ?? 0))} chunks  ${stderrStyle.dim("\xB7")}  ${rateLabel}  ${stderrStyle.dim("\xB7")}  ETA ${fmtDur(eta)}  ${stderrStyle.dim("\xB7")}  elapsed ${fmtDur(elapsed)}`;
+    const res = `  ${stderrStyle.dim("rss")} ${rssColor(this.rss)}  ${stderrStyle.dim(`(peak ${fmtBytes(this.peakRss)})`)}  ${stderrStyle.dim("\xB7")}  ${stderrStyle.dim("heap")} ${fmtBytes(process.memoryUsage().heapUsed)}`;
+    const file = clip(`  ${stderrStyle.dim("\u203A")} ${p?.currentFile ?? ""}`, cols);
     return [header, barLine, stats, res, file];
   }
   healthDot() {
-    if (this.health === "up") return `${c.green("\u25CF")} ${c.dim(`${this.healthMs}ms`)}`;
-    if (this.health === "down") return `${c.red("\u25CF")} ${c.red("unreachable")}`;
-    return `${c.yellow("\u25CC")} ${c.dim("checking")}`;
+    if (this.health === "up") return `${stderrStyle.green("\u25CF")} ${stderrStyle.dim(`${this.healthMs}ms`)}`;
+    if (this.health === "down") return `${stderrStyle.red("\u25CF")} ${stderrStyle.red("unreachable")}`;
+    return `${stderrStyle.yellow("\u25CC")} ${stderrStyle.dim("checking")}`;
   }
   /** Off-TTY: emit a throttled single line so logs/CI stay readable. */
   lastPlainAt = 0;
@@ -6509,9 +6554,9 @@ function fmtBytes(b) {
 }
 function rssColor(b) {
   const s = fmtBytes(b);
-  if (b >= 2 * (1 << 30)) return c.red(s);
-  if (b >= 1 << 30) return c.yellow(s);
-  return c.green(s);
+  if (b >= 2 * (1 << 30)) return stderrStyle.red(s);
+  if (b >= 1 << 30) return stderrStyle.yellow(s);
+  return stderrStyle.green(s);
 }
 function fmtDur(seconds) {
   if (!isFinite(seconds) || seconds < 0) return "--";
@@ -6529,52 +6574,78 @@ function clip(s, cols) {
 }
 
 // src/format.ts
-function formatFused(res) {
+function formatFused(res, opts = {}) {
   if (res.files.length === 0) return `No results for "${res.query}".`;
-  const head = [res.contract];
-  if (res.degraded) head.push(`[degraded: ${res.degraded}] ${res.hint ?? ""}`);
+  const c = opts.color ? style : plain;
+  const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
+  const head = [c.dim(res.contract)];
+  if (res.degraded) head.push(c.yellow(`[degraded: ${res.degraded}] ${res.hint ?? ""}`));
+  head.push(
+    c.dim(
+      `${blockCount} ${plural(blockCount, "block")} across ${res.files.length} ${plural(res.files.length, "file")}`
+    )
+  );
   const sections = res.files.map((f) => {
-    const lines = [`## ${f.repo}/${f.relPath}`];
+    const lines = [c.cyan(`## ${f.repo}/${f.relPath}`)];
     for (const b of f.blocks) {
       lines.push("");
-      lines.push(
-        `### ${b.symbol ?? "(top-level)"}  [${b.language} ${b.kind}]  lines ${b.startLine}-${b.endLine}`
-      );
-      lines.push(fence(b.body, b.language));
-      if (b.truncated) lines.push(`   \u26A0 ${b.truncated.hint}`);
-      lines.push(...formatBlockRefs(b));
+      lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
+      lines.push(c.dim(`${b.language} ${b.kind} \xB7 lines ${b.startLine}-${b.endLine}`));
+      lines.push(numberedFence(b.body, b.language, b.startLine, c));
+      if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
+      lines.push(...formatBlockRefs(b, f, c));
     }
     return lines.join("\n");
   });
   return [head.join("\n"), ...sections].join("\n\n");
 }
-function formatBlockRefs(b) {
+function formatBlockRefs(b, f, c) {
+  const loc = (relPath, line) => relPath === f.relPath ? `this file:${line}` : `${relPath}:${line}`;
+  const item = (text) => c.dim(`  ${GLYPH.arrow} ${text}`);
   const lines = [];
   if (b.callers.length > 0) {
-    const total = b.callers.reduce((s, c2) => s + c2.count, 0);
-    lines.push(
-      `   called by (${total}): ` + b.callers.map((c2) => `${c2.callerNamePath ?? "<top-level>"} (${c2.relPath}:${c2.line}${c2.count > 1 ? ` \xD7${c2.count}` : ""})`).join(", ")
-    );
+    const total = b.callers.reduce((s, x) => s + x.count, 0);
+    lines.push(c.dim(`called by (${total})`));
+    for (const x of b.callers) {
+      lines.push(
+        item(`${x.callerNamePath ?? "<top-level>"} (${loc(x.relPath, x.line)}${x.count > 1 ? ` \xD7${x.count}` : ""})`)
+      );
+    }
   }
   if (b.symbol) {
-    lines.push(
-      b.coverage.covered ? `   covered by: ` + b.coverage.tests.map((t) => `${t.callerNamePath ?? "<top-level>"} (${t.relPath}:${t.line})`).join(", ") : `   no covering tests found`
-    );
+    if (b.coverage.covered) {
+      lines.push(c.dim("covered by"));
+      for (const t of b.coverage.tests) {
+        lines.push(item(`${t.callerNamePath ?? "<top-level>"} (${loc(t.relPath, t.line)})`));
+      }
+    } else {
+      lines.push(c.dim("no covering tests found"));
+    }
   }
   if (b.callees.length > 0) {
-    lines.push(
-      `   calls: ` + b.callees.map((c2) => c2.definition ? `${c2.name} (${c2.definition.relPath}:${c2.definition.startLine})` : `${c2.name} (external)`).join(", ")
-    );
+    lines.push(c.dim("calls"));
+    for (const x of b.callees) {
+      lines.push(
+        item(x.definition ? `${x.name} (${loc(x.definition.relPath, x.definition.startLine)})` : `${x.name} (external)`)
+      );
+    }
   }
   if (b.definitions.length > 0) {
-    lines.push(
-      `   also defined: ${b.definitions.map((d) => `${d.namePath} (${d.relPath}:${d.startLine})`).join(", ")}`
-    );
+    lines.push(c.dim("also defined"));
+    for (const d of b.definitions) {
+      lines.push(item(`${d.namePath} (${loc(d.relPath, d.startLine)})`));
+    }
   }
   return lines;
 }
-function fence(content, language) {
-  return "```" + language + "\n" + content + "\n```";
+function numberedFence(body, language, startLine, c) {
+  const lines = body.split("\n");
+  const width = String(startLine + lines.length - 1).length;
+  const numbered = lines.map((line, i) => c.dim(`${String(startLine + i).padStart(width)} \u2502 `) + line).join("\n");
+  return "```" + language + "\n" + numbered + "\n```";
+}
+function plural(n, word) {
+  return n === 1 ? word : `${word}s`;
 }
 
 // src/cli.ts
@@ -6602,30 +6673,32 @@ program2.command("setup").description("Provision the Python embedding runtime an
   const seekr = makeCodeseekr();
   const cfg = seekr.config;
   try {
-    console.log("Setting up codeseekr embedding runtime\u2026");
+    console.log(heading("codeseekr setup", "\u2014 provisioning the embedding runtime") + "\n");
     const staleCleaned = seekr.killStaleDaemons();
     if (staleCleaned > 0) {
-      console.log(`  \u2713 Stopped ${staleCleaned} stale daemon(s) for a different model.`);
+      console.log(`  ${okLine(`Stopped ${staleCleaned} stale daemon(s) for a different model.`)}`);
     }
     if (seekr.runtimeReady()) {
-      console.log("  \u2713 Python env already provisioned (mlx-embeddings importable).");
+      console.log(`  ${okLine("Python env already provisioned (mlx-embeddings importable).")}`);
     } else {
       console.log("  Provisioning Python env (first run installs mlx-embeddings \u2014 may take a few minutes)\u2026");
       ensurePythonEnv({
         python: cfg.embedding.python,
         dataDir: cfg.dataDir,
         autoSetup: true,
-        log: (m) => console.log(`  ${m}`)
+        log: (m) => console.log(style.dim(`  ${m}`))
       });
       if (!seekr.runtimeReady()) {
         fail("Python env provisioning finished but mlx_embeddings still cannot be imported.");
       }
-      console.log("  \u2713 Python env ready.");
+      console.log(`  ${okLine("Python env ready.")}`);
     }
     console.log(`  Loading model ${cfg.embedding.model} (first run downloads weights \u2014 can take several minutes)\u2026`);
     const dim = await seekr.embedder.dimensions();
-    console.log(`  \u2713 Model loaded (${dim}-dim).`);
-    console.log("Setup complete. You can now run `codeseekr index <path>`.");
+    console.log(`  ${okLine(`Model loaded (${dim}-dim).`)}`);
+    console.log(`
+${okLine("Setup complete.")}`);
+    console.log(hintLine("run `codeseekr index <path>`"));
   } catch (err) {
     fail(err.message);
   } finally {
@@ -6644,7 +6717,9 @@ program2.command("index").description("Index one or more repositories. Increment
   const runtimeMissing = !seekr.runtimeReady();
   if (runtimeMissing && !opts.structuralOnly) {
     console.error(
-      "Embedding runtime not provisioned \u2014 indexing structure only (keyword search + symbols work now). Run `codeseekr setup`, then `codeseekr index` again to embed."
+      stderrLines.warnLine(
+        "Embedding runtime not provisioned \u2014 indexing structure only (keyword search + symbols work now). Run `codeseekr setup`, then `codeseekr index` again to embed."
+      )
     );
   }
   const structuralOnly = Boolean(opts.structuralOnly) || runtimeMissing;
@@ -6691,7 +6766,8 @@ program2.command("search").description("Graph-fused semantic search: symbol-comp
       if (opts.json || opts.debug) {
         console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
       } else {
-        console.log(r.next ? `${r.status} \u2014 run \`${r.next}\`` : r.status);
+        console.log(r.status);
+        if (r.next) console.log(hintLine(`run \`${r.next}\``));
       }
       return;
     }
@@ -6715,7 +6791,7 @@ program2.command("search").description("Graph-fused semantic search: symbol-comp
     if (opts.json) {
       console.log(JSON.stringify(fused, (k, v) => k === "score" ? void 0 : v, 2));
     } else {
-      console.log(formatFused(fused));
+      console.log(formatFused(fused, { color: supportsColor(process.stdout) }));
     }
   } catch (err) {
     fail(err.message);
@@ -6747,7 +6823,7 @@ program2.command("reindex").description("Refresh all registered repositories. In
         for (const d of drift) {
           const total = d.changed + d.deleted;
           console.log(
-            total === 0 ? `\u2713 ${d.repo.name}: up to date (${d.scanned} files)` : `\u2022 ${d.repo.name}: ${d.changed} changed/new, ${d.deleted} deleted (${d.scanned} files)`
+            total === 0 ? okLine(`${d.repo.name}: up to date (${d.scanned} files)`) : noteLine(`${d.repo.name}: ${d.changed} changed/new, ${d.deleted} deleted (${d.scanned} files)`)
           );
         }
       }
@@ -6755,7 +6831,9 @@ program2.command("reindex").description("Refresh all registered repositories. In
     }
     if (runtimeMissing && !opts.structuralOnly) {
       console.error(
-        "Embedding runtime not provisioned \u2014 reindexing structure only (keyword search + symbols stay fresh). Run `codeseekr setup`, then `codeseekr reindex` to embed."
+        stderrLines.warnLine(
+          "Embedding runtime not provisioned \u2014 reindexing structure only (keyword search + symbols stay fresh). Run `codeseekr setup`, then `codeseekr reindex` to embed."
+        )
       );
     }
     const structuralOnly = Boolean(opts.structuralOnly) || runtimeMissing;
@@ -6788,7 +6866,12 @@ repos.command("list", { isDefault: true }).description("List registered reposito
       console.log("No repositories registered.");
       return;
     }
-    for (const r of list) console.log(`${r.name}	${r.path}`);
+    console.log(heading("codeseekr repos") + "\n");
+    const width = Math.max(4, ...list.map((r) => r.name.length));
+    console.log(style.dim(`  ${"NAME".padEnd(width)}  PATH`));
+    for (const r of list) {
+      console.log(`  ${style.bold(r.name.padEnd(width))}  ${style.dim(r.path)}`);
+    }
   } finally {
     seekr.close();
   }
@@ -6796,7 +6879,7 @@ repos.command("list", { isDefault: true }).description("List registered reposito
 repos.command("remove").description("Remove a repository and its chunks from the index.").argument("<nameOrPath>").action((nameOrPath) => {
   const seekr = makeCodeseekr();
   try {
-    console.log(seekr.removeRepo(nameOrPath) ? `\u2713 removed ${nameOrPath}` : `not found: ${nameOrPath}`);
+    console.log(seekr.removeRepo(nameOrPath) ? okLine(`removed ${nameOrPath}`) : failLine(`not found: ${nameOrPath}`));
   } finally {
     seekr.close();
   }
@@ -6817,19 +6900,19 @@ program2.command("purge").description("Remove a repository and its data, or prun
         }
         const removed = seekr.clearCache();
         seekr.store.vacuum();
-        console.log(`\u2713 cleared embed cache (${removed.toLocaleString("en-US")} entries)`);
+        console.log(okLine(`cleared embed cache (${removed.toLocaleString("en-US")} entries)`));
       } else {
         const { byAge, bySize } = seekr.pruneCache();
         seekr.store.vacuum();
         const { maxAgeDays } = seekr.config.embedding.cache;
-        console.log(`\u2713 pruned embed cache: ${byAge} entries older than ${maxAgeDays}d, ${bySize} over the size budget`);
+        console.log(okLine(`pruned embed cache: ${byAge} entries older than ${maxAgeDays}d, ${bySize} over the size budget`));
       }
       return;
     }
     if (!nameOrPath) fail("pass a repo name/path, or --cache to prune the embed cache");
     const repo = seekr.listRepos().find((r) => r.name === nameOrPath || r.path === nameOrPath);
     if (!repo) {
-      console.error(`not found: ${nameOrPath}`);
+      console.error(stderrLines.failLine(`not found: ${nameOrPath}`));
       process.exitCode = 1;
       return;
     }
@@ -6842,7 +6925,7 @@ program2.command("purge").description("Remove a repository and its data, or prun
     }
     seekr.removeRepo(nameOrPath);
     seekr.store.vacuum();
-    console.log(`\u2713 purged ${repo.name}`);
+    console.log(okLine(`purged ${repo.name}`));
   } finally {
     seekr.close();
   }
@@ -6869,8 +6952,8 @@ program2.command("reset").description("Erase the index database entirely (all re
     }
   }
   for (const f of targets) fs8.unlinkSync(f);
-  console.log(`\u2713 erased ${db}`);
-  console.log("Next: `codeseekr index <path>` for each project you want searchable.");
+  console.log(okLine(`erased ${db}`));
+  console.log(hintLine("`codeseekr index <path>` for each project you want searchable"));
 });
 program2.command("status").description("Show index statistics.").option("--json", "output a machine-readable snapshot").action((opts) => {
   const seekr = makeCodeseekr();
@@ -6880,15 +6963,21 @@ program2.command("status").description("Show index statistics.").option("--json"
       return;
     }
     const s = seekr.stats();
-    console.log(`Repositories : ${s.repos}`);
-    console.log(`Files        : ${s.files}`);
-    console.log(`Chunks       : ${s.chunks}`);
-    console.log(`Symbols      : ${s.symbols}`);
-    console.log(`Embedding    : ${s.model ?? "(none yet)"}${s.dims ? ` (${s.dims}-dim)` : ""}`);
-    if (s.pending > 0) console.log(`Pending embed: ${s.pending} chunk(s)`);
-    console.log(`Search mode  : ${s.dims ? "hybrid" : "keyword-only"}`);
-    console.log(`Embed cache  : ${s.cache.entries.toLocaleString("en-US")} entries (${Math.round(s.cache.bytes / (1 << 20))} MB)`);
-    console.log(`Data dir     : ${seekr.config.dataDir}`);
+    console.log(heading("codeseekr status") + "\n");
+    const rows = [
+      ["Repositories", String(s.repos)],
+      ["Files", String(s.files)],
+      ["Chunks", String(s.chunks)],
+      ["Symbols", String(s.symbols)],
+      ["Embedding", `${s.model ?? "(none yet)"}${s.dims ? ` (${s.dims}-dim)` : ""}`]
+    ];
+    if (s.pending > 0) rows.push(["Pending embed", style.yellow(`${s.pending} chunk(s)`)]);
+    rows.push(
+      ["Search mode", s.dims ? style.green("hybrid") : style.yellow("keyword-only")],
+      ["Embed cache", `${s.cache.entries.toLocaleString("en-US")} entries (${Math.round(s.cache.bytes / (1 << 20))} MB)`],
+      ["Data dir", style.dim(seekr.config.dataDir)]
+    );
+    for (const line of kvRows(rows)) console.log(line);
   } finally {
     seekr.close();
   }
@@ -6900,19 +6989,24 @@ program2.command("doctor").description("Health check for agents: platform, runti
     if (opts.json) {
       console.log(JSON.stringify(d, null, 2));
     } else {
-      const mark = (ok) => ok ? "\u2713" : "\u2717";
-      console.log(`codeseekr doctor \u2014 ${d.status} (exit ${d.code})
-`);
-      console.log(`  ${mark(d.checks.platform.ok)} platform : ${d.checks.platform.detail}`);
-      console.log(`  ${mark(d.checks.node.ok)} node     : ${d.checks.node.detail}`);
-      console.log(`  ${mark(d.checks.python.ok)} python   : ${d.checks.python.detail}`);
-      console.log(`  ${mark(d.checks.runtime.ok)} runtime  : ${d.checks.runtime.detail}`);
-      console.log(`  ${mark(d.checks.index.ok)} index    : ${d.checks.index.detail}`);
-      console.log(`  ${mark(d.checks.model.ok)} model    : ${d.checks.model.detail}`);
-      console.log(`  ${mark(d.checks.stale.ok)} fresh    : ${d.checks.stale.detail}`);
-      console.log(`  ${mark(d.checks.daemon.ok)} daemon   : ${d.checks.daemon.detail}`);
+      const mark = (ok) => ok ? style.green(GLYPH.ok) : style.red(GLYPH.bad);
+      console.log(heading("codeseekr doctor", `\u2014 ${d.status} (exit ${d.code})`) + "\n");
+      const checks = [
+        [d.checks.platform.ok, "platform", d.checks.platform.detail],
+        [d.checks.node.ok, "node", d.checks.node.detail],
+        [d.checks.python.ok, "python", d.checks.python.detail],
+        [d.checks.runtime.ok, "runtime", d.checks.runtime.detail],
+        [d.checks.index.ok, "index", d.checks.index.detail],
+        [d.checks.model.ok, "model", d.checks.model.detail],
+        [d.checks.stale.ok, "fresh", d.checks.stale.detail],
+        [d.checks.daemon.ok, "daemon", d.checks.daemon.detail]
+      ];
+      const width = Math.max(...checks.map(([, label]) => label.length));
+      for (const [ok, label, detail] of checks) {
+        console.log(`  ${mark(ok)} ${label.padEnd(width)} : ${detail}`);
+      }
       if (d.next) console.log(`
-  next: ${d.next}`);
+  ${hintLine(d.next)}`);
     }
     process.exitCode = d.code;
   } finally {
@@ -6922,7 +7016,7 @@ program2.command("doctor").description("Health check for agents: platform, runti
 program2.command("link").description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.").action(() => {
   const launcher = path9.join(os2.homedir(), ".codeseekr/bin/codeseekr");
   if (!fs8.existsSync(launcher)) {
-    console.error("Launcher not found at ~/.codeseekr/bin/codeseekr \u2014 reinstall the plugin or run the SessionStart hook first.");
+    console.error(stderrLines.failLine("Launcher not found at ~/.codeseekr/bin/codeseekr \u2014 reinstall the plugin or run the SessionStart hook first."));
     process.exitCode = 1;
     return;
   }
@@ -6946,10 +7040,10 @@ program2.command("link").description("Symlink the codeseekr launcher into a writ
     } catch {
     }
     fs8.symlinkSync(launcher, dest);
-    console.log(`\u2713 linked ${dest} \u2192 ${launcher}`);
+    console.log(okLine(`linked ${dest} \u2192 ${launcher}`));
     return;
   }
-  console.log(`\u2713 launcher at ${launcher} (add ~/.codeseekr/bin to PATH if \`codeseekr\` is still not found)`);
+  console.log(okLine(`launcher at ${launcher} (add ~/.codeseekr/bin to PATH if \`codeseekr\` is still not found)`));
 });
 program2.parseAsync(process.argv);
 async function autoRefresh(seekr, embed, repos2) {
@@ -6960,7 +7054,7 @@ async function autoRefresh(seekr, embed, repos2) {
     onProgress: (p) => {
       if (!announced && p.phase === "embed" && (p.chunksTotal ?? 0) > 0) {
         announced = true;
-        console.error(`index refresh: embedding ${p.chunksTotal} changed chunk(s)\u2026`);
+        console.error(stderrStyle.cyan(`index refresh: embedding ${p.chunksTotal} changed chunk(s)\u2026`));
       }
     }
   });
@@ -6969,14 +7063,16 @@ async function autoRefresh(seekr, embed, repos2) {
     const embedded = results.reduce((n, r) => n + r.chunksEmbedded, 0);
     const pending = results.reduce((n, r) => n + r.chunksPending, 0);
     console.error(
-      `index refreshed: ${changed} file(s) updated` + (embedded > 0 ? `, ${embedded} chunk(s) embedded` : "") + (pending > 0 ? `, ${pending} pending (keyword-searchable)` : "")
+      stderrStyle.dim(
+        `index refreshed: ${changed} file(s) updated` + (embedded > 0 ? `, ${embedded} chunk(s) embedded` : "") + (pending > 0 ? `, ${pending} pending (keyword-searchable)` : "")
+      )
     );
   }
-  for (const e of errors) console.error(`index refresh skipped ${e.repo}: ${e.error}`);
+  for (const e of errors) console.error(stderrLines.warnLine(`index refresh skipped ${e.repo}: ${e.error}`));
 }
 function summaryLine(r) {
   const embed = r.chunksPending > 0 ? `embedded ${r.chunksEmbedded}, ${r.chunksPending} pending` : r.chunksEmbedded > 0 ? `embedded ${r.chunksEmbedded}${r.fromCache > 0 ? ` (${r.fromCache} cached)` : ""}` : "up to date";
-  return `\u2713 ${r.repo.name}: ${r.chunks} chunks, ${r.symbols} symbols from ${r.filesChanged} changed file(s) (${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped) \u2014 ${embed}`;
+  return `${stderrStyle.green(GLYPH.ok)} ${stderrStyle.bold(r.repo.name)}: ${r.chunks} chunks, ${r.symbols} symbols from ${r.filesChanged} changed file(s) ${stderrStyle.dim(`(${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped)`)} \u2014 ${embed}`;
 }
 function phaseAwareProgress(dash) {
   let structure = { chunks: 0, symbols: 0 };
@@ -6996,7 +7092,7 @@ function phaseAwareProgress(dash) {
   };
 }
 function fail(message) {
-  console.error(`Error: ${message}`);
+  console.error(`${stderrStyle.red("Error:")} ${message}`);
   process.exit(1);
 }
 async function confirm(question) {

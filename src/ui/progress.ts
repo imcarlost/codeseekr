@@ -8,6 +8,7 @@
  * push RSS hard, and watching it climb is the first warning of trouble.
  */
 import type { IndexProgress } from "../indexer/indexer.js";
+import { stderrStyle as c } from "./style.js";
 
 export interface DashboardOptions {
   provider: string;
@@ -24,16 +25,9 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 const BAR_FILL = "█";
 const BAR_EMPTY = "░";
 
-// Minimal ANSI helpers (no dependency). Disabled automatically off-TTY.
+// ANSI colors come from the shared style module (bound to stderr TTY
+// detection, honoring FORCE_COLOR/NO_COLOR); ESC stays for cursor control.
 const ESC = "\x1b[";
-const c = {
-  dim: (s: string) => `${ESC}2m${s}${ESC}0m`,
-  bold: (s: string) => `${ESC}1m${s}${ESC}0m`,
-  cyan: (s: string) => `${ESC}36m${s}${ESC}0m`,
-  green: (s: string) => `${ESC}32m${s}${ESC}0m`,
-  yellow: (s: string) => `${ESC}33m${s}${ESC}0m`,
-  red: (s: string) => `${ESC}31m${s}${ESC}0m`,
-};
 
 const BLOCK_LINES = 5;
 /** Sliding window for the throughput/ETA estimate. */

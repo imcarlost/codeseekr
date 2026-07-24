@@ -10,6 +10,19 @@ import type { IndexResult, IndexProgress, SearchMode } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
 import { formatFused } from "./format.js";
+import {
+  supportsColor,
+  style,
+  stderrStyle,
+  stderrLines,
+  GLYPH,
+  okLine,
+  failLine,
+  noteLine,
+  hintLine,
+  heading,
+  kvRows,
+} from "./ui/style.js";
 
 const program = new Command();
 
@@ -53,38 +66,39 @@ program
     const seekr = makeCodeseekr();
     const cfg = seekr.config;
     try {
-      console.log("Setting up codeseekr embedding runtime…");
+      console.log(heading("codeseekr setup", "— provisioning the embedding runtime") + "\n");
 
       // Step 0: evict any daemons running a different model so they don't
       // consume memory and don't confuse the warm-server socket logic.
       const staleCleaned = seekr.killStaleDaemons();
       if (staleCleaned > 0) {
-        console.log(`  ✓ Stopped ${staleCleaned} stale daemon(s) for a different model.`);
+        console.log(`  ${okLine(`Stopped ${staleCleaned} stale daemon(s) for a different model.`)}`);
       }
 
       // Step 1: Python environment (mlx-embeddings importable).
       if (seekr.runtimeReady()) {
-        console.log("  ✓ Python env already provisioned (mlx-embeddings importable).");
+        console.log(`  ${okLine("Python env already provisioned (mlx-embeddings importable).")}`);
       } else {
         console.log("  Provisioning Python env (first run installs mlx-embeddings — may take a few minutes)…");
         ensurePythonEnv({
           python: cfg.embedding.python,
           dataDir: cfg.dataDir,
           autoSetup: true,
-          log: (m) => console.log(`  ${m}`),
+          log: (m) => console.log(style.dim(`  ${m}`)),
         });
         if (!seekr.runtimeReady()) {
           fail("Python env provisioning finished but mlx_embeddings still cannot be imported.");
         }
-        console.log("  ✓ Python env ready.");
+        console.log(`  ${okLine("Python env ready.")}`);
       }
 
       // Step 2: warm up the embedding model (downloads weights on first run).
       console.log(`  Loading model ${cfg.embedding.model} (first run downloads weights — can take several minutes)…`);
       const dim = await seekr.embedder.dimensions();
-      console.log(`  ✓ Model loaded (${dim}-dim).`);
+      console.log(`  ${okLine(`Model loaded (${dim}-dim).`)}`);
 
-      console.log("Setup complete. You can now run `codeseekr index <path>`.");
+      console.log(`\n${okLine("Setup complete.")}`);
+      console.log(hintLine("run `codeseekr index <path>`"));
     } catch (err) {
       fail((err as Error).message);
     } finally {
@@ -121,8 +135,10 @@ program
     const runtimeMissing = !seekr.runtimeReady();
     if (runtimeMissing && !opts.structuralOnly) {
       console.error(
-        "Embedding runtime not provisioned — indexing structure only (keyword search + symbols work now). " +
-          "Run `codeseekr setup`, then `codeseekr index` again to embed.",
+        stderrLines.warnLine(
+          "Embedding runtime not provisioned — indexing structure only (keyword search + symbols work now). " +
+            "Run `codeseekr setup`, then `codeseekr index` again to embed.",
+        ),
       );
     }
     const structuralOnly = Boolean(opts.structuralOnly) || runtimeMissing;
@@ -191,7 +207,8 @@ program
         if (opts.json || opts.debug) {
           console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
         } else {
-          console.log(r.next ? `${r.status} — run \`${r.next}\`` : r.status);
+          console.log(r.status);
+          if (r.next) console.log(hintLine(`run \`${r.next}\``));
         }
         return;
       }
@@ -230,7 +247,8 @@ program
         // Slim agent-facing JSON: internal ranking metadata stays library-only.
         console.log(JSON.stringify(fused, (k, v) => (k === "score" ? undefined : v), 2));
       } else {
-        console.log(formatFused(fused));
+        // Light TTY-only decoration on headings/refs; piped output is byte-identical.
+        console.log(formatFused(fused, { color: supportsColor(process.stdout) }));
       }
     } catch (err) {
       fail((err as Error).message);
@@ -277,8 +295,8 @@ program
             const total = d.changed + d.deleted;
             console.log(
               total === 0
-                ? `✓ ${d.repo.name}: up to date (${d.scanned} files)`
-                : `• ${d.repo.name}: ${d.changed} changed/new, ${d.deleted} deleted (${d.scanned} files)`,
+                ? okLine(`${d.repo.name}: up to date (${d.scanned} files)`)
+                : noteLine(`${d.repo.name}: ${d.changed} changed/new, ${d.deleted} deleted (${d.scanned} files)`),
             );
           }
         }
@@ -286,8 +304,10 @@ program
       }
       if (runtimeMissing && !opts.structuralOnly) {
         console.error(
-          "Embedding runtime not provisioned — reindexing structure only (keyword search + symbols stay fresh). " +
-            "Run `codeseekr setup`, then `codeseekr reindex` to embed.",
+          stderrLines.warnLine(
+            "Embedding runtime not provisioned — reindexing structure only (keyword search + symbols stay fresh). " +
+              "Run `codeseekr setup`, then `codeseekr reindex` to embed.",
+          ),
         );
       }
       const structuralOnly = Boolean(opts.structuralOnly) || runtimeMissing;
@@ -324,7 +344,12 @@ repos
         console.log("No repositories registered.");
         return;
       }
-      for (const r of list) console.log(`${r.name}\t${r.path}`);
+      console.log(heading("codeseekr repos") + "\n");
+      const width = Math.max(4, ...list.map((r) => r.name.length));
+      console.log(style.dim(`  ${"NAME".padEnd(width)}  PATH`));
+      for (const r of list) {
+        console.log(`  ${style.bold(r.name.padEnd(width))}  ${style.dim(r.path)}`);
+      }
     } finally {
       seekr.close();
     }
@@ -336,7 +361,7 @@ repos
   .action((nameOrPath: string) => {
     const seekr = makeCodeseekr();
     try {
-      console.log(seekr.removeRepo(nameOrPath) ? `✓ removed ${nameOrPath}` : `not found: ${nameOrPath}`);
+      console.log(seekr.removeRepo(nameOrPath) ? okLine(`removed ${nameOrPath}`) : failLine(`not found: ${nameOrPath}`));
     } finally {
       seekr.close();
     }
@@ -365,19 +390,19 @@ program
           }
           const removed = seekr.clearCache();
           seekr.store.vacuum();
-          console.log(`✓ cleared embed cache (${removed.toLocaleString("en-US")} entries)`);
+          console.log(okLine(`cleared embed cache (${removed.toLocaleString("en-US")} entries)`));
         } else {
           const { byAge, bySize } = seekr.pruneCache();
           seekr.store.vacuum();
           const { maxAgeDays } = seekr.config.embedding.cache;
-          console.log(`✓ pruned embed cache: ${byAge} entries older than ${maxAgeDays}d, ${bySize} over the size budget`);
+          console.log(okLine(`pruned embed cache: ${byAge} entries older than ${maxAgeDays}d, ${bySize} over the size budget`));
         }
         return;
       }
       if (!nameOrPath) fail("pass a repo name/path, or --cache to prune the embed cache");
       const repo = seekr.listRepos().find((r) => r.name === nameOrPath || r.path === nameOrPath);
       if (!repo) {
-        console.error(`not found: ${nameOrPath}`);
+        console.error(stderrLines.failLine(`not found: ${nameOrPath}`));
         process.exitCode = 1;
         return;
       }
@@ -390,7 +415,7 @@ program
       }
       seekr.removeRepo(nameOrPath);
       seekr.store.vacuum();
-      console.log(`✓ purged ${repo.name}`);
+      console.log(okLine(`purged ${repo.name}`));
     } finally {
       seekr.close();
     }
@@ -425,8 +450,8 @@ program
       }
     }
     for (const f of targets) fs.unlinkSync(f);
-    console.log(`✓ erased ${db}`);
-    console.log("Next: `codeseekr index <path>` for each project you want searchable.");
+    console.log(okLine(`erased ${db}`));
+    console.log(hintLine("`codeseekr index <path>` for each project you want searchable"));
   });
 
 program
@@ -441,15 +466,21 @@ program
         return;
       }
       const s = seekr.stats();
-      console.log(`Repositories : ${s.repos}`);
-      console.log(`Files        : ${s.files}`);
-      console.log(`Chunks       : ${s.chunks}`);
-      console.log(`Symbols      : ${s.symbols}`);
-      console.log(`Embedding    : ${s.model ?? "(none yet)"}${s.dims ? ` (${s.dims}-dim)` : ""}`);
-      if (s.pending > 0) console.log(`Pending embed: ${s.pending} chunk(s)`);
-      console.log(`Search mode  : ${s.dims ? "hybrid" : "keyword-only"}`);
-      console.log(`Embed cache  : ${s.cache.entries.toLocaleString("en-US")} entries (${Math.round(s.cache.bytes / (1 << 20))} MB)`);
-      console.log(`Data dir     : ${seekr.config.dataDir}`);
+      console.log(heading("codeseekr status") + "\n");
+      const rows: Array<readonly [string, string]> = [
+        ["Repositories", String(s.repos)],
+        ["Files", String(s.files)],
+        ["Chunks", String(s.chunks)],
+        ["Symbols", String(s.symbols)],
+        ["Embedding", `${s.model ?? "(none yet)"}${s.dims ? ` (${s.dims}-dim)` : ""}`],
+      ];
+      if (s.pending > 0) rows.push(["Pending embed", style.yellow(`${s.pending} chunk(s)`)]);
+      rows.push(
+        ["Search mode", s.dims ? style.green("hybrid") : style.yellow("keyword-only")],
+        ["Embed cache", `${s.cache.entries.toLocaleString("en-US")} entries (${Math.round(s.cache.bytes / (1 << 20))} MB)`],
+        ["Data dir", style.dim(seekr.config.dataDir)],
+      );
+      for (const line of kvRows(rows)) console.log(line);
     } finally {
       seekr.close();
     }
@@ -467,17 +498,23 @@ program
       if (opts.json) {
         console.log(JSON.stringify(d, null, 2));
       } else {
-        const mark = (ok: boolean) => (ok ? "✓" : "✗");
-        console.log(`codeseekr doctor — ${d.status} (exit ${d.code})\n`);
-        console.log(`  ${mark(d.checks.platform.ok)} platform : ${d.checks.platform.detail}`);
-        console.log(`  ${mark(d.checks.node.ok)} node     : ${d.checks.node.detail}`);
-        console.log(`  ${mark(d.checks.python.ok)} python   : ${d.checks.python.detail}`);
-        console.log(`  ${mark(d.checks.runtime.ok)} runtime  : ${d.checks.runtime.detail}`);
-        console.log(`  ${mark(d.checks.index.ok)} index    : ${d.checks.index.detail}`);
-        console.log(`  ${mark(d.checks.model.ok)} model    : ${d.checks.model.detail}`);
-        console.log(`  ${mark(d.checks.stale.ok)} fresh    : ${d.checks.stale.detail}`);
-        console.log(`  ${mark(d.checks.daemon.ok)} daemon   : ${d.checks.daemon.detail}`);
-        if (d.next) console.log(`\n  next: ${d.next}`);
+        const mark = (ok: boolean) => (ok ? style.green(GLYPH.ok) : style.red(GLYPH.bad));
+        console.log(heading("codeseekr doctor", `— ${d.status} (exit ${d.code})`) + "\n");
+        const checks: Array<readonly [boolean, string, string]> = [
+          [d.checks.platform.ok, "platform", d.checks.platform.detail],
+          [d.checks.node.ok, "node", d.checks.node.detail],
+          [d.checks.python.ok, "python", d.checks.python.detail],
+          [d.checks.runtime.ok, "runtime", d.checks.runtime.detail],
+          [d.checks.index.ok, "index", d.checks.index.detail],
+          [d.checks.model.ok, "model", d.checks.model.detail],
+          [d.checks.stale.ok, "fresh", d.checks.stale.detail],
+          [d.checks.daemon.ok, "daemon", d.checks.daemon.detail],
+        ];
+        const width = Math.max(...checks.map(([, label]) => label.length));
+        for (const [ok, label, detail] of checks) {
+          console.log(`  ${mark(ok)} ${label.padEnd(width)} : ${detail}`);
+        }
+        if (d.next) console.log(`\n  ${hintLine(d.next)}`);
       }
       process.exitCode = d.code;
     } finally {
@@ -491,7 +528,7 @@ program
   .action(() => {
     const launcher = path.join(os.homedir(), ".codeseekr/bin/codeseekr");
     if (!fs.existsSync(launcher)) {
-      console.error("Launcher not found at ~/.codeseekr/bin/codeseekr — reinstall the plugin or run the SessionStart hook first.");
+      console.error(stderrLines.failLine("Launcher not found at ~/.codeseekr/bin/codeseekr — reinstall the plugin or run the SessionStart hook first."));
       process.exitCode = 1;
       return;
     }
@@ -512,10 +549,10 @@ program
       const dest = path.join(dir, "codeseekr");
       try { fs.unlinkSync(dest); } catch { /* not there yet */ }
       fs.symlinkSync(launcher, dest);
-      console.log(`✓ linked ${dest} → ${launcher}`);
+      console.log(okLine(`linked ${dest} → ${launcher}`));
       return;
     }
-    console.log(`✓ launcher at ${launcher} (add ~/.codeseekr/bin to PATH if \`codeseekr\` is still not found)`);
+    console.log(okLine(`launcher at ${launcher} (add ~/.codeseekr/bin to PATH if \`codeseekr\` is still not found)`));
   });
 
 program.parseAsync(process.argv);
@@ -539,7 +576,7 @@ async function autoRefresh(seekr: Codeseekr, embed: boolean, repos?: string[]): 
       // of looking hung.
       if (!announced && p.phase === "embed" && (p.chunksTotal ?? 0) > 0) {
         announced = true;
-        console.error(`index refresh: embedding ${p.chunksTotal} changed chunk(s)…`);
+        console.error(stderrStyle.cyan(`index refresh: embedding ${p.chunksTotal} changed chunk(s)…`));
       }
     },
   });
@@ -548,14 +585,18 @@ async function autoRefresh(seekr: Codeseekr, embed: boolean, repos?: string[]): 
     const embedded = results.reduce((n, r) => n + r.chunksEmbedded, 0);
     const pending = results.reduce((n, r) => n + r.chunksPending, 0);
     console.error(
-      `index refreshed: ${changed} file(s) updated` +
-        (embedded > 0 ? `, ${embedded} chunk(s) embedded` : "") +
-        (pending > 0 ? `, ${pending} pending (keyword-searchable)` : ""),
+      stderrStyle.dim(
+        `index refreshed: ${changed} file(s) updated` +
+          (embedded > 0 ? `, ${embedded} chunk(s) embedded` : "") +
+          (pending > 0 ? `, ${pending} pending (keyword-searchable)` : ""),
+      ),
     );
   }
-  for (const e of errors) console.error(`index refresh skipped ${e.repo}: ${e.error}`);
+  for (const e of errors) console.error(stderrLines.warnLine(`index refresh skipped ${e.repo}: ${e.error}`));
 }
 
+// Styled with the stderr-bound styler: this line is printed via dash.log(),
+// which writes to stderr (stdout stays reserved for the result contract).
 function summaryLine(r: IndexResult): string {
   const embed =
     r.chunksPending > 0
@@ -564,8 +605,8 @@ function summaryLine(r: IndexResult): string {
         ? `embedded ${r.chunksEmbedded}${r.fromCache > 0 ? ` (${r.fromCache} cached)` : ""}`
         : "up to date";
   return (
-    `✓ ${r.repo.name}: ${r.chunks} chunks, ${r.symbols} symbols from ${r.filesChanged} changed file(s) ` +
-    `(${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped) — ${embed}`
+    `${stderrStyle.green(GLYPH.ok)} ${stderrStyle.bold(r.repo.name)}: ${r.chunks} chunks, ${r.symbols} symbols from ${r.filesChanged} changed file(s) ` +
+    `${stderrStyle.dim(`(${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped)`)} — ${embed}`
   );
 }
 
@@ -593,7 +634,7 @@ function phaseAwareProgress(dash: IndexDashboard): (p: IndexProgress) => void {
 }
 
 function fail(message: string): never {
-  console.error(`Error: ${message}`);
+  console.error(`${stderrStyle.red("Error:")} ${message}`);
   process.exit(1);
 }
 
