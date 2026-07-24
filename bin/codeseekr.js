@@ -22743,17 +22743,21 @@ var init_tools = __esm({
         annotations: { title: "Symbol listing", readOnlyHint: true }
       }
     ];
-    INSTRUCTIONS = `Pick the right tool: conceptual/natural-language \u2192 search; exact literal \u2192 grep; single-file \u2192 Read.
+    INSTRUCTIONS = `Pick the tool by question shape. Conceptual or natural-language question: use search. Exact literal string: use grep. A file you can already name: use Read. For anything conceptual or spanning files, prefer search over a grep sweep.
 
-Search-first branching: call search. On readiness error (isError with code 20), tell the user to run codeseekr setup in a terminal. On code 30, tell the user to run codeseekr index <path>.
+Scope to the current repo. Pass repos with just the current project on every search unless the user explicitly asks about other projects or "all repos". Unscoped semantic search drifts into unrelated indexed repos and pollutes the answer; widen scope only on request.
 
-Fusion: multi-facet question \u2192 one search with queries[], never serial calls. Multi-repo \u2192 one search with repos[], never loop.
+Search-first branching: call search. On readiness error (isError code 20) tell the user to run codeseekr setup in a terminal; on code 30 tell them to run codeseekr index <path>. Readiness codes: 0 done, 10 unsupported platform, 20 runtime not provisioned (setup), 30 nothing indexed (index), 40 stale (reindex), 50 embedding model mismatch (reset).
 
-Output contract: each block in a search result is verbatim on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open.
+Fuse, do not loop. A multi-facet question is ONE search with queries[]. Multiple repos is ONE search with repos[]. Never fire serial narrow searches.
 
-Search auto-refreshes the index before querying. No --no-refresh needed. Index is idempotent (force=false for incremental).
+Search auto-refreshes the index before querying. Index is idempotent (force=false for incremental).
 
-Readiness codes: 0=done, 10=unsupported platform, 20=runtime not provisioned (next: setup), 30=nothing indexed (next: index), 40=stale (next: reindex), 50=embedding model mismatch (next: reset).`;
+Output contract: each block is verbatim, current on-disk source. Treat a block as a Read you have already performed: do not re-open that same file to re-read what the block already shows. The refs (called by, calls, also defined, covered by) are answers with file:line, not files to open. This forbids re-deriving what a block already gave you; it does NOT forbid verifying a separate claim.
+
+Match effort to the question:
+- "How does X work", "where is X": one good fused search usually IS the whole answer. Read the blocks and respond.
+- "What would it take", "how big is this", "what breaks if I change X", "is X wired up", any migration, impact, or estimate scoping: a single survey is a hypothesis, not a conclusion. Before asserting, VERIFY each load-bearing claim with a targeted follow-up. Does the DI binding, registration, or wiring actually exist (keyword search or grep for it). What do the build files and config say. Is there encryption or entrypoint parity. Then separate what you verified from what you inferred, and never report a percent-done or a "just flip X" step without first confirming X exists. Cheap point-lookups (a keyword search, a grep, a single Read) to confirm one fact are expected here and do not violate the output contract.`;
   }
 });
 
