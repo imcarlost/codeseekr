@@ -17,6 +17,12 @@ const CASES: Array<[string, "src" | "test" | "doc"]> = [
   ["spec/models_spec.rb", "test"],
   ["foo/bar.spec.js", "test"],
   ["test/helpers.py", "test"],
+  // Go's `_test.go` suffix convention.
+  ["tree_test.go", "test"],
+  ["pkg/handler_test.go", "test"],
+  // Words merely ending in "test" are not tests.
+  ["latest.ts", "src"],
+  ["contest.go", "src"],
   // A markdown file under a tests/ dir is still classified as doc (doc wins).
   ["tests/fixtures/example.md", "doc"],
 ];

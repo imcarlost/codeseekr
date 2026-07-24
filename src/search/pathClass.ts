@@ -7,8 +7,8 @@
 
 /** Documentation-ish files (prose, not implementation). */
 const DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
-/** Test/spec files, by directory convention or filename suffix. */
-const TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|\.(test|spec)\.[a-z]+$/i;
+/** Test/spec files, by directory convention or filename suffix (incl. Go's `_test.go`). */
+const TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|[._/](tests?|spec)\.[a-z]+$/i;
 
 /** Coarse class of a repo-relative path: source, test, or documentation. */
 export type PathClass = "src" | "test" | "doc";

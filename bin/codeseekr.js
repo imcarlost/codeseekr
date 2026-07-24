@@ -3112,7 +3112,7 @@ var DEFAULTS = {
     rrfK: 60,
     maxPerFile: 2,
     docPenalty: 0.55,
-    testPenalty: 0.7,
+    testPenalty: 0.4,
     maxBlockLines: 80
   }
 };
@@ -4779,6 +4779,9 @@ function astChunks(source, relPath, absPath, spec, lang, opts) {
           visit(child, recursePath, true);
         } else {
           visit(child, recursePath, chunkEmitted);
+          if (!chunkEmitted) {
+            emitDefOverflow(child, symbolPath, covered, chunks, relPath, absPath, spec.name, opts);
+          }
         }
       } else {
         if (spec.callTypes.has(child.type)) {
@@ -4904,7 +4907,39 @@ function addGapChunks(source, relPath, absPath, language, covered, opts, out) {
   }
   flush(lines.length);
 }
-function lineChunks(text, relPath, absPath, language, baseRow, _endRow, opts) {
+function emitDefOverflow(def, symbolPath, covered, out, relPath, absPath, language, opts) {
+  const startRow = def.startPosition.row;
+  const endRow = def.endPosition.row;
+  const lines = def.text.split("\n");
+  const isCovered = new Array(lines.length).fill(false);
+  for (const [s, e] of covered) {
+    const lo = Math.max(s, startRow);
+    const hi = Math.min(e, endRow);
+    for (let i = lo; i <= hi; i++) isCovered[i - startRow] = true;
+  }
+  const symbol = symbolPath.join(".") || void 0;
+  let runStart = -1;
+  const flush = (endExclusive) => {
+    if (runStart < 0) return;
+    const text = lines.slice(runStart, endExclusive).join("\n");
+    if (text.trim().length >= opts.minChars) {
+      for (const c2 of lineChunks(text, relPath, absPath, language, startRow + runStart, endExclusive, opts, symbol, def.type)) {
+        out.push(c2);
+        covered.push([c2.startLine - 1, c2.endLine - 1]);
+      }
+    }
+    runStart = -1;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    if (isCovered[i]) {
+      flush(i);
+    } else if (runStart < 0) {
+      runStart = i;
+    }
+  }
+  flush(lines.length);
+}
+function lineChunks(text, relPath, absPath, language, baseRow, _endRow, opts, symbol, kind) {
   const lines = text.split("\n");
   const chunks = [];
   let buf = [];
@@ -4920,7 +4955,8 @@ function lineChunks(text, relPath, absPath, language, baseRow, _endRow, opts) {
         language,
         startLine: baseRow + bufStart + 1,
         endLine: baseRow + endIdx + 1,
-        kind: "block",
+        symbol,
+        kind: kind ?? "block",
         content
       });
     }
@@ -5065,7 +5101,7 @@ function toPosix(p) {
 
 // src/search/pathClass.ts
 var DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
-var TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|\.(test|spec)\.[a-z]+$/i;
+var TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|[._/](tests?|spec)\.[a-z]+$/i;
 function pathClass(relPath) {
   if (DOC_RE.test(relPath)) return "doc";
   if (TEST_RE.test(relPath)) return "test";
@@ -5465,6 +5501,9 @@ function decodeText(buf) {
 }
 
 // src/search/hybrid.ts
+var IDENT_RE = /^[A-Za-z_$][\w$]*$/;
+var EXACT_SYMBOL_BOOST = 4;
+var GAP_CHUNK_PENALTY = 0.8;
 var HybridSearch = class {
   constructor(store, embedder, cfg) {
     this.store = store;
@@ -5574,11 +5613,17 @@ var HybridSearch = class {
     }
     const candidates = [...fused.entries()];
     const chunkMap = this.store.getChunks(candidates.map(([id]) => id));
+    const idents = new Set(
+      queries.map((q) => q.text.trim()).filter((t) => IDENT_RE.test(t))
+    );
     const { docPenalty, testPenalty, maxPerFile } = this.cfg.search;
     const scored = candidates.map(([id, meta]) => {
       const chunk = chunkMap.get(id);
       if (!chunk) return null;
-      const adjusted = meta.score * pathWeight(chunk.relPath, docPenalty, testPenalty);
+      let adjusted = meta.score * pathWeight(chunk.relPath, docPenalty, testPenalty);
+      if (!chunk.symbol) adjusted *= GAP_CHUNK_PENALTY;
+      const leaf = chunk.symbol?.split(".").pop();
+      if (leaf && idents.has(leaf)) adjusted *= EXACT_SYMBOL_BOOST;
       return { chunk, meta, adjusted };
     }).filter((x) => x !== null).sort(
       (a, b) => b.adjusted - a.adjusted || (a.meta.denseRank ?? Infinity) - (b.meta.denseRank ?? Infinity) || a.chunk.id - b.chunk.id
@@ -5775,6 +5820,7 @@ var DEFAULT_LIMIT = 5;
 var CALLER_CAP = 5;
 var CALLEE_CAP = 5;
 var DEFINITIONS_CAP2 = 3;
+var DEFINITIONS_NOISE_LIMIT = 6;
 async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   const limit = opts.limit ?? DEFAULT_LIMIT;
   const mode = opts.mode ?? "hybrid";
@@ -5855,7 +5901,8 @@ function buildBlock(store, cfg, hit, sym, maxLines) {
     if (local) ref.definition = toSymbolRef2(local);
     return ref;
   });
-  block.definitions = store.getSymbolsByName(leaf, repoIds, DEFINITIONS_CAP2 + 2).filter((s) => !(s.relPath === hit.relPath && s.startLine === startLine)).slice(0, DEFINITIONS_CAP2).map(toSymbolRef2);
+  const sameLeaf = store.getSymbolsByName(leaf, repoIds, DEFINITIONS_NOISE_LIMIT + 1);
+  block.definitions = sameLeaf.length > DEFINITIONS_NOISE_LIMIT ? [] : sameLeaf.filter((s) => !(s.relPath === hit.relPath && s.startLine === startLine)).slice(0, DEFINITIONS_CAP2).map(toSymbolRef2);
   return block;
 }
 function readBody(absPath, startLine, endLine, maxLines, fallback) {

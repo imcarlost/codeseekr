@@ -233,3 +233,26 @@ export function useLimit(): number {
     "only the function is a symbol; gap content is not",
   );
 });
+
+test("oversized def: its own lines become chunks carrying the def's symbol", async () => {
+  // `outer` exceeds maxChars so it cannot be emitted whole; its body lines
+  // around the nested `inner` def must still be chunked WITH symbol "outer",
+  // not dropped into symbol-less gap chunks.
+  const src = `def outer():
+    x = 1
+    y = 2
+    def inner():
+        return x + y
+    z = inner()
+    return z
+`;
+  const { chunks, symbols } = await chunkFile("/repo/big.py", "big.py", src, { maxChars: 60, minChars: 8 });
+  const outerSpan = symbols.find((s) => s.namePath === "outer");
+  assert.ok(outerSpan, "outer symbol row exists");
+  assert.ok(chunks.some((c) => c.symbol === "outer"), "overflow chunks carry the outer def's symbol");
+  assert.ok(chunks.some((c) => c.symbol === "outer.inner"), "nested def still emitted with its own symbol");
+  const overlapping = chunks.filter(
+    (c) => !c.symbol && c.startLine >= outerSpan.startLine && c.endLine <= outerSpan.endLine,
+  );
+  assert.deepEqual(overlapping, [], "no symbol-less chunks inside the oversized def's span");
+});

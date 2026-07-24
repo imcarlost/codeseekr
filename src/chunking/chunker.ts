@@ -177,6 +177,13 @@ function astChunks(
           // Too big to embed whole (split via recursion, emitting nested
           // chunks), or already inside an emitted chunk (structure only).
           visit(child, recursePath, chunkEmitted);
+          if (!chunkEmitted) {
+            // This def's own lines (signature, body between nested defs) would
+            // otherwise fall through to addGapChunks as SYMBOL-LESS chunks,
+            // losing the def name's BM25/embedding signal and reading as file
+            // headers at search time. Window them carrying the def's symbol.
+            emitDefOverflow(child, symbolPath, covered, chunks, relPath, absPath, spec.name, opts);
+          }
         }
       } else {
         if (spec.callTypes.has(child.type)) {
@@ -371,6 +378,56 @@ function addGapChunks(
 }
 
 /**
+ * Window the lines of an oversized def that no nested emitted chunk covers
+ * (its signature, and body regions between nested defs) into chunks carrying
+ * the def's `symbolPath`. Marks those lines covered so addGapChunks skips
+ * them. Without this, large defs contribute only symbol-less gap chunks.
+ */
+function emitDefOverflow(
+  def: Parser.SyntaxNode,
+  symbolPath: string[],
+  covered: Array<[number, number]>,
+  out: Chunk[],
+  relPath: string,
+  absPath: string,
+  language: string,
+  opts: ChunkOptions,
+): void {
+  const startRow = def.startPosition.row;
+  const endRow = def.endPosition.row;
+  const lines = def.text.split("\n");
+  const isCovered = new Array(lines.length).fill(false);
+  for (const [s, e] of covered) {
+    const lo = Math.max(s, startRow);
+    const hi = Math.min(e, endRow);
+    for (let i = lo; i <= hi; i++) isCovered[i - startRow] = true;
+  }
+
+  const symbol = symbolPath.join(".") || undefined;
+  let runStart = -1;
+  const flush = (endExclusive: number) => {
+    if (runStart < 0) return;
+    const text = lines.slice(runStart, endExclusive).join("\n");
+    if (text.trim().length >= opts.minChars) {
+      for (const c of lineChunks(text, relPath, absPath, language, startRow + runStart, endExclusive, opts, symbol, def.type)) {
+        out.push(c);
+        covered.push([c.startLine - 1, c.endLine - 1]);
+      }
+    }
+    runStart = -1;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    if (isCovered[i]) {
+      flush(i);
+    } else if (runStart < 0) {
+      runStart = i;
+    }
+  }
+  flush(lines.length);
+}
+
+/**
  * Window a block of text into chunks of <= maxChars, breaking on line
  * boundaries. `baseRow` is the 0-based row of the first line within the file.
  */
@@ -382,6 +439,8 @@ function lineChunks(
   baseRow: number,
   _endRow: number,
   opts: ChunkOptions,
+  symbol?: string,
+  kind?: string,
 ): Chunk[] {
   const lines = text.split("\n");
   const chunks: Chunk[] = [];
@@ -399,7 +458,8 @@ function lineChunks(
         language,
         startLine: baseRow + bufStart + 1,
         endLine: baseRow + endIdx + 1,
-        kind: "block",
+        symbol,
+        kind: kind ?? "block",
         content,
       });
     }

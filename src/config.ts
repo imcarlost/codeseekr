@@ -43,7 +43,7 @@ const DEFAULTS: CodeseekrConfig = {
     rrfK: 60,
     maxPerFile: 2,
     docPenalty: 0.55,
-    testPenalty: 0.7,
+    testPenalty: 0.4,
     maxBlockLines: 80,
   },
 };

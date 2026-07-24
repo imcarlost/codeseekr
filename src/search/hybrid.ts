@@ -10,6 +10,23 @@ import { pathWeight } from "./pathClass.js";
  */
 export type SearchMode = "hybrid" | "semantic" | "keyword";
 
+/** Query that is a single bare identifier ("CliRunner", "make_pass_decorator"). */
+const IDENT_RE = /^[A-Za-z_$][\w$]*$/;
+/**
+ * Score multiplier for chunks whose symbol leaf IS the queried identifier.
+ * Such a query is almost certainly "find the definition of X", so the defining
+ * chunk must outrank mere usages and same-file neighbors. Decisive on purpose:
+ * RRF fused scores span ~2x between rank 1 and rank 5, so 4x lifts a mid-list
+ * definition to the top without letting it beat a chunk both arms rank first.
+ */
+const EXACT_SYMBOL_BOOST = 4;
+/**
+ * Score multiplier for symbol-less "gap" chunks (file headers, import blocks,
+ * front matter). They are useful context but rarely the answer — a mild damper
+ * keeps them from outranking actual symbol definitions on tie-ish scores.
+ */
+const GAP_CHUNK_PENALTY = 0.8;
+
 export interface SearchOptions {
   limit?: number;
   /** Restrict to these repo names; empty/undefined searches all repos. */
@@ -154,12 +171,21 @@ export class HybridSearch {
     const candidates = [...fused.entries()];
     const chunkMap = this.store.getChunks(candidates.map(([id]) => id));
 
+    // Bare-identifier queries ("CliRunner") are definition lookups: collect them
+    // so chunks whose symbol leaf matches can be boosted past mere usages.
+    const idents = new Set(
+      queries.map((q) => q.text.trim()).filter((t) => IDENT_RE.test(t)),
+    );
+
     const { docPenalty, testPenalty, maxPerFile } = this.cfg.search;
     const scored = candidates
       .map(([id, meta]) => {
         const chunk = chunkMap.get(id);
         if (!chunk) return null;
-        const adjusted = meta.score * pathWeight(chunk.relPath, docPenalty, testPenalty);
+        let adjusted = meta.score * pathWeight(chunk.relPath, docPenalty, testPenalty);
+        if (!chunk.symbol) adjusted *= GAP_CHUNK_PENALTY;
+        const leaf = chunk.symbol?.split(".").pop();
+        if (leaf && idents.has(leaf)) adjusted *= EXACT_SYMBOL_BOOST;
         return { chunk, meta, adjusted };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
