@@ -5730,6 +5730,9 @@ var HybridSearch = class {
   }
 };
 
+// src/search/fused.ts
+import fs6 from "node:fs";
+
 // src/search/resolve.ts
 function resolveCallee(defs, fromRelPath) {
   if (defs.length === 0) return void 0;
@@ -5759,91 +5762,12 @@ function sharedDirSegments(a, b) {
   return n;
 }
 
-// src/search/context.ts
-var DEFAULT_HITS = 3;
-var MAX_HITS = 10;
-var DEFAULT_CALLERS = 5;
-var DEFAULT_CALLEES = 5;
-var DEFINITIONS_CAP = 5;
-async function buildContext(store, searcher, query, opts = {}) {
-  const limit = Math.min(Math.max(opts.limit ?? DEFAULT_HITS, 1), MAX_HITS);
-  const callerCap = opts.callers ?? DEFAULT_CALLERS;
-  const calleeCap = opts.callees ?? DEFAULT_CALLEES;
-  const degraded = searcher.isDegraded("hybrid");
-  const results = await searcher.search(query, { limit, repos: opts.repos });
-  const hits = results.map((hit) => enrichHit(store, hit, callerCap, calleeCap));
-  const bundle = { query, hits };
-  if (degraded) {
-    bundle.degraded = "keyword-only";
-    bundle.hint = "index has no embeddings yet \u2014 ranking is BM25-only; run `codeseekr index` to finish phase 2 (structural enrichment is unaffected)";
-  }
-  return bundle;
-}
-function enrichHit(store, hit, callerCap, calleeCap) {
-  const out = { hit, definitions: [], callers: [], callees: [] };
-  if (!hit.symbol) return out;
-  const leaf = hit.symbol.split(".").pop();
-  const repoIds = [hit.repoId];
-  const truncated = {};
-  const defs = store.getSymbolsByName(leaf, repoIds, DEFINITIONS_CAP + 2).filter((s) => !isSelf(s, hit));
-  if (defs.length > DEFINITIONS_CAP) truncated.definitions = DEFINITIONS_CAP;
-  out.definitions = defs.slice(0, DEFINITIONS_CAP).map(toSymbolRef);
-  if (callerCap > 0) {
-    const groups = store.getCallersOf(leaf, repoIds, callerCap + 1);
-    if (groups.length > callerCap) truncated.callers = callerCap;
-    out.callers = groups.slice(0, callerCap).map((g) => ({
-      callerNamePath: g.callerNamePath,
-      relPath: g.relPath,
-      absPath: g.absPath,
-      line: g.line,
-      count: g.count
-    }));
-  }
-  if (calleeCap > 0) {
-    const edges = store.getCallEdgesInRange(
-      hit.repoId,
-      hit.relPath,
-      hit.startLine,
-      hit.endLine,
-      calleeCap
-    );
-    out.callees = edges.map((e) => {
-      const ref = { name: e.calleeName, line: e.line };
-      const defs2 = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP);
-      const local = resolveCallee(defs2, hit.relPath);
-      if (local) ref.definition = toSymbolRef(local);
-      return ref;
-    });
-  }
-  if (truncated.callers !== void 0 || truncated.definitions !== void 0) {
-    out.truncated = truncated;
-  }
-  return out;
-}
-function isSelf(s, hit) {
-  return s.relPath === hit.relPath && s.startLine >= hit.startLine && s.endLine <= hit.endLine && (s.namePath === hit.symbol || s.name === hit.symbol);
-}
-function toSymbolRef(s) {
-  return {
-    name: s.name,
-    namePath: s.namePath,
-    relPath: s.relPath,
-    absPath: s.absPath,
-    startLine: s.startLine,
-    endLine: s.endLine,
-    kind: s.kind,
-    ...s.signature ? { signature: s.signature } : {},
-    repo: s.repoName
-  };
-}
-
 // src/search/fused.ts
-import fs6 from "node:fs";
 var OUTPUT_CONTRACT = "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open.";
 var DEFAULT_LIMIT = 5;
 var CALLER_CAP = 5;
 var CALLEE_CAP = 5;
-var DEFINITIONS_CAP2 = 3;
+var DEFINITIONS_CAP = 3;
 var DEFINITIONS_NOISE_LIMIT = 6;
 async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   const limit = opts.limit ?? DEFAULT_LIMIT;
@@ -5920,13 +5844,13 @@ function buildBlock(store, cfg, hit, sym, maxLines) {
   const edges = store.getCallEdgesInRange(hit.repoId, hit.relPath, startLine, symbolEndLine, CALLEE_CAP);
   block.callees = edges.map((e) => {
     const ref = { name: e.calleeName, line: e.line };
-    const defs = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP2 + 2);
+    const defs = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP + 2);
     const local = resolveCallee(defs, hit.relPath);
-    if (local) ref.definition = toSymbolRef2(local);
+    if (local) ref.definition = toSymbolRef(local);
     return ref;
   });
   const sameLeaf = store.getSymbolsByName(leaf, repoIds, DEFINITIONS_NOISE_LIMIT + 1);
-  block.definitions = sameLeaf.length > DEFINITIONS_NOISE_LIMIT ? [] : sameLeaf.filter((s) => !(s.relPath === hit.relPath && s.startLine === startLine)).slice(0, DEFINITIONS_CAP2).map(toSymbolRef2);
+  block.definitions = sameLeaf.length > DEFINITIONS_NOISE_LIMIT ? [] : sameLeaf.filter((s) => !(s.relPath === hit.relPath && s.startLine === startLine)).slice(0, DEFINITIONS_CAP).map(toSymbolRef);
   return block;
 }
 function readBody(absPath, startLine, endLine, maxLines, fallback) {
@@ -5953,7 +5877,7 @@ function readBody(absPath, startLine, endLine, maxLines, fallback) {
   }
   return { body: lines.slice(startLine - 1, wantEnd).join("\n"), endLine: wantEnd };
 }
-function toSymbolRef2(s) {
+function toSymbolRef(s) {
   return {
     name: s.name,
     namePath: s.namePath,
@@ -6064,14 +5988,6 @@ var Codeseekr = class {
    */
   searchFused(query, options) {
     return fusedSearch(this.store, this.searcher, this.config, query, options);
-  }
-  /**
-   * Library-level context bundle (semantic hits + 1-hop blast radius). The
-   * public `context` CLI verb was retired in favor of graph-fused `search`;
-   * this stays for library consumers and tests.
-   */
-  context(query, options) {
-    return buildContext(this.store, this.searcher, query, options);
   }
   /** Structural symbol listing (no model load). Pattern: exact leaf/namePath; contains % = SQL LIKE. */
   symbols(pattern, opts = {}) {
@@ -6787,7 +6703,7 @@ program2.command("index").description("Index one or more repositories. Increment
     if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
   }
 });
-program2.command("search").description("Graph-fused semantic search: symbol-complete bodies grouped by file, with callers, callees, and test coverage per hit.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--json", "output the fused bundle as JSON").option("--full", "no per-block line cap (default: bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
+program2.command("search").description("Graph-fused semantic search: symbol-complete bodies grouped by file, with callers, callees, and test coverage per hit.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--agent", "output the full fused bundle as JSON (for agents/scripts); default is the human-readable view").option("--full", "no per-block line cap (default: bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
     const mode = opts.mode;
@@ -6797,7 +6713,7 @@ program2.command("search").description("Graph-fused semantic search: symbol-comp
     const r = seekr.searchReadiness();
     if (r.code !== 0) {
       process.exitCode = r.code;
-      if (opts.json || opts.debug) {
+      if (opts.agent || opts.debug) {
         console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
       } else {
         console.log(r.status);
@@ -6822,7 +6738,7 @@ program2.command("search").description("Graph-fused semantic search: symbol-comp
       queries: extraQueries,
       ...opts.full ? { maxBlockLines: 0 } : {}
     });
-    if (opts.json) {
+    if (opts.agent) {
       console.log(JSON.stringify(fused, (k, v) => k === "score" ? void 0 : v, 2));
     } else {
       console.log(formatFused(fused, { color: supportsColor(process.stdout) }));

@@ -1,7 +1,8 @@
 /**
  * Shared zero-dependency terminal styling. Every human-facing command routes
- * through here so output stays uniform; search stdout and `--json` never touch
- * it (they are the agent/machine contract).
+ * through here so output stays uniform. The `search --agent` JSON never touches
+ * it (that is the agent/machine contract); search's default view uses it for
+ * TTY color but stays byte-identical to plain Markdown when piped.
  *
  * Color policy: FORCE_COLOR forces on (unless "0"/"false"), NO_COLOR forces
  * off, otherwise the stream's own isTTY decides. Style functions are no-op

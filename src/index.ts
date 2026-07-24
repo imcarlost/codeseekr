@@ -8,7 +8,6 @@ import { createEmbedder } from "./embedding/index.js";
 import { findReadyPython, pythonVersion } from "./embedding/pyenv.js";
 import { Indexer, type IndexResult, type DriftResult, type ProgressFn, type EmbedResult } from "./indexer/indexer.js";
 import { HybridSearch, type SearchOptions } from "./search/hybrid.js";
-import { buildContext, type ContextOptions, type ContextBundle } from "./search/context.js";
 import { fusedSearch, type FusedOptions, type FusedResult } from "./search/fused.js";
 import type { StoredSymbol } from "./types.js";
 import { socketPathFor } from "./embedding/warmSocket.js";
@@ -17,8 +16,7 @@ export * from "./types.js";
 export { loadConfig, dbPath } from "./config.js";
 export type { IndexResult, DriftResult, IndexProgress, ProgressFn, EmbedResult } from "./indexer/indexer.js";
 export type { SearchOptions, SearchMode } from "./search/hybrid.js";
-export type { ContextOptions, ContextBundle, ContextHit, SymbolRef, CallerRef, CalleeRef } from "./search/context.js";
-export type { FusedOptions, FusedResult, FusedFileGroup, FusedBlock, CoverageInfo } from "./search/fused.js";
+export type { FusedOptions, FusedResult, FusedFileGroup, FusedBlock, CoverageInfo, SymbolRef, CallerRef, CalleeRef } from "./search/fused.js";
 export { OUTPUT_CONTRACT } from "./search/fused.js";
 
 /** A machine-readable snapshot of the index for agents (`status --json`). */
@@ -189,15 +187,6 @@ export class Codeseekr {
    */
   searchFused(query: string, options?: FusedOptions): Promise<FusedResult> {
     return fusedSearch(this.store, this.searcher, this.config, query, options);
-  }
-
-  /**
-   * Library-level context bundle (semantic hits + 1-hop blast radius). The
-   * public `context` CLI verb was retired in favor of graph-fused `search`;
-   * this stays for library consumers and tests.
-   */
-  context(query: string, options?: ContextOptions): Promise<ContextBundle> {
-    return buildContext(this.store, this.searcher, query, options);
   }
 
   /** Structural symbol listing (no model load). Pattern: exact leaf/namePath; contains % = SQL LIKE. */

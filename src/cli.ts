@@ -183,11 +183,11 @@ program
   .option("-r, --repo <names...>", "restrict to these repo names")
   .option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev: string[]) => [...prev, v], [] as string[])
   .option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid")
-  .option("--json", "output the fused bundle as JSON")
+  .option("--agent", "output the full fused bundle as JSON (for agents/scripts); default is the human-readable view")
   .option("--full", "no per-block line cap (default: bodies truncate at the configured cap with a continuation hint)")
   .option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)")
   .option("--no-refresh", "skip the automatic incremental index refresh before searching")
-  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; query: string[]; mode: string; json?: boolean; full?: boolean; debug?: boolean; refresh?: boolean }) => {
+  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; query: string[]; mode: string; agent?: boolean; full?: boolean; debug?: boolean; refresh?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
       const mode = opts.mode as SearchMode;
@@ -204,7 +204,7 @@ program
       const r = seekr.searchReadiness();
       if (r.code !== 0) {
         process.exitCode = r.code;
-        if (opts.json || opts.debug) {
+        if (opts.agent || opts.debug) {
           console.log(JSON.stringify({ error: r.status, code: r.code, next: r.next ?? null }, null, 2));
         } else {
           console.log(r.status);
@@ -243,11 +243,15 @@ program
         queries: extraQueries,
         ...(opts.full ? { maxBlockLines: 0 } : {}),
       });
-      if (opts.json) {
-        // Slim agent-facing JSON: internal ranking metadata stays library-only.
+      if (opts.agent) {
+        // Full fused bundle for agents/scripts: everything the human view shows
+        // (contract, per-file repo/relPath/absPath, and every block's symbol,
+        // lines, body, truncation hint, callers, coverage, callees, and
+        // definitions) plus absPath. Only the internal ranking `score` is
+        // dropped — the human view never shows it either.
         console.log(JSON.stringify(fused, (k, v) => (k === "score" ? undefined : v), 2));
       } else {
-        // Light TTY-only decoration on headings/refs; piped output is byte-identical.
+        // Human view: pretty on a TTY, stable Markdown contract when piped.
         console.log(formatFused(fused, { color: supportsColor(process.stdout) }));
       }
     } catch (err) {

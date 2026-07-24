@@ -96,7 +96,7 @@ The full story lives in the **[knowledge base](knowledge/INDEX.md)**: architectu
 - [Architecture Overview](knowledge/architecture/overview.md): the pipeline end to end
 - [CLI Reference](knowledge/usage/cli-reference.md): every command and flag
 - [Configuration](knowledge/usage/configuration.md): config files and environment variables
-- [Scripting and Agents](knowledge/usage/scripting-and-agents.md): `--json` output and `doctor` exit codes
+- [Scripting and Agents](knowledge/usage/scripting-and-agents.md): machine-readable output (`search --agent`, `status`/`doctor --json`) and `doctor` exit codes
 - [Claude Code Integration](knowledge/plugin/claude-code-integration.md): how the plugin, skill, and hook fit together
 - [Building from Source](knowledge/contributing/building-from-source.md): for contributors
 

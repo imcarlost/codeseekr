@@ -46,7 +46,7 @@ If nothing is found, the plugin isn't installed correctly and the fix is to rein
 
 - **One global index for all projects.** The CLI defaults its data dir to `$HOME/.codeseekr`, so every project is a repo under a single index, provisioning the venv + model once rather than per project. No `CODESEEKR_DATA_DIR` export is needed.
 - **One repo per project, named by its folder.** `index .` registers under the directory basename; searches scope to it with `--repo <basename>` so results don't bleed across projects.
-- **Always `--json`** on `status`, `doctor`, `reindex --dry-run`, and `search` for parseable output.
+- **Always ask for machine-readable output:** `--agent` on `search`, and `--json` on `status`, `doctor`, and `reindex --dry-run`.
 
 The runbook the skill drives is the same one documented in [Scripting & Agents](../usage/scripting-and-agents.md).
 

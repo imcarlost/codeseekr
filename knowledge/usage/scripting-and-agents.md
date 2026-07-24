@@ -55,11 +55,11 @@ Staleness (`40`) is intentionally **not** a `search` failure: a slightly stale i
 
 The canonical sequence an agent follows:
 
-1. Run `search "<query>" --repo <name> --json` and check the exit code.
+1. Run `search "<query>" --repo <name> --agent` and check the exit code.
 2. On `0`, parse the hits — done. On `20`/`30`, run the one-time fix (`setup`, then `index`) and re-run the search. On `10`, codeseekr can't run here.
 
 So a first-ever run is `search` (exit 20), `setup`, `search` (exit 30), `index`, `search`; the slow part is the one-time model download, not an error. `doctor` remains available for a full health breakdown, but isn't required before searching.
 
-Search `--json` returns the fused bundle: a `contract` string, then `files[]`, each with `repo`/`relPath`/`absPath` and `blocks[]` — symbol-complete on-disk bodies with `symbol`, `startLine`/`endLine`, `body`, optional `truncated` (with an exact `Read … offset=` continuation hint), plus `callers`, `callees`, `coverage`, and `definitions`. Treat each block as a completed `Read`; drop `--repo` to search every indexed project. None of `status`, `doctor`, or `reindex --dry-run` load the model, so they're cheap to poll.
+Search `--agent` returns the fused bundle as JSON: a `contract` string, then `files[]`, each with `repo`/`relPath`/`absPath` and `blocks[]` — symbol-complete on-disk bodies with `symbol`, `startLine`/`endLine`, `body`, optional `truncated` (with an exact `Read … offset=` continuation hint), plus `callers`, `callees`, `coverage`, and `definitions`. It carries everything the human-readable view shows (that view is the default; `--agent` is the machine variant). Treat each block as a completed `Read`; drop `--repo` to search every indexed project. None of `status`, `doctor`, or `reindex --dry-run` load the model, so they're cheap to poll.
 
 > The Claude Code plugin bundles a **skill** that encodes exactly this runbook (CLI resolution, the global-data-dir convention, and the search-first branch). See [Claude Code Integration](../plugin/claude-code-integration.md).

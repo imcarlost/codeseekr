@@ -45,7 +45,7 @@ codeseekr search "validate a json web token" -k 5     # up to 5 fused hits
 codeseekr search "retry logic" --repo api             # restrict to one repo
 codeseekr search "retry logic" --repo api web         # or several repos (balanced per repo)
 codeseekr search "PIN lockout" -q "maximum attempts"  # fuse extra phrasings, one deduped set
-codeseekr search "rate limiting" --json               # machine-readable output
+codeseekr search "rate limiting" --agent              # machine-readable JSON (for agents/scripts)
 ```
 
 Search output is **graph-fused**: every top-k chunk is resolved to its innermost enclosing symbol and returned as a symbol-complete body read verbatim from disk (line-numbered like `Read` output), grouped by file. Each block carries its 1-hop call graph as short bullet lists — production callers, callees resolved to local definitions (same file, then same module; ambiguous stays `(external)`), other definitions of the same name, and test coverage (`covered by …` / `no covering tests found`). Locations in the block's own file collapse to `(this file:N)` so long paths are never repeated. The result opens with an output contract: treat each block as a `Read` already performed. Bodies are capped at `search.maxBlockLines` (default 80); a truncated block carries an exact `Read <absPath> offset=<line>` continuation hint — never whole files.
@@ -57,12 +57,12 @@ Search output is **graph-fused**: every top-k chunk is resolved to its innermost
 | `-q, --query <text>` | additional phrasing fused into the same ranked set (repeatable) |
 | `-m, --mode <mode>` | `hybrid` (default) \| `semantic` (dense only) \| `keyword` (BM25 only, no model load) |
 | `--full` | lift the per-block line cap |
-| `--json` | emit the fused bundle as JSON (see [Scripting & Agents](scripting-and-agents.md)) |
+| `--agent` | emit the full fused bundle as JSON for agents/scripts (see [Scripting & Agents](scripting-and-agents.md)); default output is the human-readable view |
 | `--debug` | raw ranked chunk objects with internal ranking fields (bypasses graph fusion) |
 
 How hits are ranked is covered in [Retrieval](../architecture/retrieval.md).
 
-On an index whose embedding pass hasn't finished, search degrades to BM25-only and prints `mode: keyword-only` to stderr (stdout `--json` stays clean).
+On an index whose embedding pass hasn't finished, search degrades to BM25-only and prints `mode: keyword-only` to stderr (stdout `--agent` JSON stays clean).
 
 The structural symbol/call tables written during phase 1 power the graph fusion inside every `search` result — production callers, resolved callees, other definitions of the same name, and test coverage — with no model load. (The former standalone `symbols`, `context`, `callers`, `graph`, `outline`, `similar`, and `dupes` verbs were retired: symbol lookup is a `search --mode keyword` away, and the 1-hop blast radius now ships inside every `search` result.)
 

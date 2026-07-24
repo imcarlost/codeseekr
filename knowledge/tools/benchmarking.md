@@ -162,7 +162,7 @@ You are FORBIDDEN from using `codeseekr` in any form. Wrap search Bash commands 
 
 ```
 To locate code you may use ONLY the codeseekr CLI via Bash plus `Read`:
-`codeseekr search "<query>"` (flags: -k <n>, --full, -r <repo>, --json). The repo is ALREADY
+`codeseekr search "<query>"` (flags: -k <n>, --full, -r <repo>, --agent). The repo is ALREADY
 indexed — do not run index/setup/status. You are FORBIDDEN from `grep`, `rg`, `find -name`,
 the `Grep` tool, or `Glob` for searching. Wrap each search in `time codeseekr search "..."`.
 ```

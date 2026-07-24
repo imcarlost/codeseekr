@@ -28,8 +28,10 @@ Don't default to grep for every lookup — for anything conceptual or spanning f
 **Search first.** Exit codes tell you what's needed — no need for a `doctor` preflight:
 
 ```bash
-codeseekr search "your query" --repo "$REPO" --json    # $REPO = project folder basename
+codeseekr search "your query" --repo "$REPO" --agent    # $REPO = project folder basename
 ```
+
+**Always pass `--agent`** — it emits the full result bundle as JSON for you to parse. Without it, `search` prints the human-readable terminal view (pretty on a TTY, Markdown when piped), which is meant for people, not parsing.
 
 | Exit | Meaning | Action |
 |---|---|---|
@@ -43,7 +45,7 @@ codeseekr search "your query" --repo "$REPO" --json    # $REPO = project folder 
 
 First-ever run: **search → 20 → setup → search → 30 → index → search**.
 
-**Two-phase indexing:** `index` runs a fast structural pass first (parse + BM25 + symbols — seconds, no model), then embeds. If the runtime isn't provisioned, `index` still runs phase 1, warns, and exits `20` — from that moment keyword search works; run `setup` then `index` again to finish embedding. While embeddings are pending, search runs BM25-only and prints `mode: keyword-only` on stderr (the same token appears as `searchMode` in `status --json` and `degraded` in search's JSON).
+**Two-phase indexing:** `index` runs a fast structural pass first (parse + BM25 + symbols — seconds, no model), then embeds. If the runtime isn't provisioned, `index` still runs phase 1, warns, and exits `20` — from that moment keyword search works; run `setup` then `index` again to finish embedding. While embeddings are pending, search runs BM25-only and prints `mode: keyword-only` on stderr (the same token appears as `searchMode` in `status --json` and `degraded` in search's `--agent` JSON).
 
 ## The output contract — treat blocks as Reads
 
@@ -60,12 +62,12 @@ Every search result opens with this contract, and it is literal:
 
 ```bash
 # WRONG — the search located it, then we re-derive it by hand
-codeseekr search "max PIN attempts constant" --repo "$REPO" --json   # returns the constant, value 5
+codeseekr search "max PIN attempts constant" --repo "$REPO" --agent   # returns the constant, value 5
 grep -rn "PIN_ATTEMPTS_MAX" .                                         # re-finding what we have
 cat Constants.kt                                                      # re-reading what we have
 
 # RIGHT — the block + line number is the answer
-codeseekr search "max PIN attempts constant" --repo "$REPO" --json
+codeseekr search "max PIN attempts constant" --repo "$REPO" --agent
 # → block Constants.kt:43  const val PIN_ATTEMPTS_MAX = 5   ✅ done
 ```
 
@@ -73,22 +75,22 @@ codeseekr search "max PIN attempts constant" --repo "$REPO" --json
 
 ```bash
 # Current repo
-codeseekr search "JWT validation" --repo "$REPO" --json
+codeseekr search "JWT validation" --repo "$REPO" --agent
 
 # Multiple repos — one call, not a loop (results are balanced per repo)
-codeseekr search "retry logic" --repo api web mobile --json
+codeseekr search "retry logic" --repo api web mobile --agent
 
 # Fuse two related phrasings into one deduped result set
-codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO" --json
+codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO" --agent
 
 # Everything in the index (omit --repo)
-codeseekr search "rate limiting" --json
+codeseekr search "rate limiting" --agent
 
 # Lift the per-block line cap when you need a huge symbol whole
-codeseekr search "hybrid retriever class" --repo "$REPO" --full --json
+codeseekr search "hybrid retriever class" --repo "$REPO" --full --agent
 ```
 
-**JSON shape:**
+**`--agent` JSON shape:**
 ```jsonc
 {
   "query": "JWT validation",
@@ -133,10 +135,10 @@ Search fuses two retrievers by default: **dense** (vector/semantic, matches by m
 
 ```bash
 # Force semantic: concept matters, the literal words don't
-codeseekr search "guard against replay attacks" --mode semantic --repo "$REPO" --json
+codeseekr search "guard against replay attacks" --mode semantic --repo "$REPO" --agent
 
 # Force keyword: you know the exact identifier — fast, no model load
-codeseekr search "PIN_ATTEMPTS_MAX" --mode keyword --repo "$REPO" --json
+codeseekr search "PIN_ATTEMPTS_MAX" --mode keyword --repo "$REPO" --agent
 ```
 
 **`-k` (result count):** Default of 5 is sufficient for most queries. Raise `-k` only when searching 3+ repos with an intentionally broad query, or when the top results clearly miss the concept. If the top hits already name the right files, refine the query instead.
@@ -147,11 +149,11 @@ codeseekr search "PIN_ATTEMPTS_MAX" --mode keyword --repo "$REPO" --json
 
 ```bash
 # RIGHT — one fused, deduped result set
-codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO" --json
+codeseekr search "PIN lockout" -q "maximum attempts logout" --repo "$REPO" --agent
 
 # WRONG — serial narrow searches, each paying full latency, overlapping results
-codeseekr search "PIN max attempts" --repo "$REPO" --json
-codeseekr search "PIN blocked storage" --repo "$REPO" --json
+codeseekr search "PIN max attempts" --repo "$REPO" --agent
+codeseekr search "PIN blocked storage" --repo "$REPO" --agent
 ```
 
 ## Multi-repo searches
@@ -160,11 +162,11 @@ When the user mentions several projects or asks about "all repos", batch into on
 
 ```bash
 # RIGHT
-codeseekr search "feature flags" --repo service-a service-b dashboard --json
+codeseekr search "feature flags" --repo service-a service-b dashboard --agent
 
 # WRONG — loses cross-repo ranking, triples latency
-codeseekr search "feature flags" --repo service-a --json
-codeseekr search "feature flags" --repo service-b --json
+codeseekr search "feature flags" --repo service-a --agent
+codeseekr search "feature flags" --repo service-b --agent
 ```
 
 ## Maintenance

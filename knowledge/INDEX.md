@@ -22,7 +22,7 @@ Operating codeseekr from the terminal.
 
 - [CLI Reference](usage/cli-reference.md): every command and flag.
 - [Configuration](usage/configuration.md): config files, precedence, and environment variables.
-- [Scripting & Agents](usage/scripting-and-agents.md): the machine-readable contract (`--json`, `doctor` exit codes) for automated callers.
+- [Scripting & Agents](usage/scripting-and-agents.md): the machine-readable contract (`search --agent`, `--json`, `doctor` exit codes) for automated callers.
 
 ## Tools
 
