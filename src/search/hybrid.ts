@@ -116,7 +116,8 @@ export class HybridSearch {
    * Core RRF pipeline: accepts one or more (text, vec) pairs and fuses all their
    * dense + sparse candidates into a single ranked result set. Dedup is inherent
    * (same chunkId accumulates contributions from every query). Path-weighted and
-   * capped to maxPerFile chunks per file.
+   * diversity-capped per file: maxPerFile gap chunks, 2× maxPerFile
+   * symbol-bearing chunks.
    *
    * Multi-repo scope (several named repos, or no filter over a multi-repo
    * store) runs each retriever per repo and fuses within-repo ranks, so a
@@ -198,12 +199,23 @@ export class HybridSearch {
           a.chunk.id - b.chunk.id,
       );
 
-    const perFile = new Map<string, number>();
+    // Diversity cap, per file: gap chunks (headers, imports, stray comments)
+    // are capped at maxPerFile; symbol-bearing chunks get a looser cap so a
+    // file's definitions aren't evicted by its own gap chunks — a hot file
+    // otherwise fills its quota with prose fragments and the actual answer
+    // (e.g. the struct the comments describe) never surfaces.
+    const perFile = new Map<string, { gap: number; sym: number }>();
     const results: SearchResult[] = [];
     for (const { chunk, meta, adjusted } of scored) {
-      const n = perFile.get(chunk.relPath) ?? 0;
-      if (n >= maxPerFile) continue;
-      perFile.set(chunk.relPath, n + 1);
+      const counts = perFile.get(chunk.relPath) ?? { gap: 0, sym: 0 };
+      if (chunk.symbol) {
+        if (counts.sym >= maxPerFile * 2) continue;
+        counts.sym += 1;
+      } else {
+        if (counts.gap >= maxPerFile) continue;
+        counts.gap += 1;
+      }
+      perFile.set(chunk.relPath, counts);
       results.push({ ...chunk, score: adjusted, denseRank: meta.denseRank, bm25Rank: meta.bm25Rank });
       if (results.length >= limit) break;
     }

@@ -256,3 +256,31 @@ test("oversized def: its own lines become chunks carrying the def's symbol", asy
   );
   assert.deepEqual(overlapping, [], "no symbol-less chunks inside the oversized def's span");
 });
+
+test("doc comments attach to the def they precede; detached comments stay gap chunks", async () => {
+  const src = `package main
+
+// Config holds the runtime configuration for the app.
+type Config struct {
+	Name string
+}
+
+// Free-standing note, not a doc comment.
+
+func load() Config {
+	return Config{}
+}
+`;
+  const { chunks } = await chunk("main.go", src);
+  const config = chunks.find((c) => c.symbol === "Config");
+  assert.ok(config, "Config chunk exists");
+  assert.ok(
+    config.content.startsWith("// Config holds the runtime configuration"),
+    "doc comment leads the def chunk",
+  );
+  assert.equal(config.startLine, 3, "chunk span covers the comment");
+  const strayComment = chunks.filter((c) => !c.symbol && c.content.includes("Free-standing note"));
+  assert.equal(strayComment.length, 1, "comment separated by a blank line remains a gap chunk");
+  const dupComment = chunks.filter((c) => !c.symbol && c.content.includes("Config holds"));
+  assert.deepEqual(dupComment, [], "attached comment is not re-emitted as a gap chunk");
+});

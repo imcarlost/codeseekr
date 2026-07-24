@@ -196,7 +196,11 @@ export interface CodeseekrConfig {
     candidates: number;
     /** RRF damping constant. */
     rrfK: number;
-    /** Max chunks returned from any single file (collapses near-duplicates). */
+    /**
+     * Per-file diversity cap: max symbol-less "gap" chunks (headers, imports,
+     * stray comments) returned from any single file. Symbol-bearing chunks are
+     * capped at 2× this so a file's gap chunks can't evict its definitions.
+     */
     maxPerFile: number;
     /** Score multiplier for documentation files (.md/.txt/...) so prose doesn't
      * outrank implementation for "how is X done" queries. 1 disables. */

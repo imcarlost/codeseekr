@@ -8,7 +8,7 @@ Each file's extension is mapped to a [tree-sitter](https://tree-sitter.github.io
 
 For each definition node:
 
-- **If it fits** within `chunking.maxChars`, it becomes one chunk, tagged with its `startLine`/`endLine`, a dotted `symbol` path (e.g. `HybridSearch.search`), and its node `kind`.
+- **If it fits** within `chunking.maxChars`, it becomes one chunk, tagged with its `startLine`/`endLine`, a dotted `symbol` path (e.g. `HybridSearch.search`), and its node `kind`. A doc comment sitting **directly above** the definition (a contiguous run of comment nodes, no blank line) is pulled into the chunk as well, so the natural-language prose stays attached to the symbol it describes — detached, it would index as a symbol-less gap chunk that outranks the definition at search time. The comment is only attached when doc + definition still fit within `maxChars`.
 - **If it's too big to embed whole**, the chunker recurses into it so nested definitions chunk apart on their own boundaries. This keeps a giant class from becoming one unsearchable blob while still preserving its methods as individual chunks.
 
 Symbol names come from the node's `name` field, with fallbacks for languages that expose the name differently (e.g. Rust `impl` blocks via `type`, methods via `declarator`).

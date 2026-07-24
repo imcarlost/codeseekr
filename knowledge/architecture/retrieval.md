@@ -43,7 +43,7 @@ This ensures a query like *"how is rate limiting done"* surfaces the implementat
 
 ## Per-file dedup
 
-Finally, results walk the re-ranked list keeping a per-file counter and skipping any chunk once a file has already contributed `search.maxPerFile` chunks (default `2`). This stops one large or repetitive file from flooding the results, then the first `limit` survivors are returned.
+Finally, results walk the re-ranked list keeping per-file counters: a file may contribute at most `search.maxPerFile` **gap chunks** (symbol-less fragments like headers and imports, default `2`) and at most **2× `search.maxPerFile`** symbol-bearing chunks. The looser cap for definitions stops a file's own prose fragments from evicting the symbols they describe. This keeps one large or repetitive file from flooding the results, then the first `limit` survivors are returned.
 
 ## Cross-repo balancing
 

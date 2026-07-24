@@ -155,21 +155,32 @@ function astChunks(
         }
         const len = child.endIndex - child.startIndex;
         if (!chunkEmitted && len <= opts.maxChars) {
+          // Pull a contiguous doc comment immediately above the def into the
+          // chunk. Detached, it becomes a symbol-less gap chunk carrying all
+          // the natural-language signal ("RouterGroup is used internally…")
+          // while the def chunk keeps only bare declarations — BM25 and the
+          // embedding then rank the comment above the definition it documents.
+          const doc = leadingDocComment(child);
+          // Only attach when doc + def still fit in one chunk — otherwise the
+          // comment stays a gap chunk rather than bloating the embedding.
+          const usableDoc = doc !== null && doc.text.length + 1 + len <= opts.maxChars ? doc : null;
+          const startRow = usableDoc?.startPosition.row ?? child.startPosition.row;
+          const content = usableDoc ? `${usableDoc.text}\n${child.text}` : child.text;
           pushChunk(
             chunks,
             {
               relPath,
               absPath,
               language: spec.name,
-              startLine: child.startPosition.row + 1,
+              startLine: startRow + 1,
               endLine: child.endPosition.row + 1,
               symbol: symbolPath.join(".") || undefined,
               kind: child.type,
-              content: child.text,
+              content,
             },
             opts,
           );
-          covered.push([child.startPosition.row, child.endPosition.row]);
+          covered.push([startRow, child.endPosition.row]);
           // Descend for structure only — don't emit nested chunks inside one
           // we've already emitted whole.
           visit(child, recursePath, true);
@@ -327,6 +338,28 @@ function leafText(text: string | undefined): string | undefined {
   const segs = text.split(/[.:]/).filter(Boolean);
   const leaf = segs.length ? segs[segs.length - 1] : text;
   return /^[A-Za-z_$][\w$]*$/.test(leaf) ? leaf : undefined;
+}
+
+/**
+ * Contiguous run of comment nodes directly above a def (walking back over
+ * preceding named siblings), returned as a single node-like span. A blank line
+ * or non-comment sibling breaks the run — license headers and free-standing
+ * comments are not doc comments and stay gap chunks. Comment node types vary
+ * by grammar ("comment", "line_comment", "block_comment"), so match loosely.
+ */
+function leadingDocComment(
+  node: Parser.SyntaxNode,
+): { text: string; startPosition: { row: number } } | null {
+  const comments: Parser.SyntaxNode[] = [];
+  let startRow = node.startPosition.row;
+  let prev = node.previousNamedSibling;
+  while (prev && prev.type.includes("comment") && prev.endPosition.row === startRow - 1) {
+    comments.unshift(prev);
+    startRow = prev.startPosition.row;
+    prev = prev.previousNamedSibling;
+  }
+  if (comments.length === 0) return null;
+  return { text: comments.map((c) => c.text).join("\n"), startPosition: { row: startRow } };
 }
 
 /** Header of a definition (up to its body), whitespace-collapsed and capped. */

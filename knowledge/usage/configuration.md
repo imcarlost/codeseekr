@@ -39,7 +39,7 @@ Merging is deep, so a config file can override a single nested key (e.g. just `s
   "search": {
     "candidates": 50,             // candidates pulled from each retriever before fusion
     "rrfK": 60,                   // RRF damping constant
-    "maxPerFile": 2,              // max chunks any one file may contribute
+    "maxPerFile": 2,              // max gap chunks any one file may contribute (symbol chunks: 2×)
     "docPenalty": 0.55,           // score multiplier for docs (.md/.txt/etc.)
     "testPenalty": 0.7            // score multiplier for test/spec files
   }

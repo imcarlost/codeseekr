@@ -4761,21 +4761,26 @@ function astChunks(source, relPath, absPath, spec, lang, opts) {
         }
         const len = child.endIndex - child.startIndex;
         if (!chunkEmitted && len <= opts.maxChars) {
+          const doc = leadingDocComment(child);
+          const usableDoc = doc !== null && doc.text.length + 1 + len <= opts.maxChars ? doc : null;
+          const startRow = usableDoc?.startPosition.row ?? child.startPosition.row;
+          const content = usableDoc ? `${usableDoc.text}
+${child.text}` : child.text;
           pushChunk(
             chunks,
             {
               relPath,
               absPath,
               language: spec.name,
-              startLine: child.startPosition.row + 1,
+              startLine: startRow + 1,
               endLine: child.endPosition.row + 1,
               symbol: symbolPath.join(".") || void 0,
               kind: child.type,
-              content: child.text
+              content
             },
             opts
           );
-          covered.push([child.startPosition.row, child.endPosition.row]);
+          covered.push([startRow, child.endPosition.row]);
           visit(child, recursePath, true);
         } else {
           visit(child, recursePath, chunkEmitted);
@@ -4872,6 +4877,18 @@ function leafText(text) {
   const segs = text.split(/[.:]/).filter(Boolean);
   const leaf = segs.length ? segs[segs.length - 1] : text;
   return /^[A-Za-z_$][\w$]*$/.test(leaf) ? leaf : void 0;
+}
+function leadingDocComment(node) {
+  const comments = [];
+  let startRow = node.startPosition.row;
+  let prev = node.previousNamedSibling;
+  while (prev && prev.type.includes("comment") && prev.endPosition.row === startRow - 1) {
+    comments.unshift(prev);
+    startRow = prev.startPosition.row;
+    prev = prev.previousNamedSibling;
+  }
+  if (comments.length === 0) return null;
+  return { text: comments.map((c2) => c2.text).join("\n"), startPosition: { row: startRow } };
 }
 function signatureOf(node) {
   const body = node.childForFieldName("body");
@@ -5574,7 +5591,8 @@ var HybridSearch = class {
    * Core RRF pipeline: accepts one or more (text, vec) pairs and fuses all their
    * dense + sparse candidates into a single ranked result set. Dedup is inherent
    * (same chunkId accumulates contributions from every query). Path-weighted and
-   * capped to maxPerFile chunks per file.
+   * diversity-capped per file: maxPerFile gap chunks, 2× maxPerFile
+   * symbol-bearing chunks.
    *
    * Multi-repo scope (several named repos, or no filter over a multi-repo
    * store) runs each retriever per repo and fuses within-repo ranks, so a
@@ -5631,9 +5649,15 @@ var HybridSearch = class {
     const perFile = /* @__PURE__ */ new Map();
     const results = [];
     for (const { chunk, meta, adjusted } of scored) {
-      const n = perFile.get(chunk.relPath) ?? 0;
-      if (n >= maxPerFile) continue;
-      perFile.set(chunk.relPath, n + 1);
+      const counts = perFile.get(chunk.relPath) ?? { gap: 0, sym: 0 };
+      if (chunk.symbol) {
+        if (counts.sym >= maxPerFile * 2) continue;
+        counts.sym += 1;
+      } else {
+        if (counts.gap >= maxPerFile) continue;
+        counts.gap += 1;
+      }
+      perFile.set(chunk.relPath, counts);
       results.push({ ...chunk, score: adjusted, denseRank: meta.denseRank, bm25Rank: meta.bm25Rank });
       if (results.length >= limit) break;
     }
