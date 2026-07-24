@@ -19,7 +19,15 @@ From inside Claude Code:
 
 - **The committed CLI** (`bin/codeseekr.js` and friends): the same binary you'd run standalone.
 - **A skill** (`skills/codeseekr/SKILL.md`): teaches the agent the full runbook: resolve the CLI, keep one global index, then search (which self-reports readiness, so `doctor` is only a fallback).
+- **An MCP server**: declared inline in `plugin.json`, exposes codeseekr tools via the Model Context Protocol. Typed schemas (no flag parsing), structured errors (no exit codes), persistent process (warm store + parsers). The server launches automatically via `node ${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js mcp`. See [MCP Server](../usage/scripting-and-agents.md#mcp-server) for the full tool surface.
 - **A `SessionStart` hook** (`hooks/hooks.json`): exposes the CLI at a stable path on every session.
+
+## MCP server and skill coexistence
+
+During the eval period, the MCP server and the skill coexist:
+
+- **MCP tools** are preferred when the host supports MCP (schema-native fusion, warm process, structured readiness).
+- **The skill** serves as a fallback for non-MCP hosts and remains the primary guidance for the CLI surface.
 
 ## The `SessionStart` hook and stable launcher
 

@@ -64,4 +64,54 @@ So a first-ever run is `search` (exit 20), `setup`, `search` (exit 30), `index`,
 
 Search has no separate JSON mode — its default output **is** the machine contract. It opens with a `contract` line, then a section per file (`## repo/relPath`), and under each a symbol-complete on-disk body (line-numbered like `Read`) followed by its graph as short bullet lists: `called by`, `covered by` / `no covering tests found`, `calls`, and `also defined`. A truncated block ends in an exact `Read <absPath> offset=<line>` continuation hint. Treat each block as a completed `Read`; drop `--repo` to search every indexed project. None of `status`, `doctor`, or `reindex --dry-run` load the model, so they're cheap to poll.
 
-> The Claude Code plugin bundles a **skill** that encodes exactly this runbook (CLI resolution, the global-data-dir convention, and the search-first branch). See [Claude Code Integration](../plugin/claude-code-integration.md).
+> The Claude Code plugin bundles a **skill** that encodes exactly this runbook (CLI resolution, the global-data-dir convention, and the search-first branch). It also ships an **MCP server** (see below) that exposes codeseekr tools via the Model Context Protocol. See [Claude Code Integration](../plugin/claude-code-integration.md).
+
+## MCP server
+
+Codeseekr also ships an MCP stdio server (`codeseekr mcp`) that exposes five tools with typed schemas instead of flags, structured errors instead of exit codes, and server-side state for refresh debouncing.
+
+### Tools
+
+| Tool | Backs onto | Annotations | Notes |
+|---|---|---|---|
+| `search` | `searchFused` | `readOnlyHint` | `query` + `queries[]` (schema-native fusion), `repos[]`, `limit`, `mode`, `full`. Debounced auto-refresh inside. Readiness failure returns `isError: true` with `{ error, code, next }` payload. |
+| `index` | `indexRepo` / `reindexAll` | `idempotentHint` | `paths[]` or `repos[]`, `force`, `structuralOnly`, `skipExts`, `excludes`. Runs through the server's job queue. |
+| `status` | `statusReport` | `readOnlyHint` | No model load. |
+| `doctor` | `doctor()` | `readOnlyHint` | `code` is a field, not an exit code. |
+| `symbols` | `symbols()` | `readOnlyHint` | Structural orientation with no model load. |
+
+### Server behavior
+
+- **Refresh debounce.** The server tracks `lastRefreshAt`; `search` skips auto-refresh when the last refresh was < 30 s ago (env `CODESEEKR_MCP_REFRESH_TTL_MS`).
+- **Job queue.** One async FIFO queue serializes all store access: `index` jobs and every other tool call (`search`, `status`, `doctor`, `symbols`) run one at a time, so no call ever observes a mid-transaction index.
+- **Instructions.** A condensed runbook is injected at MCP handshake (≤ 600 tokens, chars/4 estimator). Each `search` result also carries the full output contract in-band.
+
+### Schemas
+
+```
+search:  { query: string!, queries?: string[], repos?: string[],
+           limit?: number = 5, mode?: "hybrid"|"semantic"|"keyword" = "hybrid",
+           full?: boolean = false }
+index:   { paths?: string[], repos?: string[], force?: boolean = false,
+           structuralOnly?: boolean = false, skipExts?: string[],
+           excludes?: string[] }
+status:  {}
+doctor:  { repos?: string[] }
+symbols: { pattern?: string, repos?: string[], kind?: string,
+           pathGlob?: string, language?: string, limit?: number = 50 }
+```
+
+### Registration (Claude Code plugin)
+
+The MCP server is declared inline in `.claude-plugin/plugin.json` and launches automatically when the plugin is activated:
+
+```json
+"mcpServers": {
+  "codeseekr": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js", "mcp"]
+  }
+}
+```
+
+The server defaults to the shared `~/.codeseekr` data dir. No env is needed: `${CLAUDE_PLUGIN_ROOT}` is expanded by the plugin loader. During the eval period, the MCP server and the skill coexist — the MCP tools are preferred when present, and the skill serves as a fallback for non-MCP hosts.

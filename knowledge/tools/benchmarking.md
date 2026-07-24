@@ -167,6 +167,21 @@ indexed — do not run index/setup/status. You are FORBIDDEN from `grep`, `rg`, 
 the `Grep` tool, or `Glob` for searching. Wrap each search in `time codeseekr search "..."`.
 ```
 
+**MCP TOOL_CONSTRAINT (for MCP eval arm):**
+
+```
+You may use ONLY the codeseekr MCP tools (search, index, status, doctor, symbols)
+plus `Read`. The repo is ALREADY indexed — do not call index/setup. You are
+FORBIDDEN from `grep`, `rg`, `find -name`, the `Grep` tool, `Glob`, or `Bash`
+for searching.
+```
+
+An optional fourth arm, `mcp` (instructions-only, no SKILL.md), tests whether the
+MCP schema surface alone produces the same quality with fewer tokens. The scorer
+classifies `mcp__codeseekr__search` as `cs-search` and
+`mcp__codeseekr__{index,status,doctor,symbols}` as `cs-admin`, with a token-bucket
+decomposition per call.
+
 ### Judge agent (blind test)
 
 ```

@@ -61,6 +61,19 @@ node eval/score.mjs --baseline runs/pin-blocking.grep.md \
 node eval/score.mjs --json runs/*.md
 ```
 
+## Token buckets
+
+The scorer also reports chars/4 tokens decomposed into buckets:
+
+| Bucket | What it tracks |
+|---|---|
+| `searchTokens` | Input + result of cs-search calls |
+| `adminTokens` | Input + result of cs-admin calls (index, status, doctor, symbols) |
+| `reverifyTokens` | Input + result of reverifying calls (re-reading surfaced files) |
+| `otherTokens` | Everything else |
+
+Headline session totals from the transcript header remain authoritative; buckets explain the total.
+
 ## Pass criteria (regression gate)
 
 A revised SKILL passes a task when, on the median trial:
@@ -69,5 +82,22 @@ A revised SKILL passes a task when, on the median trial:
 - duration and tokens ≤ the grep-only baseline, **and**
 - `reverify` ≤ 2, `pctFull` ≤ 34%, `maxSerialRun` ≤ 2.
 
-Gate on medians with a margin (`BASELINE_MARGIN` in `score.mjs`) rather than exact
-numbers — LLM sampling noise will otherwise read as regressions. Pin the model.
+Gate on medians with a margin (`BASELINE_MARGIN` in `score.mjs`) rather than exact numbers — LLM sampling noise will otherwise read as regressions. Pin the model.
+
+## MCP eval arm
+
+A third arm, `mcp` (instructions-only, no SKILL.md), tests whether the MCP schema surface alone produces the same quality with fewer tokens (an optional fourth, `mcp-thin-skill`, exists if `mcp` underperforms on discipline counters). The MCP gate is tighter than the general one: `tokens ≤ baseline × 0.95` — pass `--margin 0.05` to the scorer's comparison mode (`MCP_TOKEN_MARGIN` in `score.mjs`).
+
+**MCP TOOL_CONSTRAINT template:**
+```
+You may use ONLY the codeseekr MCP tools (search, index, status, doctor, symbols)
+plus `Read`. The index is already built — do not call index/setup. Forbidden:
+`grep`, `rg`, `Grep`, `Glob`, `Bash` search. The search tool auto-refreshes;
+no `--no-refresh` needed.
+```
+
+The scorer classifies `mcp__codeseekr__search` as `cs-search` and
+`mcp__codeseekr__{index,status,doctor,symbols}` as `cs-admin` — a new bucket for
+readiness detours. The `pctFused` counter detects MCP `queries[]` (schema-native
+fusion) and CLI `-q` (flag fusion). Readiness detours count the admin-call +
+failed-search pair.

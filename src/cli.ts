@@ -552,6 +552,14 @@ program
     console.log(okLine(`launcher at ${launcher} (add ~/.codeseekr/bin to PATH if \`codeseekr\` is still not found)`));
   });
 
+program
+  .command("mcp")
+  .description("Start codeseekr as an MCP stdio server. Launched by a host; not intended for direct terminal use.")
+  .action(async () => {
+    const { serve } = await import("./mcp/server.js");
+    await serve(makeCodeseekr());
+  });
+
 program.parseAsync(process.argv);
 
 // ---- output helpers -------------------------------------------------------

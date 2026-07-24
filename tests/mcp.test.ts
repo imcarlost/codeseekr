@@ -1,0 +1,323 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { Codeseekr } from "../src/index.js";
+import { createServer } from "../src/mcp/server.js";
+import { INSTRUCTIONS } from "../src/mcp/tools.js";
+import { formatFused } from "../src/format.js";
+
+const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+const CLI = path.join(root, "bin/codeseekr.js");
+
+const nativeOK = process.platform === "darwin" && process.arch === "arm64" && fs.existsSync(CLI);
+
+function freshDataDir(): string {
+  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cs-mcp-")), ".codeseekr");
+}
+
+function makeFixtureProject(): string {
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), "cs-mcp-proj-"));
+  fs.writeFileSync(path.join(proj, "alpha.ts"), "export function alphaOmega(x: number) {\n  return x * 2;\n}\n");
+  fs.writeFileSync(path.join(proj, "beta.ts"), "export function betaDelta(y: string) {\n  return y + y;\n}\n");
+  return proj;
+}
+
+// --- Client/server helpers ---
+
+async function connectPair(seekr?: Codeseekr) {
+  const state = createServer(seekr);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test-client", version: "0.1.0" }, { capabilities: {} });
+
+  await Promise.all([
+    client.connect(clientTransport),
+    state.server.connect(serverTransport),
+  ]);
+
+  return { client, server: state.server, state };
+}
+
+function toolNames(tools: Tool[]): string[] {
+  return tools.map((t) => t.name).sort();
+}
+
+function textOf(result: { content?: unknown }): string {
+  return (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")?.text ?? "";
+}
+
+/** Index the fixture structurally and return a seekr ready for keyword search. */
+async function makeIndexedSeekr(): Promise<{ seekr: Codeseekr; proj: string }> {
+  const proj = makeFixtureProject();
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  await seekr.indexRepo(proj, { embed: false });
+  return { seekr, proj };
+}
+
+// --- Handshake tests (no runtime) ---
+
+test("MCP: handshake returns instructions containing the treat-as-Read contract", async () => {
+  const { client } = await connectPair();
+  const instructions = client.getInstructions();
+  assert.ok(instructions, "server should send instructions at handshake");
+  assert.match(instructions!, /Treat each block as a Read/);
+  assert.match(instructions!, /queries\[\]/);
+
+  const serverInfo = client.getServerVersion();
+  assert.ok(serverInfo, "should have server info");
+  assert.equal(serverInfo!.name, "codeseekr");
+});
+
+test("MCP: serverInfo.version matches package.json", async () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  const { client } = await connectPair();
+  const serverInfo = client.getServerVersion();
+  assert.equal(serverInfo!.version, pkg.version, "serverInfo.version must match package.json");
+});
+
+test("MCP: tools/list returns exactly the five locked tools", async () => {
+  const { client } = await connectPair();
+  const result = await client.listTools();
+
+  const names = toolNames(result.tools);
+  assert.deepEqual(names, ["doctor", "index", "search", "status", "symbols"],
+    `expected 5 tools, got [${names.join(", ")}]`);
+
+  // Verify schemas match locked shapes
+  const search = result.tools.find((t) => t.name === "search");
+  assert.ok(search, "search tool exists");
+  assert.ok(search.description.includes("Semantic code search"));
+  assert.equal((search.inputSchema as { required?: string[] }).required?.[0], "query");
+
+  const index = result.tools.find((t) => t.name === "index");
+  assert.ok(index, "index tool exists");
+  assert.ok(index.annotations?.idempotentHint, "index should have idempotentHint");
+
+  const status = result.tools.find((t) => t.name === "status");
+  assert.ok(status, "status tool exists");
+  assert.ok(status.annotations?.readOnlyHint, "status should have readOnlyHint");
+
+  const doctor = result.tools.find((t) => t.name === "doctor");
+  assert.ok(doctor, "doctor tool exists");
+  assert.ok(doctor.annotations?.readOnlyHint, "doctor should have readOnlyHint");
+
+  const symbols = result.tools.find((t) => t.name === "symbols");
+  assert.ok(symbols, "symbols tool exists");
+  assert.ok(symbols.annotations?.readOnlyHint, "symbols should have readOnlyHint");
+});
+
+test("MCP: instructions string is non-empty and contains key contract phrases", () => {
+  assert.ok(INSTRUCTIONS.length > 0);
+  assert.match(INSTRUCTIONS, /Pick the right tool/);
+  assert.match(INSTRUCTIONS, /search-first/i);
+  assert.match(INSTRUCTIONS, /queries\[\]/);
+  assert.match(INSTRUCTIONS, /treat each block/i);
+  assert.match(INSTRUCTIONS, /Read you have already performed/);
+});
+
+test("MCP: instructions string is ≤ 600 tokens by chars/4 estimator", () => {
+  const estimate = Math.ceil(INSTRUCTIONS.length / 4);
+  assert.ok(estimate <= 600, `instructions token estimate ${estimate} exceeds 600`);
+});
+
+// --- Readiness tests ---
+
+test("MCP: search on empty data dir returns isError with code 20", async () => {
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+
+  const result = await client.callTool({ name: "search", arguments: { query: "anything" } });
+  assert.ok(result.isError, "search on empty dir should return isError");
+
+  const payload = JSON.parse(textOf(result));
+  assert.equal(payload.code, 20);
+  assert.ok(payload.next?.includes("setup"), `next should point at setup, got: ${payload.next}`);
+});
+
+test("MCP: status reports on empty data dir", async () => {
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+
+  const result = await client.callTool({ name: "status", arguments: {} });
+  const text = textOf(result);
+  assert.match(text, /runtime:/);
+  assert.match(text, /indexed: no/);
+  assert.match(text, /data dir:/);
+});
+
+test("MCP: doctor on empty data dir returns code 20 in output", async () => {
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+
+  const result = await client.callTool({ name: "doctor", arguments: {} });
+  const text = textOf(result);
+  assert.match(text, /code: 20/);
+  assert.match(text, /next.*setup/);
+  const meta = (result as { _meta?: { code?: number } })._meta;
+  assert.equal(meta?.code, 20, "doctor should carry code in _meta");
+});
+
+test("MCP: symbols works with no embedding runtime (no model load)", async () => {
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+
+  const result = await client.callTool({ name: "symbols", arguments: { limit: 10 } });
+  assert.match(textOf(result), /No symbols found/);
+  assert.equal(result.isError, undefined, "symbols should not isError on empty index");
+});
+
+test("MCP: unknown tool returns isError", async () => {
+  const { client } = await connectPair();
+  const result = await client.callTool({ name: "nonexistent", arguments: {} });
+  assert.ok(result.isError, "unknown tool should return isError");
+});
+
+// --- Index + search tests (requires native runtime) ---
+
+test("MCP: index a fixture repo and search it", { skip: !nativeOK }, async () => {
+  const proj = makeFixtureProject();
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+
+  // Index phase 1
+  const idxResult = await client.callTool({ name: "index", arguments: { paths: [proj], structuralOnly: true } });
+  const idxText = textOf(idxResult);
+  assert.match(idxText, /indexed/);
+  assert.match(idxText, /chunks:/);
+
+  // Search
+  const result = await client.callTool({ name: "search", arguments: { query: "alphaOmega", mode: "keyword" } });
+  const text = textOf(result);
+  assert.match(text, /alphaOmega/);
+  assert.match(text, /Treat each block as a Read/);
+  assert.equal(result.isError, undefined, "search should not be an error");
+});
+
+test("MCP: search output is byte-identical to the CLI contract renderer", { skip: !nativeOK }, async () => {
+  const { seekr } = await makeIndexedSeekr();
+  const { client } = await connectPair(seekr);
+
+  const args = { query: "alphaOmega", mode: "keyword", limit: 5 };
+  const result = await client.callTool({ name: "search", arguments: args });
+  const mcpText = textOf(result);
+
+  // The CLI's piped output is formatFused over the same FusedResult — the MCP
+  // surface must match it byte for byte (parity gate).
+  const fused = await seekr.searchFused(args.query, { mode: "keyword", limit: 5 });
+  assert.equal(mcpText, formatFused(fused), "MCP search text must equal formatFused output");
+});
+
+test("MCP: two searches inside the TTL trigger one refresh (debounce)", { skip: !nativeOK }, async () => {
+  const { seekr } = await makeIndexedSeekr();
+
+  let refreshCalls = 0;
+  const origRefresh = seekr.refreshIndex.bind(seekr);
+  seekr.refreshIndex = async (opts) => { refreshCalls++; return origRefresh(opts); };
+
+  const { client, state } = await connectPair(seekr);
+
+  await client.callTool({ name: "search", arguments: { query: "alphaOmega", mode: "keyword" } });
+  assert.equal(refreshCalls, 1, "first search refreshes");
+  assert.ok(state.lastRefreshAt > 0, "debounce clock set");
+
+  await client.callTool({ name: "search", arguments: { query: "betaDelta", mode: "keyword" } });
+  assert.equal(refreshCalls, 1, "second search inside TTL skips the refresh");
+});
+
+test("MCP: queue serializes store access (index then search completes in order)", { skip: !nativeOK }, async () => {
+  const proj = makeFixtureProject();
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+
+  // Fire index and search concurrently
+  const [idxResult, searchResult] = await Promise.all([
+    client.callTool({ name: "index", arguments: { paths: [proj], structuralOnly: true } }),
+    client.callTool({ name: "search", arguments: { query: "alphaOmega", mode: "keyword" } }),
+  ]);
+
+  const idxText = textOf(idxResult);
+  assert.match(idxText, /chunks:/);
+
+  const searchText = textOf(searchResult);
+  // The search may be queued before or after the index job, but it must either
+  // succeed against the completed index or fail readiness — never observe a
+  // partial write.
+  assert.ok(
+    searchText.includes("alphaOmega") || searchResult.isError,
+    "search after concurrent index should either find results or get readiness error",
+  );
+});
+
+// --- Plugin manifest + bundle drift tests ---
+
+test("MCP: .claude-plugin/plugin.json mcpServers.codeseekr points at a runnable entry", () => {
+  const pluginPath = path.join(root, ".claude-plugin", "plugin.json");
+  const plugin = JSON.parse(fs.readFileSync(pluginPath, "utf8"));
+  const cmd = plugin.mcpServers?.codeseekr;
+  assert.ok(cmd, "plugin.json is missing mcpServers.codeseekr");
+  assert.equal(cmd.command, "node");
+  assert.ok(Array.isArray(cmd.args), "mcpServers.codeseekr.args should be an array");
+
+  const argsStr = JSON.stringify(cmd.args);
+  assert.match(argsStr, /bin\/codeseekr\.js/);
+  assert.match(argsStr, /mcp/);
+});
+
+/**
+ * The bundle is the production MCP entry (plugin.json points at it), and it is
+ * where flat-layout path bugs bite: src/mcp/server.ts is two levels deep but
+ * the bundle is one file. Handshake over stdio and require a sane reply.
+ */
+test("MCP: bundled bin/codeseekr.js mcp answers an initialize handshake", { skip: !nativeOK }, async () => {
+  const reply = await new Promise((resolve, reject) => {
+    const proc = spawn("node", [CLI, "mcp"], { stdio: ["pipe", "pipe", "pipe"] });
+    let buffer = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      proc.kill();
+      reject(new Error(`bundle handshake timed out. stderr: ${stderr}`));
+    }, 15000);
+
+    proc.stderr.on("data", (d) => { stderr += d.toString(); });
+    proc.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`bundle exited early (code ${code}). stderr: ${stderr}`));
+    });
+    proc.stdout.on("data", (d) => {
+      buffer += d.toString();
+      const idx = buffer.indexOf("\n");
+      if (idx === -1) return;
+      const line = buffer.substring(0, idx).trim();
+      if (!line) return;
+      clearTimeout(timer);
+      proc.kill();
+      try {
+        resolve(JSON.parse(line));
+      } catch (err) {
+        reject(new Error(`unparseable handshake reply: ${line}`));
+      }
+    });
+
+    proc.stdin.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "bundle-smoke-test", version: "0.1.0" },
+      },
+    }) + "\n");
+  });
+
+  const msg = reply as { result?: { serverInfo?: { name?: string; version?: string } } };
+  assert.equal(msg.result?.serverInfo?.name, "codeseekr", "bundle should answer initialize with serverInfo");
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  assert.equal(msg.result?.serverInfo?.version, pkg.version, "bundle serverInfo.version must match package.json");
+});

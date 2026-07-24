@@ -22,7 +22,7 @@ Operating codeseekr from the terminal.
 
 - [CLI Reference](usage/cli-reference.md): every command and flag.
 - [Configuration](usage/configuration.md): config files, precedence, and environment variables.
-- [Scripting & Agents](usage/scripting-and-agents.md): the machine-readable contract (`status`/`doctor --json`, `doctor` exit codes, and `search`'s treat-as-Read output) for automated callers.
+- [Scripting & Agents](usage/scripting-and-agents.md): the machine-readable contract (`status`/`doctor --json`, `doctor` exit codes, and `search`'s treat-as-Read output) for automated callers, plus the [MCP server](usage/scripting-and-agents.md#mcp-server) surface (tools, schemas, instructions, job queue, refresh debounce).
 
 ## Tools
 

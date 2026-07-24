@@ -17,7 +17,7 @@ codeseekr search "where do we validate JWTs?"
 - 🧠 **Understands meaning.** It finds the right code even when your words don't match the source, by combining semantic (vector) and keyword (BM25) search.
 - 🕸️ **Graph-fused results.** Every hit comes back as the complete enclosing symbol (read from disk, not a stale snapshot), grouped by file, with who calls it, what it calls, and whether tests cover it — one search call instead of a search-then-re-read loop.
 - 📦 **Zero setup.** No `npm install`, no build, no native compiling. Install and go.
-- 🤖 **Built for agents.** It ships as a Claude Code plugin and speaks JSON for scripts.
+- 🤖 **Built for agents.** Ships as a Claude Code plugin with an MCP server and a skill. Typed tool schemas, structured readiness, and a warm persistent process for the MCP path; a Bash-skill fallback for non-MCP hosts.
 - ⚡ **Fast.** A warm model daemon keeps searches sub-second.
 
 ## Get started
