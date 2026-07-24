@@ -1,22 +1,27 @@
 #!/usr/bin/env node
 /**
- * Transcript scorer for the codeseekr skill eval.
+ * Transcript scorer for the codeseekr agent eval.
  *
- * The skill is a *prompt*, so its only real test is behavioral: run an agent on
- * a fixed task and measure how it used the tool. This script is the deterministic
- * half of that loop — it ingests an agent run transcript (the markdown format the
- * benchmark already emits, with a `[CALL N] Tool: …` log and a Duration/Tokens/
- * Tool-uses header) and computes the metrics that decide pass/fail.
+ * The MCP tool descriptions and instructions are a *prompt*, so their only real
+ * test is behavioral: run an agent on a fixed task and measure how it used the
+ * tool. This script is the deterministic half of that loop — it ingests an agent
+ * run transcript (the markdown format the benchmark already emits, with a
+ * `[CALL N] Tool: …` log and a Duration/Tokens/Tool-uses header) and computes the
+ * metrics that decide pass/fail.
  *
  * The headline metrics (duration, tokens, tool uses) tell you *whether* a run was
  * cheap. The discipline counters tell you *why*, and they are the ones that move
- * when the SKILL.md guidance lands:
+ * when the MCP guidance lands:
  *
- *   reverify     grep/cat/Read calls that re-open a file a prior codeseekr search
- *                already returned — the "search → grep → re-read" anti-pattern that
- *                made the with-codeseekr agent SLOWER than grep-only. Target → ~0.
- *   pctFull      share of codeseekr searches that used --full. Reflex --full inflates
- *                result tokens for no gain. Target ≤ 0.34.
+ *   reverify     grep/cat/Read calls that re-open a file a prior `full` search
+ *                already returned in full — the "search → grep → re-read"
+ *                anti-pattern that made the with-codeseekr agent SLOWER than
+ *                grep-only. Reading an anchor an *outline* returned is the
+ *                documented next step and is not counted. Target → ~0.
+ *   pctFull      share of codeseekr searches that asked for source. Search
+ *                defaults to an outline; full is the deliberate second step on a
+ *                narrowed query. A high share means the agent is skipping the
+ *                survey and paying for bodies it will not read. Target ≤ 0.34.
  *   maxSerialRun longest run of back-to-back codeseekr searches — proxy for serial
  *                narrow searches that should have been one fused multi-query call.
  *                Each search pays a fixed embedding round-trip. Target ≤ 2.
@@ -50,7 +55,7 @@ import { fileURLToPath } from "node:url";
 /** Absolute gates a single run must satisfy regardless of any baseline. */
 export const GATES = {
   reverifyMax: 2, // a stray confirm or two is fine; the loop is not
-  pctFullMax: 0.34, // --full is the exception, not the default
+  pctFullMax: 0.34, // source is the narrowed second step, not the opening move
   maxSerialRunMax: 2, // 3+ back-to-back searches → should have been fused
 };
 
@@ -126,6 +131,12 @@ function callTokens(call) {
   return Math.ceil((inputLen + resultLen) / 4);
 }
 
+/** Whether a search asked for source bodies (CLI `--full`, MCP `full: true`).
+ *  Only these surface code; a default search returns an outline. */
+function isFullSearch(call) {
+  return /--full\b/.test(call.input) || /"full"\s*:\s*true/.test(call.input);
+}
+
 /** Returns whether a call is a fused search (≥ 2 phrasings).
  *  CLI arm: -q present. MCP arm: queries property in JSON args. */
 function isFusedSearch(call) {
@@ -159,15 +170,18 @@ export function metrics(parsed) {
 
   const searches = tagged.filter((c) => c.kind === "cs-search");
   const csSearches = searches.length;
-  const fullSearches = searches.filter((c) => /--full\b/.test(c.input) || /"full"\s*:\s*true/.test(c.input)).length;
+  const fullSearches = searches.filter(isFullSearch).length;
   const fusedSearches = searches.filter((c) => isFusedSearch(c)).length;
 
   // Single pass: serial runs, readiness detours, re-verification, token buckets.
   // Readiness detour: an admin call (index/status/doctor/symbols) that follows a
   // FAILED cs-search (see isFailedSearch) — count each admin call in the detour
   // run plus the failed search that triggered it, once.
-  // Re-verification: once codeseekr has surfaced a file, any later grep/shell/read
-  // that touches that same basename is re-deriving what we already had.
+  // Re-verification: once codeseekr has surfaced a file's SOURCE, any later
+  // grep/shell/read that touches that same basename is re-deriving what we
+  // already had. Only `full` searches surface source — a default search returns
+  // an outline, and reading an anchor it handed back is the documented next
+  // step, not a loop. So only full searches populate `surfaced`.
   let maxSerialRun = 0;
   let run = 0;
   let readinessDetours = 0;
@@ -196,7 +210,9 @@ export function metrics(parsed) {
         otherTokens += ct;
       }
       seenSearch = true;
-      for (const b of basenames(c.result)) surfaced.add(b);
+      if (isFullSearch(c)) {
+        for (const b of basenames(c.result)) surfaced.add(b);
+      }
       continue;
     }
     run = 0;
@@ -216,7 +232,7 @@ export function metrics(parsed) {
       const touched = basenames(`${c.input}\n${c.result}`);
       if ([...touched].some((b) => surfaced.has(b))) {
         // A *targeted* Read (offset/limit/line range) of a surfaced file is exactly
-        // what the skill permits — neighboring context the chunk didn't carry. Only
+        // what the contract permits — neighboring context the block didn't carry. Only
         // a wholesale re-read (whole file, or a grep/cat) re-derives what we already
         // had, so only those count toward the loop.
         const targeted = c.kind === "read" && /\b(?:lines?|offset|limit|L)\s*\d+|:\d+(?:-\d+)?\b|\(\d+(?:-\d+)?\)/i.test(c.input) && !/\(full\)|whole file/i.test(c.input);

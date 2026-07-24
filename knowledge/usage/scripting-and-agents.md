@@ -62,9 +62,13 @@ The canonical sequence an agent follows:
 
 So a first-ever run is `search` (exit 20), `setup`, `search` (exit 30), `index`, `search`; the slow part is the one-time model download, not an error. `doctor` remains available for a full health breakdown, but isn't required before searching.
 
-Search has no separate JSON mode — its default output **is** the machine contract. It opens with a `contract` line, then a section per file (`## repo/relPath`), and under each a symbol-complete on-disk body (line-numbered like `Read`) followed by its graph as short bullet lists: `called by`, `covered by` / `no covering tests found`, `calls`, and `also defined`. A truncated block ends in an exact `Read <absPath> offset=<line>` continuation hint. Treat each block as a completed `Read`; drop `--repo` to search every indexed project. None of `status`, `doctor`, or `reindex --dry-run` load the model, so they're cheap to poll.
+Search has no separate JSON mode — its default output **is** the machine contract. It opens with a `contract` line, then a section per file (`## repo/relPath`), and under each a block header carrying the symbol, a whole `repo/path:line` anchor, the kind and the line span, followed by its graph as short bullet lists: `called by`, `covered by` / `no covering tests found`, `calls`, and `also defined`.
 
-> The Claude Code plugin bundles a **skill** that encodes exactly this runbook (CLI resolution, the global-data-dir convention, and the search-first branch). It also ships an **MCP server** (see below) that exposes codeseekr tools via the Model Context Protocol. See [Claude Code Integration](../plugin/claude-code-integration.md).
+By default that header is the whole block — an **outline**, no source, and the contract line says so. Pass `--full` (MCP: `full: true`) to attach each symbol's verbatim on-disk body, line-numbered like `Read`; then the contract becomes the strict one and a truncated block ends in an exact `Read <absPath> offset=<line>` continuation hint. Read the `contract` line rather than assuming: it is the difference between "you have locations" and "treat each block as a completed `Read`".
+
+Drop `--repo` to search every indexed project. None of `status`, `doctor`, `symbols`, or `reindex --dry-run` load the model, so they're cheap to poll.
+
+> The Claude Code plugin ships an **MCP server** (see below) that exposes codeseekr tools via the Model Context Protocol. That is the agent interface; the CLI documented here is for humans and scripts. See [Claude Code Integration](../plugin/claude-code-integration.md).
 
 ## MCP server
 
@@ -74,11 +78,11 @@ Codeseekr also ships an MCP stdio server (`codeseekr mcp`) that exposes five too
 
 | Tool | Backs onto | Annotations | Notes |
 |---|---|---|---|
-| `search` | `searchFused` | `readOnlyHint` | `query` + `queries[]` (schema-native fusion), `repos[]`, `limit`, `mode`, `full`. Debounced auto-refresh inside. Readiness failure returns `isError: true` with `{ error, code, next }` payload. |
+| `search` | `searchFused` | `readOnlyHint` | `query` + `queries[]` (schema-native fusion), `repos[]`, `limit`, `mode`, `full` (off = outline, no source). Debounced auto-refresh inside. Readiness failure returns `isError: true` with `{ error, code, next }` payload. |
 | `index` | `indexRepo` / `reindexAll` | `idempotentHint` | `paths[]` or `repos[]`, `force`, `structuralOnly`, `skipExts`, `excludes`. Runs through the server's job queue. |
 | `status` | `statusReport` | `readOnlyHint` | No model load. |
 | `doctor` | `doctor()` | `readOnlyHint` | `code` is a field, not an exit code. |
-| `symbols` | `symbols()` | `readOnlyHint` | Structural orientation with no model load. |
+| `symbols` | `symbols()` | `readOnlyHint` | Structural orientation with no model load — the cheapest call. Mirrored by the `codeseekr symbols` CLI command. |
 
 ### Server behavior
 
@@ -114,4 +118,4 @@ The MCP server is declared inline in `.claude-plugin/plugin.json` and launches a
 }
 ```
 
-The server defaults to the shared `~/.codeseekr` data dir. No env is needed: `${CLAUDE_PLUGIN_ROOT}` is expanded by the plugin loader. During the eval period, the MCP server and the skill coexist — the MCP tools are preferred when present, and the skill serves as a fallback for non-MCP hosts.
+The server defaults to the shared `~/.codeseekr` data dir. No env is needed: `${CLAUDE_PLUGIN_ROOT}` is expanded by the plugin loader. The MCP server is the only agent-facing surface: its tool schemas and `INSTRUCTIONS` carry the guidance, so there is nothing extra to install or keep in sync.

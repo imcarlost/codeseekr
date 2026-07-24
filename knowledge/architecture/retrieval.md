@@ -57,13 +57,13 @@ repo** and returns the results grouped by repo (`RepoResults[]`), each with its 
 `limit` budget. `searchPerRepo` handles the single-query case; `searchMultiPerRepo`
 handles multi-query (`-q`) — it embeds all queries once and reuses them across every
 repo pass. `cli.ts` routes any `--repo a b …` search (with or without `-q`) through
-these, so batching repos into one call — which the skill encourages — always returns
+these, so batching repos into one call — which the MCP guidance encourages — always returns
 a balanced set instead of forcing a follow-up per-repo search.
 
 A single repo (or the all-repos case, when `--repo` is omitted) still uses the flat
 fused path (`search` / `searchMulti`), where there is nothing to starve.
 
-> This starvation was caught by the skill eval's `maxSerialRun` counter: a fused
+> This starvation was caught by the agent eval's `maxSerialRun` counter: a fused
 > `--repo android-mach iOS-mach` search returned android-only hits, forcing a
 > separate iOS search. See [benchmarking](../tools/benchmarking.md).
 

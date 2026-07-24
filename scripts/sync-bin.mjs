@@ -4,10 +4,10 @@
  *
  * Distribution model: this repo IS the Claude Code plugin (the marketplace entry
  * uses `"source": "."`). Installing the plugin clones this repo, so whatever is
- * committed here is what the user runs. The plugin's skill invokes
- * `node ${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js`, so bin/ must be present and
- * current. The husky pre-commit hook runs this script and `git add bin` so the
- * committed bin/ can never drift from src/.
+ * committed here is what the user runs. The plugin manifest starts the MCP
+ * server with `node ${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js mcp`, so bin/ must be
+ * present and current. The husky pre-commit hook runs this script and
+ * `git add bin` so the committed bin/ can never drift from src/.
  *
  * Layout produced (relative to repo root):
  *   bin/codeseekr.js     esbuild output (CLI entry, shebang)

@@ -26,13 +26,13 @@ Operating codeseekr from the terminal.
 
 ## Tools
 
-- [Benchmarking](tools/benchmarking.md): the codeseekr-vs-grep test-bench protocol (token/quality/time, blind judge), plus the automated skill eval (`eval/`) that gates SKILL.md on tool-use discipline.
+- [Benchmarking](tools/benchmarking.md): the codeseekr-vs-grep test-bench protocol (token/quality/time, blind judge), plus the automated agent eval (`eval/`) that gates the MCP guidance on tool-use discipline.
 
 ## Claude Code plugin
 
 How codeseekr ships and runs as a plugin.
 
-- [Claude Code Integration](plugin/claude-code-integration.md): installing the plugin, the bundled skill, the `SessionStart` hook, and CLI resolution.
+- [Claude Code Integration](plugin/claude-code-integration.md): installing the plugin, the bundled MCP server, the `SessionStart` hook, and CLI resolution.
 - [Distribution & `bin/`](plugin/distribution-and-bin.md): why the prebuilt CLI is committed, and the Node ABI constraint.
 
 ## Contributing

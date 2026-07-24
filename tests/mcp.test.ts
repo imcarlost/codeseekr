@@ -10,7 +10,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { Codeseekr } from "../src/index.js";
 import { createServer } from "../src/mcp/server.js";
-import { INSTRUCTIONS } from "../src/mcp/tools.js";
+import { INSTRUCTIONS, formatSymbols } from "../src/mcp/tools.js";
+import type { StoredSymbol } from "../src/types.js";
 import { formatFused } from "../src/format.js";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -62,11 +63,12 @@ async function makeIndexedSeekr(): Promise<{ seekr: Codeseekr; proj: string }> {
 
 // --- Handshake tests (no runtime) ---
 
-test("MCP: handshake returns instructions containing the treat-as-Read contract", async () => {
+test("MCP: handshake returns instructions containing both output contracts", async () => {
   const { client } = await connectPair();
   const instructions = client.getInstructions();
   assert.ok(instructions, "server should send instructions at handshake");
   assert.match(instructions!, /Treat each block as a Read/);
+  assert.match(instructions!, /Outline first, source second/);
   assert.match(instructions!, /queries\[\]/);
 
   const serverInfo = client.getServerVersion();
@@ -114,11 +116,15 @@ test("MCP: tools/list returns exactly the five locked tools", async () => {
 
 test("MCP: instructions string is non-empty and contains key contract phrases", () => {
   assert.ok(INSTRUCTIONS.length > 0);
-  assert.match(INSTRUCTIONS, /Pick the right tool/);
-  assert.match(INSTRUCTIONS, /search-first/i);
+  assert.match(INSTRUCTIONS, /Pick by question shape/);
+  assert.match(INSTRUCTIONS, /Readiness/i);
   assert.match(INSTRUCTIONS, /queries\[\]/);
   assert.match(INSTRUCTIONS, /treat each block/i);
   assert.match(INSTRUCTIONS, /Read you have already performed/);
+  // Both halves of the two-contract split must survive any rewrite: the
+  // outline-first workflow, and the warning not to describe unread code.
+  assert.match(INSTRUCTIONS, /Outline first, source second/);
+  assert.match(INSTRUCTIONS, /do NOT describe what a symbol does/);
 });
 
 test("MCP: instructions string is ≤ 600 tokens by chars/4 estimator", () => {
@@ -191,12 +197,24 @@ test("MCP: index a fixture repo and search it", { skip: !nativeOK }, async () =>
   assert.match(idxText, /indexed/);
   assert.match(idxText, /chunks:/);
 
-  // Search
+  // Search — default is the outline: anchors, no source, outline contract.
   const result = await client.callTool({ name: "search", arguments: { query: "alphaOmega", mode: "keyword" } });
   const text = textOf(result);
   assert.match(text, /alphaOmega/);
-  assert.match(text, /Treat each block as a Read/);
+  assert.match(text, /Outline only/);
+  assert.match(text, /alpha\.ts:1/, "block header carries a whole file:line anchor");
+  assert.doesNotMatch(text, /```/, "outline must not emit code fences");
   assert.equal(result.isError, undefined, "search should not be an error");
+
+  // full=true swaps in the treat-as-Read contract and the bodies it describes.
+  const fullResult = await client.callTool({
+    name: "search",
+    arguments: { query: "alphaOmega", mode: "keyword", full: true },
+  });
+  const fullText = textOf(fullResult);
+  assert.match(fullText, /Treat each block as a Read/);
+  assert.match(fullText, /```/, "full must emit code fences");
+  assert.equal(fullResult.isError, undefined, "full search should not be an error");
 });
 
 test("MCP: search output is byte-identical to the CLI contract renderer", { skip: !nativeOK }, async () => {
@@ -320,4 +338,38 @@ test("MCP: bundled bin/codeseekr.js mcp answers an initialize handshake", { skip
   assert.equal(msg.result?.serverInfo?.name, "codeseekr", "bundle should answer initialize with serverInfo");
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   assert.equal(msg.result?.serverInfo?.version, pkg.version, "bundle serverInfo.version must match package.json");
+});
+
+// --- formatSymbols: shared by the MCP tool and the `symbols` CLI ------------
+
+const symFixture = (over: Partial<StoredSymbol> = {}): StoredSymbol =>
+  ({
+    id: 1,
+    repoId: 1,
+    repoName: "api",
+    name: "verifyJwt",
+    namePath: "AuthService.verifyJwt",
+    kind: "method",
+    language: "typescript",
+    relPath: "src/auth.ts",
+    absPath: "/tmp/api/src/auth.ts",
+    startLine: 10,
+    endLine: 20,
+    signature: "async verifyJwt(token: string)",
+    ...over,
+  }) as StoredSymbol;
+
+test("formatSymbols: rows lead with a repo-qualified anchor", () => {
+  // Without the repo prefix a row is ambiguous the moment two repos are indexed
+  // — the same symbol name legitimately exists in both.
+  const out = formatSymbols([symFixture(), symFixture({ repoName: "web", relPath: "app/auth.ts" })]);
+  assert.match(out, /2 symbols:/);
+  assert.match(out, /AuthService\.verifyJwt \(method\) — api\/src\/auth\.ts:10-20/);
+  assert.match(out, /AuthService\.verifyJwt \(method\) — web\/app\/auth\.ts:10-20/);
+  assert.match(out, /async verifyJwt\(token: string\)/);
+});
+
+test("formatSymbols: a single-line symbol renders one line, and empty is explicit", () => {
+  assert.match(formatSymbols([symFixture({ endLine: 10 })]), /api\/src\/auth\.ts:10$/m);
+  assert.equal(formatSymbols([]), "No symbols found.");
 });

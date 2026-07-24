@@ -28,7 +28,7 @@ From inside Claude Code:
 /plugin install codeseekr@mach-marketplace     # install the plugin
 ```
 
-No npm, no compile step: installing the plugin clones the repo and the prebuilt CLI is immediately on disk. Then just ask the agent to find something; it indexes the project on first use and searches it. The full mechanics (skill, hook, CLI resolution) live in [Claude Code Integration](plugin/claude-code-integration.md).
+No npm, no compile step: installing the plugin clones the repo and the prebuilt CLI is immediately on disk. Then just ask the agent to find something; it indexes the project on first use and searches it. The full mechanics (MCP server, hook, CLI resolution) live in [Claude Code Integration](plugin/claude-code-integration.md).
 
 ## Use the CLI directly
 

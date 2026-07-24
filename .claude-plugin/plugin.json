@@ -1,6 +1,6 @@
 {
   "name": "codeseekr",
-  "description": "Local-first semantic code search for AI agents. Ships a skill that drives the codeseekr CLI (AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, native MLX embeddings on Apple Silicon) so Claude can index and search one or many repos in natural language, fully on-device.",
+  "description": "Local-first semantic code search for AI agents. Ships an MCP server (AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, native MLX embeddings on Apple Silicon) so Claude can index and search one or many repos in natural language, fully on-device.",
   "version": "0.12.1",
   "author": {
     "name": "bcilabs"
@@ -11,7 +11,7 @@
   "keywords": [
     "code-search",
     "semantic-search",
-    "skill",
+    "mcp",
     "cli",
     "embeddings",
     "mlx",

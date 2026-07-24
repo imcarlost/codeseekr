@@ -11,8 +11,9 @@
  *
  * Metrics per arm:
  *   - latency (ms): p50 / p95, cold-start first-query latency
- *   - fixed tax: MCP = tokenized tools/list schemas + instructions;
- *     CLI = tokenized SKILL.md (chars/4 estimator, relative)
+ *   - fixed tax: MCP = tokenized tools/list schemas + instructions, paid once
+ *     per agent session (chars/4 estimator, relative). The CLI preloads no
+ *     prompt, so its fixed tax is 0.
  *   - per-call byte overhead: request bytes in, result bytes out
  *
  * Parity gates (failure blocks ship, exit 1):
@@ -416,18 +417,24 @@ async function main() {
 
   // ── Fixed tax ─────────────────────────────────────────────────────────────
 
-  // MCP: tokenized tools/list schemas + instructions. CLI: tokenized SKILL.md
-  // (the fixed context the cli-skill arm pays per the eval protocol).
+  // MCP is the agent surface, so its fixed tax is the only one that lands in
+  // every agent's context before a single query runs — schemas + instructions,
+  // paid per session. The CLI arm carries no fixed prompt tax: it is driven by
+  // a human or a script, neither of which preloads a prompt.
   const { TOOLS, INSTRUCTIONS } = await import(pathToFileURL(path.join(repoRoot, "dist", "mcp", "tools.js")));
-  const skillPath = path.join(repoRoot, "skills", "codeseekr", "SKILL.md");
-  const skillTokens = Math.ceil(fs.readFileSync(skillPath, "utf8").length / 4);
-  const mcpFixedTax = Math.ceil((JSON.stringify(TOOLS).length + INSTRUCTIONS.length) / 4);
+  const schemaTokens = Math.ceil(JSON.stringify(TOOLS).length / 4);
+  const instructionTokens = Math.ceil(INSTRUCTIONS.length / 4);
+  const mcpFixedTax = schemaTokens + instructionTokens;
   report.fixedTax = {
     mcp: mcpFixedTax,
-    cli: skillTokens,
-    note: "chars/4 estimator, relative; MCP = tools/list schemas + instructions, CLI = SKILL.md",
+    mcpSchemas: schemaTokens,
+    mcpInstructions: instructionTokens,
+    cli: 0,
+    note: "chars/4 estimator, relative; MCP = tools/list schemas + instructions (per session); CLI preloads nothing",
   };
-  console.log(`Fixed tax: MCP ${mcpFixedTax} tokens (schemas + instructions), CLI ${skillTokens} tokens (SKILL.md)\n`);
+  console.log(
+    `Fixed tax: MCP ${mcpFixedTax} tokens (${schemaTokens} schemas + ${instructionTokens} instructions), CLI 0\n`,
+  );
 
   // ── Per-call byte overhead ────────────────────────────────────────────────
 

@@ -176,8 +176,7 @@ FORBIDDEN from `grep`, `rg`, `find -name`, the `Grep` tool, `Glob`, or `Bash`
 for searching.
 ```
 
-An optional fourth arm, `mcp` (instructions-only, no SKILL.md), tests whether the
-MCP schema surface alone produces the same quality with fewer tokens. The scorer
+The `codeseekr` arm drives the MCP server — the shipped agent surface. The scorer
 classifies `mcp__codeseekr__search` as `cs-search` and
 `mcp__codeseekr__{index,status,doctor,symbols}` as `cs-admin`, with a token-bucket
 decomposition per call.
@@ -254,19 +253,25 @@ a grep-favorable control can't show this.
 
 ---
 
-## 9. Automated skill eval (`eval/`)
+## 9. Automated agent eval (`eval/`)
 
 The protocol above measures **codeseekr vs grep**. A second, lighter-weight harness
 under `eval/` measures something different: **how disciplined an agent is when it
-uses the skill** — the regression guard for `skills/codeseekr/SKILL.md`. Where §1–8
-need fresh agents and a blind judge, this scores a single agent run transcript
-deterministically, so it can gate SKILL.md changes in CI.
+uses codeseekr** — the regression guard for the MCP tool schemas and `INSTRUCTIONS`
+in `src/mcp/tools.ts`. Where §1–8 need fresh agents and a blind judge, this scores a
+single agent run transcript deterministically, so it can gate guidance changes in CI.
 
 **Why it exists.** A benchmark once showed the with-codeseekr agent running *slower
 and more expensive* than grep-only — codeseekr had become an orientation step layered
 on top of the usual grep+read sweep (search → grep → re-read the same files), plus
 reflex `--full` and serial unfused searches. The headline cost numbers said *that* it
-was bad; these counters say *why*, and they move when the SKILL guidance lands.
+was bad; these counters say *why*, and they move when the guidance lands.
+
+That regression recurred on a two-repo comparison task (167k tokens / 258s vs grep's
+129k / 202s for an equivalent answer), which is what drove `search` to return an
+**outline** by default. Note the counter semantics that follow from it: `reverify`
+only fires against files a **`--full`** search already returned in full — reading an
+anchor the outline handed back is the documented next step, not a loop.
 
 **What it scores** (`eval/score.mjs`, from a transcript's `[CALL n]` log + the
 `Duration`/`Tokens`/`Tool uses` header):

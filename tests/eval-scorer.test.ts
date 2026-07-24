@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 // @ts-expect-error — plain ESM script, no types
 import { parseTranscript, classify, metrics, gate, compare, MCP_TOKEN_MARGIN } from "../eval/score.mjs";
 
-// The scorer is the deterministic half of the skill eval, so it needs its own
+// The scorer is the deterministic half of the agent eval, so it needs its own
 // guard: these tests pin parsing + the discipline counters against small synthetic
-// transcripts that reproduce the exact patterns the SKILL.md changes target.
+// transcripts that reproduce the exact patterns the MCP guidance targets.
 
 // A "bad" run: 4 serial unfused searches, reflex --full, and the search→re-read
 // loop (grep + Read of files codeseekr already surfaced).

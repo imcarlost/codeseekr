@@ -10,6 +10,7 @@ import type { IndexResult, IndexProgress, SearchMode } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
 import { formatFused } from "./format.js";
+import { formatSymbols } from "./mcp/tools.js";
 import {
   supportsColor,
   style,
@@ -177,13 +178,13 @@ program
 
 program
   .command("search")
-  .description("Graph-fused semantic search: symbol-complete bodies grouped by file, with callers, callees, and test coverage per hit.")
+  .description("Graph-fused semantic search: an outline of matching symbols grouped by file, with anchors, callers, callees, and test coverage per hit. Add --full for source.")
   .argument("<query...>", "natural-language or keyword query")
   .option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5)
   .option("-r, --repo <names...>", "restrict to these repo names")
   .option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev: string[]) => [...prev, v], [] as string[])
   .option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid")
-  .option("--full", "exhaustive view: uncap block bodies and lift the caller/callee/definition caps (default: bodies truncate at the configured cap with a continuation hint, graph refs are capped)")
+  .option("--full", "attach verbatim source to every block and lift the caller/callee/definition caps (default: outline only — symbol, anchor and call graph, no source; bodies truncate at the configured cap with a continuation hint)")
   .option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)")
   .option("--no-refresh", "skip the automatic incremental index refresh before searching")
   .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; query: string[]; mode: string; full?: boolean; debug?: boolean; refresh?: boolean }) => {
@@ -478,6 +479,39 @@ program
         ["Data dir", style.dim(seekr.config.dataDir)],
       );
       for (const line of kvRows(rows)) console.log(line);
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
+  .command("symbols")
+  .description("List indexed symbols by name, kind, path or language. Structural only: no model load, no embedding round-trip — the cheap way to locate a symbol you can already name.")
+  .argument("[pattern]", "exact leaf name or namePath; include % for SQL LIKE (e.g. 'handle%'). Omit to list everything.")
+  .option("-r, --repo <names...>", "restrict to these repo names")
+  .option("-k, --kind <kind>", "filter by symbol kind (function, method, class, interface, …)")
+  .option("-l, --language <lang>", "filter by language")
+  .option("-p, --path-glob <glob>", "GLOB pattern on the repo-relative path (e.g. '*/src/*', '*.kt')")
+  .option("-n, --limit <n>", "max results", (v) => parseInt(v, 10), 50)
+  .option("--json", "output the raw symbol rows as JSON")
+  .action((pattern: string | undefined, opts: { repo?: string[]; kind?: string; language?: string; pathGlob?: string; limit: number; json?: boolean }) => {
+    const seekr = makeCodeseekr();
+    try {
+      const symbols = seekr.symbols(pattern, {
+        repos: opts.repo,
+        kind: opts.kind,
+        language: opts.language,
+        pathGlob: opts.pathGlob,
+        limit: opts.limit,
+      });
+      if (opts.json) {
+        console.log(JSON.stringify(symbols, null, 2));
+        return;
+      }
+      // Same anchor-first row as the MCP tool: one surface, both transports.
+      console.log(formatSymbols(symbols));
+    } catch (err) {
+      fail((err as Error).message);
     } finally {
       seekr.close();
     }

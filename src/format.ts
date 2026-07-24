@@ -58,16 +58,21 @@ export function formatPerRepoResults(
  * Render a fused search result. Two distinct renderings share the same data:
  *
  * - `color: false` (pipes, tests, agents) — the **output contract**: the dim
- *   boilerplate line, a size summary, then symbol-complete bodies as Markdown
- *   (`## file`, `### symbol`, language-tagged code fences with a line-number
- *   gutter). This layout is byte-identical to what agents consume and must not
- *   drift; "treat each block as a Read" is literal.
+ *   boilerplate line, a size summary, then blocks as Markdown (`## file`,
+ *   `### symbol`, and under `full` language-tagged code fences with a
+ *   line-number gutter). This layout is byte-identical to what agents consume
+ *   and must not drift; under `full`, "treat each block as a Read" is literal.
  *
  * - `color: true` (interactive TTY) — a **human dashboard** that drops the raw
  *   Markdown syntax (no literal `##`/`###`/```` ``` ````) in favor of the same
  *   visual vocabulary as the indexing dashboard: `›` arrows, dim `·`
  *   separators, cyan repo accents, bold symbol names, and a fence-free
  *   line-number gutter. Denser and easier to scan; never fed to an agent.
+ *
+ * Every block leads with a whole `repo/path:line` anchor rather than a bare
+ * line range. Composing that anchor from the file header was work the reader
+ * had to redo per block, and readers that skipped it cited unfalsifiable
+ * ranges — so the renderer pays the handful of tokens and emits it outright.
  *
  * In both, 1-hop graph refs render as short bullet lists (one ref per line,
  * never comma run-ons) and locations inside the block's own file collapse to
@@ -86,7 +91,8 @@ function formatFusedPlain(res: FusedResult): string {
   if (res.degraded) head.push(c.yellow(`[degraded: ${res.degraded}] ${res.hint ?? ""}`));
   head.push(
     c.dim(
-      `${blockCount} ${plural(blockCount, "block")} across ${res.files.length} ${plural(res.files.length, "file")}`,
+      `${blockCount} ${plural(blockCount, "block")} across ${res.files.length} ${plural(res.files.length, "file")}` +
+        ` · ${res.outline ? "outline" : "full"}`,
     ),
   );
 
@@ -95,14 +101,25 @@ function formatFusedPlain(res: FusedResult): string {
     for (const b of f.blocks) {
       lines.push("");
       lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
-      lines.push(c.dim(`${b.language} ${b.kind} · lines ${b.startLine}-${b.endLine}`));
-      lines.push(numberedFence(b.body, b.language, b.startLine, c));
+      lines.push(c.dim(`${anchor(f, b)} · ${b.language} ${b.kind} · ${span(b)}`));
+      if (b.body !== undefined) lines.push(numberedFence(b.body, b.language, b.startLine, c));
       if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
       lines.push(...formatBlockRefs(b, f, c, false));
     }
     return lines.join("\n");
   });
   return [head.join("\n"), ...sections].join("\n\n");
+}
+
+/** Whole `repo/path:line` anchor — copy-pasteable, no composition required. */
+function anchor(f: FusedFileGroup, b: FusedBlock): string {
+  return `${f.repo}/${f.relPath}:${b.startLine}`;
+}
+
+/** `lines A-B (N lines)`, or just the line when the block is one line long. */
+function span(b: FusedBlock): string {
+  const n = b.endLine - b.startLine + 1;
+  return n === 1 ? `line ${b.startLine}` : `lines ${b.startLine}-${b.endLine} (${n} lines)`;
 }
 
 /** Interactive TTY rendering: a scannable dashboard, no raw Markdown syntax. */
@@ -113,8 +130,13 @@ function formatFusedPretty(res: FusedResult): string {
 
   const head: string[] = [
     `${c.cyan(c.bold("codeseekr"))}${dot}${c.bold(String(blockCount))} ${c.dim(plural(blockCount, "block"))}` +
-      `${dot}${c.bold(String(res.files.length))} ${c.dim(plural(res.files.length, "file"))}`,
-    c.dim("verbatim on-disk source — each block is a Read already performed"),
+      `${dot}${c.bold(String(res.files.length))} ${c.dim(plural(res.files.length, "file"))}` +
+      `${dot}${c.dim(res.outline ? "outline" : "full")}`,
+    c.dim(
+      res.outline
+        ? "symbol map only — no source; Read an anchor or re-run with --full"
+        : "verbatim on-disk source — each block is a Read already performed",
+    ),
   ];
   if (res.degraded) head.push(c.yellow(`${GLYPH.warn} degraded: ${res.degraded} ${res.hint ?? ""}`.trimEnd()));
 
@@ -126,9 +148,10 @@ function formatFusedPretty(res: FusedResult): string {
       lines.push("");
       lines.push(
         `  ${c.bold(b.symbol ?? "(top-level)")}${dot}` +
-          `${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`L${b.startLine}-${b.endLine}`)}`,
+          `${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}` +
+          `${dot}${c.dim(span(b))}`,
       );
-      lines.push(numberedBody(b.body, b.startLine, c));
+      if (b.body !== undefined) lines.push(numberedBody(b.body, b.startLine, c));
       if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
       lines.push(...formatBlockRefs(b, f, c, true));
     }

@@ -17,7 +17,7 @@ codeseekr search "where do we validate JWTs?"
 - 🧠 **Understands meaning.** It finds the right code even when your words don't match the source, by combining semantic (vector) and keyword (BM25) search.
 - 🕸️ **Graph-fused results.** Every hit comes back as the complete enclosing symbol (read from disk, not a stale snapshot), grouped by file, with who calls it, what it calls, and whether tests cover it — one search call instead of a search-then-re-read loop.
 - 📦 **Zero setup.** No `npm install`, no build, no native compiling. Install and go.
-- 🤖 **Built for agents.** Ships as a Claude Code plugin with an MCP server and a skill. Typed tool schemas, structured readiness, and a warm persistent process for the MCP path; a Bash-skill fallback for non-MCP hosts.
+- 🤖 **Built for agents.** Ships as a Claude Code plugin with an MCP server — the single agent interface. Typed tool schemas, structured readiness, and a warm persistent process. Search returns an outline by default (anchors + call graph, no source); ask for bodies only where they matter.
 - ⚡ **Fast.** A warm model daemon keeps searches sub-second.
 
 ## Get started
@@ -41,7 +41,9 @@ alias codeseekr='node "$PWD/codeseekr/bin/codeseekr.js"'
 
 codeseekr setup                          # one-time: provision the model
 codeseekr index ~/work/api               # index a repo (incremental on re-run)
-codeseekr search "retry logic" -k 5 --repo api
+codeseekr search "retry logic" -k 5 --repo api   # outline: anchors + call graph
+codeseekr search "retry logic" --repo api --full # same hits, with source attached
+codeseekr symbols retryWithBackoff --repo api    # name you already know: no model load
 ```
 
 Re-running `index` is always safe; only changed files are re-embedded, and change detection trusts a file's `(mtime, size)` stat pair so a no-op run never re-reads unchanged content. `search` also refreshes the index automatically before answering (incremental, near-free when nothing changed; opt out with `--no-refresh`), so results are never stale. Large repos with many file types you don't need (generated code, test fixtures, platform-specific files) can be slimmed with `--skip-ext`:
@@ -86,7 +88,9 @@ The model maps each input to a fixed-length vector, and it learns to place relat
 
 **6. The two result lists are fused into one.** A step called *RRF fusion* (Reciprocal Rank Fusion) takes both ranked lists and combines them, so a chunk that scored well on either search rises to the top. That's what *hybrid* means: you get the meaning-matching of dense search and the exact-match precision of sparse search in a single ranked, de-duplicated result list. A question like *"how is rate limiting configured?"* benefits from both, dense search finds the throttling logic by concept, while sparse search locks onto the literal `rateLimit` config key. When several repos are in scope, fusion is balanced per repo, so a large codebase can't drown out a small one.
 
-**7. Hits come back whole, with their neighborhood.** Each top hit is resolved to its enclosing symbol and returned as the complete function or class, read verbatim from the file on disk, grouped by file. The structural index annotates every block with its callers, its callees (resolved conservatively; ambiguous ones are marked external), other definitions of the same name, and test coverage. The output opens with a contract — *treat each block as a Read you have already performed* — so an agent answers from the search result instead of re-opening files it already has.
+**7. Hits come back as a map, and you ask for the parts you need.** Each top hit is resolved to its enclosing symbol and returned with a copy-pasteable `repo/path:line` anchor, grouped by file. The structural index annotates every block with its callers, its callees (resolved conservatively; ambiguous ones are marked external), other definitions of the same name, and test coverage.
+
+By default that's all you get — an **outline**, no source, typically a half to a fifth the tokens. Survey with it, then pull code only where it's load-bearing: re-run the narrowed query with `--full` to attach each symbol verbatim from disk, or just `Read` an anchor. Under `--full` the output opens with a stricter contract — *treat each block as a Read you have already performed* — so an agent answers from the search result instead of re-opening files it already has.
 
 ## Learn more
 
@@ -97,6 +101,6 @@ The full story lives in the **[knowledge base](knowledge/INDEX.md)**: architectu
 - [CLI Reference](knowledge/usage/cli-reference.md): every command and flag
 - [Configuration](knowledge/usage/configuration.md): config files and environment variables
 - [Scripting and Agents](knowledge/usage/scripting-and-agents.md): machine-readable output (`status`/`doctor --json`, and `search`'s treat-as-Read blocks) and `doctor` exit codes
-- [Claude Code Integration](knowledge/plugin/claude-code-integration.md): how the plugin, skill, and hook fit together
+- [Claude Code Integration](knowledge/plugin/claude-code-integration.md): how the plugin, MCP server, and hook fit together
 - [Building from Source](knowledge/contributing/building-from-source.md): for contributors
 

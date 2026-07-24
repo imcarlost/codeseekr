@@ -17,46 +17,36 @@ From inside Claude Code:
 
 ## What's in the plugin
 
-- **The committed CLI** (`bin/codeseekr.js` and friends): the same binary you'd run standalone.
-- **A skill** (`skills/codeseekr/SKILL.md`): teaches the agent the full runbook: resolve the CLI, keep one global index, then search (which self-reports readiness, so `doctor` is only a fallback).
 - **An MCP server**: declared inline in `plugin.json`, exposes codeseekr tools via the Model Context Protocol. Typed schemas (no flag parsing), structured errors (no exit codes), persistent process (warm store + parsers). The server launches automatically via `node ${CLAUDE_PLUGIN_ROOT}/bin/codeseekr.js mcp`. See [MCP Server](../usage/scripting-and-agents.md#mcp-server) for the full tool surface.
+- **The committed CLI** (`bin/codeseekr.js` and friends): the same binary you'd run standalone, for humans and scripts.
 - **A `SessionStart` hook** (`hooks/hooks.json`): exposes the CLI at a stable path on every session.
 
-## MCP server and skill coexistence
+## MCP is the agent interface
 
-During the eval period, the MCP server and the skill coexist:
+Agents talk to codeseekr through the MCP server, and only through it. There is no
+bundled skill: the tool schemas and the `INSTRUCTIONS` string in
+`src/mcp/tools.ts` carry all the guidance an agent needs, so there is exactly one
+place to change behavior and nothing to keep in sync.
 
-- **MCP tools** are preferred when the host supports MCP (schema-native fusion, warm process, structured readiness).
-- **The skill** serves as a fallback for non-MCP hosts and remains the primary guidance for the CLI surface.
+This also means the guidance is paid for once per session as the MCP fixed tax
+(schemas + instructions, ~1.8k tokens by the chars/4 estimator) rather than
+re-read per invocation. `npm run bench:transport` reports that number.
 
 ## The `SessionStart` hook and stable launcher
 
-Claude Code does **not** put `codeseekr` on `PATH` by default, and it does **not** export `${CLAUDE_PLUGIN_ROOT}` into the shell. So the skill can't rely on the env var to find the CLI. The `SessionStart` hook solves this by installing a tiny launcher at a predictable location, **`~/.codeseekr/bin/codeseekr`**, that execs the bundled `bin/codeseekr.js`. It then symlinks that launcher into the first writable `PATH` dir it finds (`~/.local/bin`, then `~/bin`), so a bare **`codeseekr`** command works in the shell. Every session refreshes both, so the launcher always points at the current plugin version.
+Claude Code does **not** put `codeseekr` on `PATH` by default, and it does **not** export `${CLAUDE_PLUGIN_ROOT}` into the shell. The MCP server doesn't care — the plugin manifest launches it by absolute path — but a human who wants to run `codeseekr setup` or `status` by hand does. The `SessionStart` hook installs a tiny launcher at a predictable location, **`~/.codeseekr/bin/codeseekr`**, that execs the bundled `bin/codeseekr.js`. It then symlinks that launcher into the first writable `PATH` dir it finds (`~/.local/bin`, then `~/bin`), so a bare **`codeseekr`** command works in the shell. Every session refreshes both, so the launcher always points at the current plugin version.
 
 The bare command matters for permissions: with `codeseekr` on `PATH`, the user can auto-approve every call by allowlisting **`Bash(codeseekr:*)`** once, instead of approving each invocation.
 
-## How the skill resolves the CLI
+If the launcher is missing, the plugin isn't installed correctly and the fix is to reinstall it, never to `npm install` or build anything.
 
-The skill resolves the command once, in priority order, and reuses it:
-
-1. **`command -v codeseekr` succeeds**: use the bare `codeseekr`. This is the normal case (the hook symlinked it onto `PATH`) and it matches the `Bash(codeseekr:*)` permission.
-2. **`~/.codeseekr/bin/codeseekr` exists**: the shim is present but not on `PATH`; symlink it onto `PATH`, then use it.
-3. **The hook hasn't run yet** (e.g. you installed the plugin in this very session): locate the bundled CLI directly, then install the stable launcher and `PATH` symlink for next time.
-
-Step 3 is fiddly for two reasons the skill handles explicitly:
-
-- **Plugin dirs are usually symlinks.** Hosts install the plugin behind a symlinked directory, and a plain `find` won't descend into a symlinked dir, so the skill passes `-L` to follow symlinks.
-- **The root differs by host.** Claude Code uses `~/.claude/plugins`; some hosts export `${CLAUDE_PLUGIN_ROOT}` or install elsewhere. The skill probes known roots in order and stops at the first hit.
-
-If nothing is found, the plugin isn't installed correctly and the fix is to reinstall it, never to `npm install` or build anything.
-
-## Conventions the skill follows
+## Conventions
 
 - **One global index for all projects.** The CLI defaults its data dir to `$HOME/.codeseekr`, so every project is a repo under a single index, provisioning the venv + model once rather than per project. No `CODESEEKR_DATA_DIR` export is needed.
-- **One repo per project, named by its folder.** `index .` registers under the directory basename; searches scope to it with `--repo <basename>` so results don't bleed across projects.
-- **Machine-readable output:** `--json` on `status`, `doctor`, and `reindex --dry-run`. `search` needs no such flag — its default output is already the agent contract (each block is a verbatim on-disk Read).
+- **One repo per project, named by its folder.** `index .` registers under the directory basename; searches scope to it with `repos`/`--repo <basename>` so results don't bleed across projects.
+- **Machine-readable output:** `--json` on `status`, `doctor`, `symbols`, and `reindex --dry-run`. `search` needs no such flag — its default output is already the agent contract.
 
-The runbook the skill drives is the same one documented in [Scripting & Agents](../usage/scripting-and-agents.md).
+The runbook is documented in [Scripting & Agents](../usage/scripting-and-agents.md).
 
 ## Not using Claude Code?
 

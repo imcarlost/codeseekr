@@ -1,14 +1,22 @@
-# codeseekr skill eval
+# codeseekr agent eval
 
-The skill is a prompt, so it can't be unit-tested — its only real test is whether
-an agent following it uses the tool efficiently. This harness makes that
-measurable and repeatable so SKILL.md changes don't silently regress.
+Agents drive codeseekr through the MCP server, and the tool schemas plus
+`INSTRUCTIONS` in `src/mcp/tools.ts` are a prompt — so they can't be unit-tested.
+Their only real test is whether an agent following them uses the tool
+efficiently. This harness makes that measurable and repeatable so guidance
+changes don't silently regress.
 
 It exists because of a concrete failure: in a benchmark, the **with-codeseekr**
 agent was *slower and more expensive* than a **grep-only** agent (11m38s /
 114k tokens vs 7m27s / 100k). codeseekr had become an orientation step layered on
-top of the normal grep→read sweep instead of replacing it. The SKILL.md changes
-that followed target that, and this harness guards against it coming back.
+top of the normal grep→read sweep instead of replacing it.
+
+That regression has since recurred: on a two-repo design-system comparison,
+codeseekr cost 167k tokens / 258s against grep's 129k / 202s for a
+statistically indistinguishable answer. The response was structural rather than
+prompt-only — `search` now returns an **outline** by default (symbol, anchor,
+call graph, no source) and only attaches bodies under `full`. This harness
+guards the behavior half of that.
 
 ## What's here
 
@@ -22,8 +30,8 @@ that followed target that, and this harness guards against it coming back.
 
 | Metric | What it catches | Target |
 |---|---|---|
-| `reverify` | grep/cat/Read that re-opens a file codeseekr already returned — the search→re-read loop that caused the regression | → ~0 (gate ≤ 2) |
-| `pctFull` | reflex `--full` inflating result tokens | ≤ 34% |
+| `reverify` | grep/cat/Read that re-opens a file a **`full`** search already returned in full — the search→re-read loop that caused the regression. Reading an anchor an outline returned is correct and is not counted. | → ~0 (gate ≤ 2) |
+| `pctFull` | asking for source instead of surveying with the outline first | ≤ 34% |
 | `maxSerialRun` | back-to-back searches that should have been one fused multi-query call | ≤ 2 |
 | duration / tokens | headline cost; must beat the grep-only baseline | ≤ baseline |
 
@@ -34,10 +42,12 @@ benchmark loss and it's cheap to compute from the paths in the transcript.
 
 1. **Pin the environment.** Record the codeseekr version, the embedding model, and
    the index state (commit). Embeddings must be reproducible across runs.
-2. **Run each task under three variants:**
-   - `grep-only` — the floor the codeseekr variants must beat.
-   - `codeseekr + current SKILL`.
-   - `codeseekr + revised SKILL`.
+2. **Run each task under two variants:**
+   - `grep-only` — the floor codeseekr must beat.
+   - `codeseekr` via MCP — the shipped agent surface (tool schemas + `INSTRUCTIONS`).
+
+   When comparing a guidance change, run the current and revised `INSTRUCTIONS`
+   as separate `codeseekr` arms.
 3. **Three trials each**, since LLM runs are noisy. Take the median.
 4. **Capture each run** as a transcript in the benchmark markdown format — a header
    with `**Duration:**`, `**Tokens used:**`, `**Tool uses:**`, and a `## SEARCH LOG`
@@ -76,7 +86,7 @@ Headline session totals from the transcript header remain authoritative; buckets
 
 ## Pass criteria (regression gate)
 
-A revised SKILL passes a task when, on the median trial:
+Revised guidance passes a task when, on the median trial:
 
 - answer quality ≥ current (judge), **and**
 - duration and tokens ≤ the grep-only baseline, **and**
@@ -84,9 +94,10 @@ A revised SKILL passes a task when, on the median trial:
 
 Gate on medians with a margin (`BASELINE_MARGIN` in `score.mjs`) rather than exact numbers — LLM sampling noise will otherwise read as regressions. Pin the model.
 
-## MCP eval arm
-
-A third arm, `mcp` (instructions-only, no SKILL.md), tests whether the MCP schema surface alone produces the same quality with fewer tokens (an optional fourth, `mcp-thin-skill`, exists if `mcp` underperforms on discipline counters). The MCP gate is tighter than the general one: `tokens ≤ baseline × 0.95` — pass `--margin 0.05` to the scorer's comparison mode (`MCP_TOKEN_MARGIN` in `score.mjs`).
+Losing to the grep-only baseline on cost is a **hard fail**, not a soft target. That
+is the exact regression this harness was built for, and it has recurred since —
+most recently on a cross-repo comparison task, the question shape where codeseekr
+should be furthest ahead. Keep at least one multi-repo synthesis task in the set.
 
 **MCP TOOL_CONSTRAINT template:**
 ```

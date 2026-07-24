@@ -1,19 +1,20 @@
 #!/bin/sh
-# Expose the bundled codeseekr CLI at a stable, predictable path so the plugin's
-# skill can always find it.
+# Expose the bundled codeseekr CLI at a stable, predictable path.
 #
-# Why this is needed: Claude Code does NOT put codeseekr on PATH, and it does NOT
-# export ${CLAUDE_PLUGIN_ROOT} into the model's Bash tool — so after installing
-# the plugin the agent has no reliable way to locate bin/codeseekr.js on its own.
+# Agents reach codeseekr through the MCP server, which the plugin manifest
+# launches by absolute path — it does not need this. This launcher is for the
+# human half: Claude Code does NOT put codeseekr on PATH, and it does NOT export
+# ${CLAUDE_PLUGIN_ROOT} into a shell, so without it there is no way to run
+# `codeseekr setup`, `index`, or `status` by hand after installing the plugin.
 # This script (run from a SessionStart hook, which DOES receive CLAUDE_PLUGIN_ROOT)
-# writes a launcher at $HOME/.codeseekr/bin/codeseekr that the skill resolves
-# deterministically. It re-runs every session, so the launcher always points at
-# the current plugin version (the install dir moves when the plugin updates).
+# writes a launcher at $HOME/.codeseekr/bin/codeseekr. It re-runs every session,
+# so the launcher always points at the current plugin version (the install dir
+# moves when the plugin updates).
 set -eu
 
 root="${1:-${CLAUDE_PLUGIN_ROOT:-}}"
 [ -n "$root" ] || exit 0                  # not invoked as a plugin hook — nothing to do
-[ -f "$root/bin/codeseekr.js" ] || exit 0 # bundle missing — let the skill surface it
+[ -f "$root/bin/codeseekr.js" ] || exit 0 # bundle missing — let the MCP server surface it
 
 dst="$HOME/.codeseekr/bin"
 mkdir -p "$dst"

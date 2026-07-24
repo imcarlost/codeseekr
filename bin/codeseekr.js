@@ -5830,8 +5830,16 @@ import fs6 from "node:fs";
 async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   const limit = opts.limit ?? DEFAULT_LIMIT;
   const mode = opts.mode ?? "hybrid";
-  const caps = opts.full ? { maxLines: 0, callers: FULL_CAP, callees: FULL_CAP, definitions: FULL_CAP, suppressCommonDefinitions: false } : {
+  const caps = opts.full ? {
+    bodies: true,
     maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
+    callers: FULL_CAP,
+    callees: FULL_CAP,
+    definitions: FULL_CAP,
+    suppressCommonDefinitions: false
+  } : {
+    bodies: false,
+    maxLines: 0,
     callers: CALLER_CAP,
     callees: CALLEE_CAP,
     definitions: DEFINITIONS_CAP,
@@ -5860,7 +5868,12 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   }
   const files = [...groups.values()];
   for (const g of files) g.blocks.sort((a, b) => a.startLine - b.startLine);
-  const out = { query, contract: OUTPUT_CONTRACT, files };
+  const out = {
+    query,
+    contract: caps.bodies ? OUTPUT_CONTRACT : OUTLINE_CONTRACT,
+    outline: !caps.bodies,
+    files
+  };
   if (degraded) {
     out.degraded = "keyword-only";
     out.hint = "index has no embeddings yet \u2014 ranking is BM25-only; run `codeseekr index` to finish phase 2 (structural enrichment is unaffected)";
@@ -5871,21 +5884,21 @@ function buildBlock(store, cfg, hit, sym, caps) {
   const startLine = sym?.startLine ?? hit.startLine;
   const symbolEndLine = sym?.endLine ?? hit.endLine;
   const symbolPath = sym?.namePath ?? hit.symbol;
-  const { body, endLine, truncated } = readBody(hit.absPath, startLine, symbolEndLine, caps.maxLines, hit.content);
+  const read = caps.bodies ? readBody(hit.absPath, startLine, symbolEndLine, caps.maxLines, hit.content) : void 0;
   const block = {
     symbol: symbolPath,
     kind: sym?.kind ?? hit.kind,
     language: hit.language,
     startLine,
-    endLine,
-    body,
+    endLine: read?.endLine ?? symbolEndLine,
     score: hit.score,
     callers: [],
     coverage: { covered: false, tests: [] },
     callees: [],
     definitions: []
   };
-  if (truncated) block.truncated = truncated;
+  if (read) block.body = read.body;
+  if (read?.truncated) block.truncated = read.truncated;
   const leaf = symbolPath?.split(".").pop();
   if (!leaf) return block;
   const repoIds = [hit.repoId];
@@ -5955,13 +5968,14 @@ function toSymbolRef(s) {
     repo: s.repoName
   };
 }
-var OUTPUT_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP;
+var OUTPUT_CONTRACT, OUTLINE_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP;
 var init_fused = __esm({
   "src/search/fused.ts"() {
     "use strict";
     init_resolve();
     init_pathClass();
     OUTPUT_CONTRACT = "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open.";
+    OUTLINE_CONTRACT = "Outline only \u2014 no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open.";
     DEFAULT_LIMIT = 5;
     CALLER_CAP = 5;
     CALLEE_CAP = 5;
@@ -6403,7 +6417,7 @@ function formatFusedPlain(res) {
   if (res.degraded) head.push(c.yellow(`[degraded: ${res.degraded}] ${res.hint ?? ""}`));
   head.push(
     c.dim(
-      `${blockCount} ${plural(blockCount, "block")} across ${res.files.length} ${plural(res.files.length, "file")}`
+      `${blockCount} ${plural(blockCount, "block")} across ${res.files.length} ${plural(res.files.length, "file")} \xB7 ${res.outline ? "outline" : "full"}`
     )
   );
   const sections = res.files.map((f) => {
@@ -6411,8 +6425,8 @@ function formatFusedPlain(res) {
     for (const b of f.blocks) {
       lines.push("");
       lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
-      lines.push(c.dim(`${b.language} ${b.kind} \xB7 lines ${b.startLine}-${b.endLine}`));
-      lines.push(numberedFence(b.body, b.language, b.startLine, c));
+      lines.push(c.dim(`${anchor(f, b)} \xB7 ${b.language} ${b.kind} \xB7 ${span(b)}`));
+      if (b.body !== void 0) lines.push(numberedFence(b.body, b.language, b.startLine, c));
       if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
       lines.push(...formatBlockRefs(b, f, c, false));
     }
@@ -6420,13 +6434,22 @@ function formatFusedPlain(res) {
   });
   return [head.join("\n"), ...sections].join("\n\n");
 }
+function anchor(f, b) {
+  return `${f.repo}/${f.relPath}:${b.startLine}`;
+}
+function span(b) {
+  const n = b.endLine - b.startLine + 1;
+  return n === 1 ? `line ${b.startLine}` : `lines ${b.startLine}-${b.endLine} (${n} lines)`;
+}
 function formatFusedPretty(res) {
   const c = style;
   const dot = `  ${c.dim(GLYPH.dot)}  `;
   const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
   const head = [
-    `${c.cyan(c.bold("codeseekr"))}${dot}${c.bold(String(blockCount))} ${c.dim(plural(blockCount, "block"))}${dot}${c.bold(String(res.files.length))} ${c.dim(plural(res.files.length, "file"))}`,
-    c.dim("verbatim on-disk source \u2014 each block is a Read already performed")
+    `${c.cyan(c.bold("codeseekr"))}${dot}${c.bold(String(blockCount))} ${c.dim(plural(blockCount, "block"))}${dot}${c.bold(String(res.files.length))} ${c.dim(plural(res.files.length, "file"))}${dot}${c.dim(res.outline ? "outline" : "full")}`,
+    c.dim(
+      res.outline ? "symbol map only \u2014 no source; Read an anchor or re-run with --full" : "verbatim on-disk source \u2014 each block is a Read already performed"
+    )
   ];
   if (res.degraded) head.push(c.yellow(`${GLYPH.warn} degraded: ${res.degraded} ${res.hint ?? ""}`.trimEnd()));
   const sections = res.files.map((f) => {
@@ -6434,9 +6457,9 @@ function formatFusedPretty(res) {
     for (const b of f.blocks) {
       lines.push("");
       lines.push(
-        `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`L${b.startLine}-${b.endLine}`)}`
+        `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}${dot}${c.dim(span(b))}`
       );
-      lines.push(numberedBody(b.body, b.startLine, c));
+      if (b.body !== void 0) lines.push(numberedBody(b.body, b.startLine, c));
       if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
       lines.push(...formatBlockRefs(b, f, c, true));
     }
@@ -6503,6 +6526,176 @@ var init_format = __esm({
   "src/format.ts"() {
     "use strict";
     init_style();
+  }
+});
+
+// src/mcp/tools.ts
+function fmtIndexResult(r) {
+  const parts = [`indexed ${r.repo.name}`];
+  parts.push(`files: ${r.filesScanned} (changed ${r.filesChanged}, skipped ${r.skipped}, deleted ${r.filesDeleted})`);
+  parts.push(`chunks: ${r.chunks}, symbols: ${r.symbols}, call edges: ${r.callEdges}`);
+  if (r.chunksEmbedded > 0) parts.push(`embedded: ${r.chunksEmbedded}${r.fromCache > 0 ? ` (${r.fromCache} cached)` : ""}`);
+  if (r.chunksPending > 0) parts.push(`pending embeds: ${r.chunksPending}`);
+  return parts.join(", ");
+}
+function formatSearchResult(result) {
+  return formatFused(result);
+}
+function formatStatusReport(r) {
+  const lines = [];
+  lines.push(`runtime: ${r.runtimeReady ? "ready" : "not provisioned"}`);
+  lines.push(`indexed: ${r.isIndexed ? "yes" : "no"}`);
+  lines.push(`search mode: ${r.searchMode}`);
+  lines.push(`data dir: ${r.dataDir}`);
+  if (r.model) lines.push(`model: ${r.model}${r.dims ? ` (${r.dims}d)` : ""}`);
+  lines.push(`symbols: ${r.symbols}, pending embeds: ${r.pendingEmbeds}`);
+  lines.push(`cache: ${r.cache.entries} entries (${(r.cache.bytes / 1024 / 1024).toFixed(1)} MB)`);
+  if (r.repos.length > 0) {
+    lines.push("repos:");
+    for (const repo of r.repos) {
+      lines.push(`  ${repo.name}: ${repo.files} files, ${repo.chunks} chunks${repo.lastIndexedAt ? `, last indexed ${new Date(repo.lastIndexedAt).toISOString()}` : ""}`);
+    }
+  }
+  return lines.join("\n");
+}
+function formatDiagnostic(d) {
+  const lines = [];
+  lines.push(`status: ${d.status}`);
+  lines.push(`code: ${d.code}${d.next ? ` (next: ${d.next})` : ""}`);
+  lines.push("checks:");
+  for (const [name, check] of Object.entries(d.checks)) {
+    lines.push(`  ${name}: ${check.ok ? "OK" : "FAIL"} \u2014 ${check.detail}`);
+  }
+  return lines.join("\n");
+}
+function formatSymbols(symbols) {
+  if (symbols.length === 0) return "No symbols found.";
+  const lines = [`${symbols.length} ${symbols.length === 1 ? "symbol" : "symbols"}:`];
+  for (const s of symbols) {
+    lines.push(
+      `  ${s.namePath} (${s.kind}) \u2014 ${s.repoName}/${s.relPath}:${s.startLine}${s.endLine > s.startLine ? `-${s.endLine}` : ""}${s.signature ? `
+    ${s.signature}` : ""}`
+    );
+  }
+  return lines.join("\n");
+}
+function formatIndexResults(results) {
+  return results.map(fmtIndexResult).join("\n") || "No repos to reindex.";
+}
+function normalizeExts(raw) {
+  if (!raw || raw.length === 0) return void 0;
+  const exts = /* @__PURE__ */ new Set();
+  for (const e of raw) {
+    const trimmed = e.trim().toLowerCase();
+    if (!trimmed) continue;
+    exts.add(trimmed.startsWith(".") ? trimmed : `.${trimmed}`);
+  }
+  return exts.size > 0 ? exts : void 0;
+}
+var SEARCH_TOOL, INDEX_TOOL, STATUS_TOOL, DOCTOR_TOOL, SYMBOLS_TOOL, SEARCH_SCHEMA, INDEX_SCHEMA, STATUS_SCHEMA, DOCTOR_SCHEMA, SYMBOLS_SCHEMA, TOOLS, INSTRUCTIONS;
+var init_tools = __esm({
+  "src/mcp/tools.ts"() {
+    "use strict";
+    init_format();
+    SEARCH_TOOL = "search";
+    INDEX_TOOL = "index";
+    STATUS_TOOL = "status";
+    DOCTOR_TOOL = "doctor";
+    SYMBOLS_TOOL = "symbols";
+    SEARCH_SCHEMA = {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Natural-language description of the code to find. Use prose, not regex." },
+        queries: { type: "array", items: { type: "string" }, description: "Additional phrasings fused into one ranked, deduped result. Decompose a multi-facet question into queries[] up front \u2014 never make serial search calls." },
+        repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to search. Omit to search all indexed repos." },
+        limit: { type: "number", description: "Max top-level results (default 5)." },
+        mode: { type: "string", enum: ["hybrid", "semantic", "keyword"], description: "hybrid (default, dense+BM25 RRF-fused), semantic (dense only), keyword (BM25 only, no model load)." },
+        full: { type: "boolean", description: "Attach verbatim source to every block. Default false returns an outline (symbol, file:line anchor, call graph, no source) at a fraction of the tokens. Survey with the outline, then set full=true on the narrowed query \u2014 or just Read an anchor." }
+      },
+      required: ["query"]
+    };
+    INDEX_SCHEMA = {
+      type: "object",
+      properties: {
+        paths: { type: "array", items: { type: "string" }, description: "Filesystem paths to index (XOR with repos)." },
+        repos: { type: "array", items: { type: "string" }, description: "Registered repo names to reindex (XOR with paths). Empty = reindex all." },
+        force: { type: "boolean", description: "Re-parse every file, ignoring hash-based staleness." },
+        structuralOnly: { type: "boolean", description: "Phase 1 only (AST chunking + FTS), skip embedding. Search will run keyword-only." },
+        skipExts: { type: "array", items: { type: "string" }, description: 'File extensions to skip (e.g. ".lock", ".json").' },
+        excludes: { type: "array", items: { type: "string" }, description: "Glob patterns to exclude (gitignore syntax)." }
+      }
+    };
+    STATUS_SCHEMA = {
+      type: "object",
+      properties: {}
+    };
+    DOCTOR_SCHEMA = {
+      type: "object",
+      properties: {
+        repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to scope staleness check." }
+      }
+    };
+    SYMBOLS_SCHEMA = {
+      type: "object",
+      properties: {
+        pattern: { type: "string", description: "Exact leaf name or namePath. Contains % = SQL LIKE. Omit to list all." },
+        repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to scope." },
+        kind: { type: "string", description: "Symbol kind: function, method, class, interface, etc." },
+        pathGlob: { type: "string", description: 'GLOB pattern on rel_path \u2014 shell wildcards, not SQL (e.g. "*/src/*", "*.kt").' },
+        language: { type: "string", description: "Language filter (e.g. typing.TypeScript, kotlin.lang.Kotlin)." },
+        limit: { type: "number", description: "Max results (default 50)." }
+      }
+    };
+    TOOLS = [
+      {
+        name: SEARCH_TOOL,
+        description: "Semantic code search across indexed repos. Fuses multi-facet queries into one ranked, deduped bundle. Returns an outline by default: every matching symbol with a copy-pasteable file:line anchor and its 1-hop call graph, no source. Set full=true to attach verbatim on-disk source (then each block is a completed Read, not a pointer to one). Multi-repo queries are balanced per repo. Preferred over grep/Grep/Glob for conceptual and natural-language searches.",
+        inputSchema: SEARCH_SCHEMA,
+        annotations: { title: "Semantic code search", readOnlyHint: true }
+      },
+      {
+        name: INDEX_TOOL,
+        description: "Index or reindex repos. Two phases: structure (AST chunking + FTS, fast) then embedding (dense vectors, requires provisioned runtime). Progress is reported via notifications. Use force=false for incremental (hash-based staleness).",
+        inputSchema: INDEX_SCHEMA,
+        annotations: { title: "Index repositories", idempotentHint: true }
+      },
+      {
+        name: STATUS_TOOL,
+        description: "Machine-readable index snapshot: repos, file/chunk/symbol counts, embedding model, pending embeds, search mode, embed-cache inventory. No model load.",
+        inputSchema: STATUS_SCHEMA,
+        annotations: { title: "Index status", readOnlyHint: true }
+      },
+      {
+        name: DOCTOR_TOOL,
+        description: "Health probe covering platform, Node, Python, runtime, index, model mismatch, staleness, and stale daemons. Returns a structured code (0=ready, 10=platform, 20=runtime, 30=empty, 40=stale, 50=model mismatch) with a suggested next step.",
+        inputSchema: DOCTOR_SCHEMA,
+        annotations: { title: "Health check", readOnlyHint: true }
+      },
+      {
+        name: SYMBOLS_TOOL,
+        description: "Structural symbol listing (no model load, no embedding round-trip \u2014 the cheapest call here). Use it to locate a symbol you can already name, instead of spending a search on it. Query by leaf name, kind, path glob, or language. Pattern: exact name/namePath; % = SQL LIKE wildcard. Returns repo/path:line anchors.",
+        inputSchema: SYMBOLS_SCHEMA,
+        annotations: { title: "Symbol listing", readOnlyHint: true }
+      }
+    ];
+    INSTRUCTIONS = `Pick by question shape. Conceptual or cross-file: search. A symbol you can already name: symbols (no model load, cheapest). Exact literal string: grep. A known file: Read.
+
+Scope to the current repo: pass repos with just the current project unless the user asks about others or "all repos". Unscoped search drifts into unrelated repos.
+
+Fuse, do not loop. A multi-facet question is ONE search with queries[]. Multiple repos is ONE search with repos[]. Never fire serial narrow searches.
+
+Outline first, source second. search returns an outline by default: each match's repo/path:line anchor, kind, and 1-hop call graph \u2014 no source, a fraction of the tokens. Survey with it, then get code only where it is load-bearing: re-run the narrowed query with full=true, or Read an anchor. full=true on a broad first call is the most expensive thing you can do.
+
+Two contracts, and they differ:
+- Outline (default): you have locations, not code. Cite anchors freely, but do NOT describe what a symbol does from its name and anchor alone \u2014 Read it or re-run with full=true.
+- full=true: each block is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open that file to re-read what it already shows. Truncated blocks carry a continuation hint.
+In both, refs (called by / calls / also defined / covered by) are answers with file:line, not files to open. "(this file:N)" is the block's own file; an "(external)" callee has no local definition, so do not chase it. Neither contract forbids verifying a separate claim.
+
+Readiness: search self-reports. Code 20 \u2192 run codeseekr setup; 30 \u2192 codeseekr index <path>. (0 ready, 10 bad platform, 40 stale \u2192 reindex, 50 model mismatch \u2192 reset.) Search auto-refreshes; index is idempotent.
+
+Match effort to the question:
+- "How does X work", "where is X": one fused outline, then full or Read on the two or three symbols that actually matter.
+- "What would it take", "what breaks if I change X", "is X wired up", any migration or estimate: a survey is a hypothesis, not a conclusion. VERIFY each load-bearing claim with a targeted follow-up \u2014 does that binding or registration actually exist. Separate verified from inferred; never report a percent-done or a "just flip X" without confirming X exists. Cheap point-lookups (symbols, a keyword search, a grep, one Read) are expected here and do not violate the contract.`;
   }
 });
 
@@ -17175,11 +17368,11 @@ var require_resolve = __commonJS({
           }
           return ref;
         }
-        function addAnchor(anchor) {
-          if (typeof anchor == "string") {
-            if (!ANCHOR.test(anchor))
-              throw new Error(`invalid anchor "${anchor}"`);
-            addRef.call(this, `#${anchor}`);
+        function addAnchor(anchor2) {
+          if (typeof anchor2 == "string") {
+            if (!ANCHOR.test(anchor2))
+              throw new Error(`invalid anchor "${anchor2}"`);
+            addRef.call(this, `#${anchor2}`);
           }
         }
       });
@@ -22596,171 +22789,6 @@ var init_stdio2 = __esm({
   }
 });
 
-// src/mcp/tools.ts
-function fmtIndexResult(r) {
-  const parts = [`indexed ${r.repo.name}`];
-  parts.push(`files: ${r.filesScanned} (changed ${r.filesChanged}, skipped ${r.skipped}, deleted ${r.filesDeleted})`);
-  parts.push(`chunks: ${r.chunks}, symbols: ${r.symbols}, call edges: ${r.callEdges}`);
-  if (r.chunksEmbedded > 0) parts.push(`embedded: ${r.chunksEmbedded}${r.fromCache > 0 ? ` (${r.fromCache} cached)` : ""}`);
-  if (r.chunksPending > 0) parts.push(`pending embeds: ${r.chunksPending}`);
-  return parts.join(", ");
-}
-function formatSearchResult(result) {
-  return formatFused(result);
-}
-function formatStatusReport(r) {
-  const lines = [];
-  lines.push(`runtime: ${r.runtimeReady ? "ready" : "not provisioned"}`);
-  lines.push(`indexed: ${r.isIndexed ? "yes" : "no"}`);
-  lines.push(`search mode: ${r.searchMode}`);
-  lines.push(`data dir: ${r.dataDir}`);
-  if (r.model) lines.push(`model: ${r.model}${r.dims ? ` (${r.dims}d)` : ""}`);
-  lines.push(`symbols: ${r.symbols}, pending embeds: ${r.pendingEmbeds}`);
-  lines.push(`cache: ${r.cache.entries} entries (${(r.cache.bytes / 1024 / 1024).toFixed(1)} MB)`);
-  if (r.repos.length > 0) {
-    lines.push("repos:");
-    for (const repo of r.repos) {
-      lines.push(`  ${repo.name}: ${repo.files} files, ${repo.chunks} chunks${repo.lastIndexedAt ? `, last indexed ${new Date(repo.lastIndexedAt).toISOString()}` : ""}`);
-    }
-  }
-  return lines.join("\n");
-}
-function formatDiagnostic(d) {
-  const lines = [];
-  lines.push(`status: ${d.status}`);
-  lines.push(`code: ${d.code}${d.next ? ` (next: ${d.next})` : ""}`);
-  lines.push("checks:");
-  for (const [name, check] of Object.entries(d.checks)) {
-    lines.push(`  ${name}: ${check.ok ? "OK" : "FAIL"} \u2014 ${check.detail}`);
-  }
-  return lines.join("\n");
-}
-function formatSymbols(symbols) {
-  if (symbols.length === 0) return "No symbols found.";
-  const lines = [`${symbols.length} ${symbols.length === 1 ? "symbol" : "symbols"}:`];
-  for (const s of symbols) {
-    lines.push(`  ${s.namePath} (${s.kind}) \u2014 ${s.relPath}:${s.startLine}-${s.endLine}${s.signature ? `
-    ${s.signature}` : ""}`);
-  }
-  return lines.join("\n");
-}
-function formatIndexResults(results) {
-  return results.map(fmtIndexResult).join("\n") || "No repos to reindex.";
-}
-function normalizeExts(raw) {
-  if (!raw || raw.length === 0) return void 0;
-  const exts = /* @__PURE__ */ new Set();
-  for (const e of raw) {
-    const trimmed = e.trim().toLowerCase();
-    if (!trimmed) continue;
-    exts.add(trimmed.startsWith(".") ? trimmed : `.${trimmed}`);
-  }
-  return exts.size > 0 ? exts : void 0;
-}
-var SEARCH_TOOL, INDEX_TOOL, STATUS_TOOL, DOCTOR_TOOL, SYMBOLS_TOOL, SEARCH_SCHEMA, INDEX_SCHEMA, STATUS_SCHEMA, DOCTOR_SCHEMA, SYMBOLS_SCHEMA, TOOLS, INSTRUCTIONS;
-var init_tools = __esm({
-  "src/mcp/tools.ts"() {
-    "use strict";
-    init_format();
-    SEARCH_TOOL = "search";
-    INDEX_TOOL = "index";
-    STATUS_TOOL = "status";
-    DOCTOR_TOOL = "doctor";
-    SYMBOLS_TOOL = "symbols";
-    SEARCH_SCHEMA = {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "Natural-language description of the code to find. Use prose, not regex." },
-        queries: { type: "array", items: { type: "string" }, description: "Additional phrasings fused into one ranked, deduped result. Decompose a multi-facet question into queries[] up front \u2014 never make serial search calls." },
-        repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to search. Omit to search all indexed repos." },
-        limit: { type: "number", description: "Max top-level results (default 5)." },
-        mode: { type: "string", enum: ["hybrid", "semantic", "keyword"], description: "hybrid (default, dense+BM25 RRF-fused), semantic (dense only), keyword (BM25 only, no model load)." },
-        full: { type: "boolean", description: "Return full block bodies instead of default caps. Use sparingly." }
-      },
-      required: ["query"]
-    };
-    INDEX_SCHEMA = {
-      type: "object",
-      properties: {
-        paths: { type: "array", items: { type: "string" }, description: "Filesystem paths to index (XOR with repos)." },
-        repos: { type: "array", items: { type: "string" }, description: "Registered repo names to reindex (XOR with paths). Empty = reindex all." },
-        force: { type: "boolean", description: "Re-parse every file, ignoring hash-based staleness." },
-        structuralOnly: { type: "boolean", description: "Phase 1 only (AST chunking + FTS), skip embedding. Search will run keyword-only." },
-        skipExts: { type: "array", items: { type: "string" }, description: 'File extensions to skip (e.g. ".lock", ".json").' },
-        excludes: { type: "array", items: { type: "string" }, description: "Glob patterns to exclude (gitignore syntax)." }
-      }
-    };
-    STATUS_SCHEMA = {
-      type: "object",
-      properties: {}
-    };
-    DOCTOR_SCHEMA = {
-      type: "object",
-      properties: {
-        repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to scope staleness check." }
-      }
-    };
-    SYMBOLS_SCHEMA = {
-      type: "object",
-      properties: {
-        pattern: { type: "string", description: "Exact leaf name or namePath. Contains % = SQL LIKE. Omit to list all." },
-        repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to scope." },
-        kind: { type: "string", description: "Symbol kind: function, method, class, interface, etc." },
-        pathGlob: { type: "string", description: 'SQL LIKE pattern on rel_path (e.g. "%src/%").' },
-        language: { type: "string", description: "Language filter (e.g. typing.TypeScript, kotlin.lang.Kotlin)." },
-        limit: { type: "number", description: "Max results (default 50)." }
-      }
-    };
-    TOOLS = [
-      {
-        name: SEARCH_TOOL,
-        description: "Semantic code search across indexed repos. Fuses multi-facet queries into one ranked, deduped bundle. Returns verbatim on-disk source blocks \u2014 treat each block as a completed Read, not a pointer to one. Multi-repo queries are balanced per repo. Preferred over grep/Grep/Glob for conceptual and natural-language searches.",
-        inputSchema: SEARCH_SCHEMA,
-        annotations: { title: "Semantic code search", readOnlyHint: true }
-      },
-      {
-        name: INDEX_TOOL,
-        description: "Index or reindex repos. Two phases: structure (AST chunking + FTS, fast) then embedding (dense vectors, requires provisioned runtime). Progress is reported via notifications. Use force=false for incremental (hash-based staleness).",
-        inputSchema: INDEX_SCHEMA,
-        annotations: { title: "Index repositories", idempotentHint: true }
-      },
-      {
-        name: STATUS_TOOL,
-        description: "Machine-readable index snapshot: repos, file/chunk/symbol counts, embedding model, pending embeds, search mode, embed-cache inventory. No model load.",
-        inputSchema: STATUS_SCHEMA,
-        annotations: { title: "Index status", readOnlyHint: true }
-      },
-      {
-        name: DOCTOR_TOOL,
-        description: "Health probe covering platform, Node, Python, runtime, index, model mismatch, staleness, and stale daemons. Returns a structured code (0=ready, 10=platform, 20=runtime, 30=empty, 40=stale, 50=model mismatch) with a suggested next step.",
-        inputSchema: DOCTOR_SCHEMA,
-        annotations: { title: "Health check", readOnlyHint: true }
-      },
-      {
-        name: SYMBOLS_TOOL,
-        description: "Structural symbol listing (no model load). Query by leaf name, kind, path glob, or language. Pattern: exact name/namePath; % = SQL LIKE wildcard.",
-        inputSchema: SYMBOLS_SCHEMA,
-        annotations: { title: "Symbol listing", readOnlyHint: true }
-      }
-    ];
-    INSTRUCTIONS = `Pick the tool by question shape. Conceptual or natural-language question: use search. Exact literal string: use grep. A file you can already name: use Read. For anything conceptual or spanning files, prefer search over a grep sweep.
-
-Scope to the current repo. Pass repos with just the current project on every search unless the user explicitly asks about other projects or "all repos". Unscoped semantic search drifts into unrelated indexed repos and pollutes the answer; widen scope only on request.
-
-Search-first branching: call search. On readiness error (isError code 20) tell the user to run codeseekr setup in a terminal; on code 30 tell them to run codeseekr index <path>. Readiness codes: 0 done, 10 unsupported platform, 20 runtime not provisioned (setup), 30 nothing indexed (index), 40 stale (reindex), 50 embedding model mismatch (reset).
-
-Fuse, do not loop. A multi-facet question is ONE search with queries[]. Multiple repos is ONE search with repos[]. Never fire serial narrow searches.
-
-Search auto-refreshes the index before querying. Index is idempotent (force=false for incremental).
-
-Output contract: each block is verbatim, current on-disk source. Treat a block as a Read you have already performed: do not re-open that same file to re-read what the block already shows. The refs (called by, calls, also defined, covered by) are answers with file:line, not files to open. This forbids re-deriving what a block already gave you; it does NOT forbid verifying a separate claim.
-
-Match effort to the question:
-- "How does X work", "where is X": one good fused search usually IS the whole answer. Read the blocks and respond.
-- "What would it take", "how big is this", "what breaks if I change X", "is X wired up", any migration, impact, or estimate scoping: a single survey is a hypothesis, not a conclusion. Before asserting, VERIFY each load-bearing claim with a targeted follow-up. Does the DI binding, registration, or wiring actually exist (keyword search or grep for it). What do the build files and config say. Is there encryption or entrypoint parity. Then separate what you verified from what you inferred, and never report a percent-done or a "just flip X" step without first confirming X exists. Cheap point-lookups (a keyword search, a grep, a single Read) to confirm one fact are expected here and do not violate the output contract.`;
-  }
-});
-
 // src/mcp/server.ts
 var server_exports = {};
 __export(server_exports, {
@@ -23209,6 +23237,7 @@ function clip(s, cols) {
 
 // src/cli.ts
 init_format();
+init_tools();
 init_style();
 var program2 = new Command();
 var { version: version3 } = JSON.parse(
@@ -23314,7 +23343,7 @@ program2.command("index").description("Index one or more repositories. Increment
     if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
   }
 });
-program2.command("search").description("Graph-fused semantic search: symbol-complete bodies grouped by file, with callers, callees, and test coverage per hit.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--full", "exhaustive view: uncap block bodies and lift the caller/callee/definition caps (default: bodies truncate at the configured cap with a continuation hint, graph refs are capped)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
+program2.command("search").description("Graph-fused semantic search: an outline of matching symbols grouped by file, with anchors, callers, callees, and test coverage per hit. Add --full for source.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--full", "attach verbatim source to every block and lift the caller/callee/definition caps (default: outline only \u2014 symbol, anchor and call graph, no source; bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
     const mode = opts.mode;
@@ -23535,6 +23564,27 @@ program2.command("status").description("Show index statistics.").option("--json"
       ["Data dir", style.dim(seekr.config.dataDir)]
     );
     for (const line of kvRows(rows)) console.log(line);
+  } finally {
+    seekr.close();
+  }
+});
+program2.command("symbols").description("List indexed symbols by name, kind, path or language. Structural only: no model load, no embedding round-trip \u2014 the cheap way to locate a symbol you can already name.").argument("[pattern]", "exact leaf name or namePath; include % for SQL LIKE (e.g. 'handle%'). Omit to list everything.").option("-r, --repo <names...>", "restrict to these repo names").option("-k, --kind <kind>", "filter by symbol kind (function, method, class, interface, \u2026)").option("-l, --language <lang>", "filter by language").option("-p, --path-glob <glob>", "GLOB pattern on the repo-relative path (e.g. '*/src/*', '*.kt')").option("-n, --limit <n>", "max results", (v) => parseInt(v, 10), 50).option("--json", "output the raw symbol rows as JSON").action((pattern, opts) => {
+  const seekr = makeCodeseekr();
+  try {
+    const symbols = seekr.symbols(pattern, {
+      repos: opts.repo,
+      kind: opts.kind,
+      language: opts.language,
+      pathGlob: opts.pathGlob,
+      limit: opts.limit
+    });
+    if (opts.json) {
+      console.log(JSON.stringify(symbols, null, 2));
+      return;
+    }
+    console.log(formatSymbols(symbols));
+  } catch (err) {
+    fail(err.message);
   } finally {
     seekr.close();
   }
