@@ -10,7 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { Codeseekr } from "../src/index.js";
 import { createServer } from "../src/mcp/server.js";
-import { INSTRUCTIONS, TOOLS, formatSymbols } from "../src/mcp/tools.js";
+import { INSTRUCTIONS, TOOLS, formatSymbols, clampLimit, MAX_LIMIT } from "../src/mcp/tools.js";
 import type { StoredSymbol } from "../src/types.js";
 import { formatFused } from "../src/format.js";
 
@@ -186,6 +186,34 @@ test("MCP: symbols works with no embedding runtime (no model load)", async () =>
   const result = await client.callTool({ name: "symbols", arguments: { limit: 10 } });
   assert.match(textOf(result), /No symbols found/);
   assert.equal(result.isError, undefined, "symbols should not isError on empty index");
+});
+
+test("MCP: a legacy queries[] call fails loudly instead of dropping the facets", async () => {
+  // The SDK does not validate arguments against inputSchema, so before this
+  // guard a caller still sending queries[] got an answer to its first phrasing
+  // and no indication the other fifteen were discarded. Agents carry the old
+  // schema in context for the life of a session, so this WILL be hit.
+  const { client } = await connectPair();
+  const result = await client.callTool({
+    name: "search",
+    arguments: {
+      query: "ATM cash withdrawal using QR code",
+      queries: ["money request between users", "payment history of transfers"],
+      repos: ["android-mach"],
+    },
+  });
+  assert.ok(result.isError, "a removed parameter must be an error, never a silent drop");
+  const text = textOf(result);
+  assert.match(text, /queries\[\] was removed/);
+  assert.match(text, /ONE question per search/, "the error has to teach the replacement");
+  assert.match(text, /depth/, "and name the dial that replaces it");
+});
+
+test("MCP: an oversized limit is clamped rather than assembling an unbounded bundle", () => {
+  assert.equal(clampLimit(40), MAX_LIMIT, "40 seeds at depth 2 is not an answer anyone reads");
+  assert.equal(clampLimit(undefined), 5, "the documented default");
+  assert.equal(clampLimit(8), 8, "a sane limit passes through untouched");
+  assert.equal(clampLimit(0), 1, "at least one seed");
 });
 
 test("MCP: unknown tool returns isError", async () => {

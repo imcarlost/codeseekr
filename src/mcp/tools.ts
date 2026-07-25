@@ -18,6 +18,36 @@ export interface SearchParams {
   full?: boolean;
 }
 
+/** Hard ceiling on retrieval seeds. See `clampLimit`. */
+export const MAX_LIMIT = 25;
+
+/**
+ * Parameters that existed once and now do not. The MCP SDK's low-level
+ * `Server` does not validate arguments against `inputSchema` — unknown keys
+ * pass straight through — so a removed parameter is silently dropped unless we
+ * say otherwise. Silence is the worst outcome available here: an agent that
+ * sends sixteen facets and gets an answer to one has no way to notice, and
+ * every model carrying the old schema in its context will keep sending them.
+ *
+ * The message has to teach the replacement, not just refuse, because the caller
+ * is going to retry immediately.
+ */
+export const REMOVED_SEARCH_PARAMS: Record<string, string> = {
+  queries:
+    "queries[] was removed in 0.13.0. It fused every phrasing into one ranked pool, so a multi-facet call spent most of its budget on dilution. Ask ONE question per search instead: the answer is assembled by walking the call graph out from the match, so the related machinery comes back on its own. Unrelated topics are separate calls; to widen a single question raise depth (default 2, 3 for blast radius).",
+};
+
+/**
+ * Seeds are the root of the traversal, so an unbounded `limit` is an unbounded
+ * bundle: 40 seeds at depth 2 assembles a 40-symbol answer nobody asked to
+ * read. Clamped rather than rejected — the call is still answerable, just at a
+ * sane size — and the ceiling is stated in the schema so it is not a surprise.
+ */
+export function clampLimit(limit: number | undefined): number {
+  if (typeof limit !== "number" || !Number.isFinite(limit)) return 5;
+  return Math.max(1, Math.min(Math.floor(limit), MAX_LIMIT));
+}
+
 export interface IndexParams {
   paths?: string[];
   repos?: string[];
@@ -53,7 +83,7 @@ const SEARCH_SCHEMA = {
   properties: {
     query: { type: "string", description: "One question, in prose, about one thing. Ask what you actually want to know (\"how does PIN blocking work\") — the answer is assembled by walking the call graph out from the match, so you do not need to name the symbols involved, and stuffing identifiers in makes the seed worse, not better." },
     repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to search. Omit to search all indexed repos." },
-    limit: { type: "number", description: "Retrieval seeds the subgraph is grown from (default 5). Raise it for a broader area, not for more code per symbol." },
+    limit: { type: "number", description: "Retrieval seeds the subgraph is grown from (default 5, max 25 — higher is clamped). Raise it for a broader area, not for more code per symbol." },
     depth: { type: "number", description: "Call-graph hops expanded from each seed (default 2). 3 for blast-radius questions (\"what breaks if I change X\"); 0 for pure retrieval with no expansion." },
     mode: { type: "string", enum: ["hybrid", "semantic", "keyword"], description: "hybrid (default, dense+BM25 RRF-fused), semantic (dense only), keyword (BM25 only, no model load)." },
     full: { type: "boolean", description: "Attach verbatim source to EVERY symbol in the subgraph. Rarely needed: the default already ships source for the top-ranked few and anchors for the rest. Use it only after the default answer showed you the area and you need all of it at once." },

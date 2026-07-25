@@ -6698,6 +6698,10 @@ var init_format = __esm({
 });
 
 // src/mcp/tools.ts
+function clampLimit(limit) {
+  if (typeof limit !== "number" || !Number.isFinite(limit)) return 5;
+  return Math.max(1, Math.min(Math.floor(limit), MAX_LIMIT));
+}
 function fmtIndexResult(r) {
   const parts = [`indexed ${r.repo.name}`];
   parts.push(`files: ${r.filesScanned} (changed ${r.filesChanged}, skipped ${r.skipped}, deleted ${r.filesDeleted})`);
@@ -6760,7 +6764,7 @@ function normalizeExts(raw) {
   }
   return exts.size > 0 ? exts : void 0;
 }
-var SEARCH_TOOL, INDEX_TOOL, STATUS_TOOL, DOCTOR_TOOL, SYMBOLS_TOOL, SEARCH_SCHEMA, INDEX_SCHEMA, STATUS_SCHEMA, DOCTOR_SCHEMA, SYMBOLS_SCHEMA, TOOLS, INSTRUCTIONS;
+var SEARCH_TOOL, INDEX_TOOL, STATUS_TOOL, DOCTOR_TOOL, SYMBOLS_TOOL, MAX_LIMIT, REMOVED_SEARCH_PARAMS, SEARCH_SCHEMA, INDEX_SCHEMA, STATUS_SCHEMA, DOCTOR_SCHEMA, SYMBOLS_SCHEMA, TOOLS, INSTRUCTIONS;
 var init_tools = __esm({
   "src/mcp/tools.ts"() {
     "use strict";
@@ -6770,12 +6774,16 @@ var init_tools = __esm({
     STATUS_TOOL = "status";
     DOCTOR_TOOL = "doctor";
     SYMBOLS_TOOL = "symbols";
+    MAX_LIMIT = 25;
+    REMOVED_SEARCH_PARAMS = {
+      queries: "queries[] was removed in 0.13.0. It fused every phrasing into one ranked pool, so a multi-facet call spent most of its budget on dilution. Ask ONE question per search instead: the answer is assembled by walking the call graph out from the match, so the related machinery comes back on its own. Unrelated topics are separate calls; to widen a single question raise depth (default 2, 3 for blast radius)."
+    };
     SEARCH_SCHEMA = {
       type: "object",
       properties: {
         query: { type: "string", description: 'One question, in prose, about one thing. Ask what you actually want to know ("how does PIN blocking work") \u2014 the answer is assembled by walking the call graph out from the match, so you do not need to name the symbols involved, and stuffing identifiers in makes the seed worse, not better.' },
         repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to search. Omit to search all indexed repos." },
-        limit: { type: "number", description: "Retrieval seeds the subgraph is grown from (default 5). Raise it for a broader area, not for more code per symbol." },
+        limit: { type: "number", description: "Retrieval seeds the subgraph is grown from (default 5, max 25 \u2014 higher is clamped). Raise it for a broader area, not for more code per symbol." },
         depth: { type: "number", description: 'Call-graph hops expanded from each seed (default 2). 3 for blast-radius questions ("what breaks if I change X"); 0 for pure retrieval with no expansion.' },
         mode: { type: "string", enum: ["hybrid", "semantic", "keyword"], description: "hybrid (default, dense+BM25 RRF-fused), semantic (dense only), keyword (BM25 only, no model load)." },
         full: { type: "boolean", description: "Attach verbatim source to EVERY symbol in the subgraph. Rarely needed: the default already ships source for the top-ranked few and anchors for the rest. Use it only after the default answer showed you the area and you need all of it at once." }
@@ -23024,6 +23032,11 @@ function createServer(seekr) {
         case SEARCH_TOOL: {
           const p = args;
           if (!p.query) return errorContent("query is required");
+          for (const [param, guidance] of Object.entries(REMOVED_SEARCH_PARAMS)) {
+            if (args && param in args) {
+              return errorContent(guidance);
+            }
+          }
           return queue.enqueue(async () => {
             const ready = s.searchReadiness();
             if (ready.code !== 0) {
@@ -23034,7 +23047,7 @@ function createServer(seekr) {
               await doRefresh(p.repos, mode !== "keyword" && s.runtimeReady());
             }
             const result = await s.searchFused(p.query, {
-              limit: p.limit ?? 5,
+              limit: clampLimit(p.limit),
               mode: p.mode ?? "hybrid",
               full: p.full,
               ...p.repos && p.repos.length > 0 ? { repos: p.repos } : {},

@@ -20,6 +20,8 @@ import {
   formatIndexResults,
   formatSearchResult,
   normalizeExts,
+  clampLimit,
+  REMOVED_SEARCH_PARAMS,
   type SearchParams,
   type IndexParams,
   type DoctorParams,
@@ -125,6 +127,15 @@ export function createServer(seekr?: Codeseekr): McpServerState {
           const p = args as unknown as SearchParams;
           if (!p.query) return errorContent("query is required");
 
+          // Removed parameters fail loudly. The SDK passes unknown keys through
+          // unvalidated, so without this a caller still sending queries[] gets
+          // an answer to its first phrasing and no hint the rest was dropped.
+          for (const [param, guidance] of Object.entries(REMOVED_SEARCH_PARAMS)) {
+            if (args && param in (args as Record<string, unknown>)) {
+              return errorContent(guidance);
+            }
+          }
+
           return queue.enqueue(async () => {
             const ready = s.searchReadiness();
             if (ready.code !== 0) {
@@ -137,7 +148,7 @@ export function createServer(seekr?: Codeseekr): McpServerState {
             }
 
             const result = await s.searchFused(p.query, {
-              limit: p.limit ?? 5,
+              limit: clampLimit(p.limit),
               mode: p.mode ?? "hybrid",
               full: p.full,
               ...(p.repos && p.repos.length > 0 ? { repos: p.repos } : {}),
