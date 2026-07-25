@@ -11,9 +11,9 @@ export const SYMBOLS_TOOL = "symbols";
 
 export interface SearchParams {
   query: string;
-  queries?: string[];
   repos?: string[];
   limit?: number;
+  depth?: number;
   mode?: "hybrid" | "semantic" | "keyword";
   full?: boolean;
 }
@@ -51,12 +51,12 @@ interface AnySchema {
 const SEARCH_SCHEMA = {
   type: "object" as const,
   properties: {
-    query: { type: "string", description: "Natural-language description of the code to find. Use prose, not regex." },
-    queries: { type: "array", items: { type: "string" }, description: "Additional phrasings fused into one ranked, deduped result. Decompose a multi-facet question into queries[] up front — never make serial search calls." },
+    query: { type: "string", description: "One question, in prose, about one thing. Ask what you actually want to know (\"how does PIN blocking work\") — the answer is assembled by walking the call graph out from the match, so you do not need to name the symbols involved, and stuffing identifiers in makes the seed worse, not better." },
     repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to search. Omit to search all indexed repos." },
-    limit: { type: "number", description: "Max top-level results (default 5)." },
+    limit: { type: "number", description: "Retrieval seeds the subgraph is grown from (default 5). Raise it for a broader area, not for more code per symbol." },
+    depth: { type: "number", description: "Call-graph hops expanded from each seed (default 2). 3 for blast-radius questions (\"what breaks if I change X\"); 0 for pure retrieval with no expansion." },
     mode: { type: "string", enum: ["hybrid", "semantic", "keyword"], description: "hybrid (default, dense+BM25 RRF-fused), semantic (dense only), keyword (BM25 only, no model load)." },
-    full: { type: "boolean", description: "Attach verbatim source to every block. Default false returns an outline (symbol, file:line anchor, call graph, no source) at a fraction of the tokens. Survey with the outline, then set full=true on the narrowed query — or just Read an anchor." },
+    full: { type: "boolean", description: "Attach verbatim source to EVERY symbol in the subgraph. Rarely needed: the default already ships source for the top-ranked few and anchors for the rest. Use it only after the default answer showed you the area and you need all of it at once." },
   },
   required: ["query"],
 };
@@ -107,9 +107,9 @@ export interface ToolDef {
 export const TOOLS: ToolDef[] = [
   {
     name: SEARCH_TOOL,
-    description: "Semantic code search across indexed repos. Fuses multi-facet queries into one ranked, deduped bundle. Returns an outline by default: every matching symbol with a copy-pasteable file:line anchor and its 1-hop call graph, no source. Set full=true to attach verbatim on-disk source (then each block is a completed Read, not a pointer to one). Multi-repo queries are balanced per repo. Preferred over grep/Grep/Glob for conceptual and natural-language searches.",
+    description: "Answers a question about a codebase with an assembled call subgraph, not a ranked list. It retrieves seeds, then walks call_edges out from them and ranks every symbol by how many seeds converge on it — so one call returns the symbol that matched AND the machinery around it (what it calls, what calls it, where state is persisted, which tests cover it), each with a copy-pasteable repo/path:line anchor. The top-ranked few carry verbatim on-disk source; the rest carry anchor + graph. This is the call that replaces reading an outline, picking a name out of it, and searching again for that name. Preferred over grep/Grep/Glob for anything conceptual.",
     inputSchema: SEARCH_SCHEMA,
-    annotations: { title: "Semantic code search", readOnlyHint: true },
+    annotations: { title: "Assembled code search", readOnlyHint: true },
   },
   {
     name: INDEX_TOOL,
@@ -141,20 +141,20 @@ export const INSTRUCTIONS = `Pick by question shape. Conceptual or cross-file: s
 
 Scope to the current repo: pass repos with just the current project unless the user asks about others or "all repos". Unscoped search drifts into unrelated repos.
 
-Fuse, do not loop. A multi-facet question is ONE search with queries[]. Multiple repos is ONE search with repos[]. Never fire serial narrow searches.
+Ask ONE question, in prose. search seeds on it, then walks the call graph out from those seeds and ranks by how many converge. So "how does PIN blocking work" beats a pile of guessed identifiers — keyword-stuffing degrades the seed. Two unrelated things are two calls, not one padded call. Widen with depth (default 2; 3 for blast radius), not with more words.
 
-Outline first, source second. search returns an outline by default: each match's repo/path:line anchor, kind, and 1-hop call graph — no source, a fraction of the tokens. Survey with it, then get code only where it is load-bearing: re-run the narrowed query with full=true, or Read an anchor. full=true on a broad first call is the most expensive thing you can do.
+What comes back is an assembled subgraph, not a ranked list: the matching symbols plus their callers, callees and covering tests, each with a repo/path:line anchor. That IS the answer — do not spend another search on a name you can already see in it, or grep to confirm an anchor it gave you.
 
-Two contracts, and they differ:
-- Outline (default): you have locations, not code. Cite anchors freely, but do NOT describe what a symbol does from its name and anchor alone — Read it or re-run with full=true.
-- full=true: each block is verbatim, current on-disk source. Treat each block as a Read you have already performed — do not re-open that file to re-read what it already shows. Truncated blocks carry a continuation hint.
-In both, refs (called by / calls / also defined / covered by) are answers with file:line, not files to open. "(this file:N)" is the block's own file; an "(external)" callee has no local definition, so do not chase it. Neither contract forbids verifying a separate claim.
+Two kinds of block, and confusing them is a correctness bug:
+- with a fenced body: verbatim, current on-disk source. Treat each block as a Read you have already performed — do not re-open that file. Truncated bodies carry a continuation hint.
+- marked [outline]: no source. Cite its anchor freely, but do NOT describe what a symbol does from its name and anchor alone — Read the anchor if it matters.
+refs (called by / calls / also defined / covered by) and via are answers with file:line, not files to open. "(this file:N)" is the block's own file; an "(external)" callee has no local definition, so do not chase it.
+
+full=true puts source on every block; rarely the right first call.
 
 Readiness: search self-reports. Code 20 → run codeseekr setup; 30 → codeseekr index <path>. (0 ready, 10 bad platform, 40 stale → reindex, 50 model mismatch → reset.) Search auto-refreshes; index is idempotent.
 
-Match effort to the question:
-- "How does X work", "where is X": one fused outline, then full or Read on the two or three symbols that actually matter.
-- "What would it take", "what breaks if I change X", "is X wired up", any migration or estimate: a survey is a hypothesis, not a conclusion. VERIFY each load-bearing claim with a targeted follow-up — does that binding or registration actually exist. Separate verified from inferred; never report a percent-done or a "just flip X" without confirming X exists. Cheap point-lookups (symbols, a keyword search, a grep, one Read) are expected here and do not violate the contract.`;
+Match effort to the question. "How does X work", "where is X": one call. "What would it take", "what breaks if I change X", "is X wired up": raise depth, then treat the result as a hypothesis and VERIFY each load-bearing claim — does that binding actually exist. Separate verified from inferred; never report a percent-done or a "just flip X" without confirming X exists. Cheap point-lookups (symbols, a grep, one Read) are expected here and do not violate the contract.`;
 
 function fmtIndexResult(r: IndexResult): string {
   const parts = [`indexed ${r.repo.name}`];

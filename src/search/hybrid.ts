@@ -77,42 +77,6 @@ export class HybridSearch {
   }
 
   /**
-   * Fuse multiple queries into one ranked result set. All queries are embedded
-   * in a single batch call, then their dense + sparse candidates are accumulated
-   * into a shared RRF map (deduped by chunkId). Useful when a concept spans
-   * multiple phrasings — avoids serial searches and cross-query rank inflation.
-   */
-  async searchMulti(queries: string[], options: SearchOptions = {}): Promise<SearchResult[]> {
-    if (queries.length === 0) return [];
-    const limit = options.limit ?? 5;
-    const mode = options.mode ?? "hybrid";
-    const repoIds = this.resolveRepoIds(options.repos);
-    if (repoIds && repoIds.length === 0) return [];
-
-    const vecs = await this.embedQueries(queries, mode);
-    return this.runRRFMulti(queries.map((text, i) => ({ text, vec: vecs[i] })), limit, repoIds, mode);
-  }
-
-  /**
-   * Multi-query search with per-repo balancing: combines `searchMulti`'s query
-   * fusion with `searchPerRepo`'s starvation fix. Each named repo gets its own
-   * RRF pass over all queries, so fusing phrasings with `-q` can no longer let a
-   * dominant repo exhaust the slot budget and starve the others. All queries are
-   * embedded once (single batch) and reused across every repo pass.
-   */
-  async searchMultiPerRepo(queries: string[], options: SearchOptions = {}): Promise<RepoResults[]> {
-    if (queries.length === 0) return [];
-    const limit = options.limit ?? 5;
-    const mode = options.mode ?? "hybrid";
-    const repos = this.resolveNamedRepos(options.repos);
-    if (repos.length === 0) return [];
-
-    const vecs = await this.embedQueries(queries, mode);
-    const pairs = queries.map((text, i) => ({ text, vec: vecs[i] }));
-    return repos.map((repo) => ({ repo, results: this.runRRFMulti(pairs, limit, [repo.id], mode) }));
-  }
-
-  /**
    * Core RRF pipeline: accepts one or more (text, vec) pairs and fuses all their
    * dense + sparse candidates into a single ranked result set. Dedup is inherent
    * (same chunkId accumulates contributions from every query). Path-weighted and

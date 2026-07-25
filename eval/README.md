@@ -30,9 +30,10 @@ guards the behavior half of that.
 
 | Metric | What it catches | Target |
 |---|---|---|
-| `reverify` | grep/cat/Read that re-opens a file a **`full`** search already returned in full — the search→re-read loop that caused the regression. Reading an anchor an outline returned is correct and is not counted. | → ~0 (gate ≤ 2) |
-| `pctFull` | asking for source instead of surveying with the outline first | ≤ 34% |
-| `maxSerialRun` | back-to-back searches that should have been one fused multi-query call | ≤ 2 |
+| `reverify` | grep/cat/Read that re-opens a file a **`full`** search already returned in full — the search→re-read loop that caused the regression. Reading an anchor the bundle returned is correct and is not counted. | → ~0 (gate ≤ 2) |
+| `pctChained` | searches whose query quotes an identifier the **previous** result already surfaced — the agent hand-walking the call graph, one round trip per hop. The behavior traversal exists to delete. | ≤ 20% |
+| `pctFull` | asking for source everywhere when the default already ships it on the top hits | ≤ 20% |
+| `maxSerialRun` | back-to-back searches — traversal should have made the follow-ups unnecessary | ≤ 2 |
 | duration / tokens | headline cost; must beat the grep-only baseline | ≤ baseline |
 
 `reverify` is the one to guard hardest: it's the single counter that explains the
@@ -108,7 +109,9 @@ no `--no-refresh` needed.
 ```
 
 The scorer classifies `mcp__codeseekr__search` as `cs-search` and
-`mcp__codeseekr__{index,status,doctor,symbols}` as `cs-admin` — a new bucket for
-readiness detours. The `pctFused` counter detects MCP `queries[]` (schema-native
-fusion) and CLI `-q` (flag fusion). Readiness detours count the admin-call +
-failed-search pair.
+`mcp__codeseekr__{index,status,doctor,symbols}` as `cs-admin` — a bucket for
+readiness detours. The `pctChained` counter compares each search's query against
+the identifiers in the *immediately preceding* result: a hit means the agent read
+a name off one answer and spent a whole round trip asking about it. Only the last
+result counts, since reusing a term from four calls ago is ordinary vocabulary.
+Readiness detours count the admin-call + failed-search pair.

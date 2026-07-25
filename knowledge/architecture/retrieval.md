@@ -54,19 +54,50 @@ fusion, path re-rank, or per-*file* dedup guarantees each named repo appears.
 
 To prevent that, a multi-repo search runs **one independent RRF pass per named
 repo** and returns the results grouped by repo (`RepoResults[]`), each with its own
-`limit` budget. `searchPerRepo` handles the single-query case; `searchMultiPerRepo`
-handles multi-query (`-q`) — it embeds all queries once and reuses them across every
-repo pass. `cli.ts` routes any `--repo a b …` search (with or without `-q`) through
-these, so batching repos into one call — which the MCP guidance encourages — always returns
-a balanced set instead of forcing a follow-up per-repo search.
+`limit` budget. `searchPerRepo` returns that grouped shape; the flat `search` path
+applies the same per-repo pools internally, so batching repos into one call always
+returns a balanced set instead of forcing a follow-up per-repo search.
 
 A single repo (or the all-repos case, when `--repo` is omitted) still uses the flat
-fused path (`search` / `searchMulti`), where there is nothing to starve.
+path, where there is nothing to starve.
+
+> Multi-query fusion (`queries[]`, CLI `-q`) used to live here and is **gone**.
+> It was sold as "one call for a multi-facet question", but RRF fuses ranks into
+> a single pool: five unrelated facets sharing eight slots meant each got a hit
+> or two and the rest of the budget was dilution. Traversal covers the real need
+> (one question, the machinery around it) without that failure mode, and `depth`
+> is the dial for widening.
 
 > This starvation was caught by the agent eval's `maxSerialRun` counter: a fused
 > `--repo android-mach iOS-mach` search returned android-only hits, forcing a
 > separate iOS search. See [benchmarking](../tools/benchmarking.md).
 
+## Traversal
+
+Retrieval stops here, and it only has to land *somewhere in the neighbourhood*.
+`search/traverse.ts` takes the ranked hits as **seeds**, resolves each to its
+enclosing symbol, and runs a level-synchronous BFS over `call_edges` in both
+directions (`search.traversal.depth`, default 2 hops):
+
+- **Downstream** via `getCallEdgesInRange`, resolved through `resolveCallee`
+  (same file → same module → repo-unique). An unresolvable callee stays external
+  and is **not** followed: a confidently wrong edge is worse than a missing one.
+- **Upstream** via `getCallersOf`, with each `caller_name_path` mapped back to a
+  real enclosing symbol; an ambiguous name yields nothing rather than a guess.
+
+Each node's score is the seed relevance flowing into it, and scores **accumulate**
+rather than max — that is what makes convergence beat rank. A parent's outflow is
+`score × decay`, **split across its resolved edges** (out-degree normalization, as
+in PageRank). Skipping that split lets a symbol with sixteen edges inject sixteen
+times its own weight into the graph; on the bench that put three `__init__`
+methods above every seed and cut the share of answers arriving with source from
+97% to 78%.
+
+Cycles terminate because a node is expanded at most once, and the whole set is cut
+to `search.traversal.budget` (default 12) in score order. That budget is calibrated
+for the default depth and scales with `--depth`, so asking for a wider walk does not
+throw the extra ring away at the same cap. It never falls below `limit`.
+
 ## Result shape
 
-Each result carries `repoName`, `relPath`, `startLine`/`endLine`, `symbol`, `kind`, `score`, the `content`, and the `denseRank`/`bm25Rank` it held in each retriever. Bodies are symbol-complete but capped at `search.maxBlockLines` (default 80) with a continuation hint, and the 1-hop graph is capped per block; `--full` lifts both. See the [CLI Reference](../usage/cli-reference.md) and [Scripting &amp; Agents](../usage/scripting-and-agents.md).
+Each retrieval hit carries `repoName`, `relPath`, `startLine`/`endLine`, `symbol`, `kind`, `score`, the `content`, and the `denseRank`/`bm25Rank` it held in each retriever. After traversal each block additionally carries `hop`, `reachedBy` (distinct seeds converging on it) and `via` (the edge it arrived on). Bodies are symbol-complete but capped at `search.maxBlockLines` (default 80) with a continuation hint, and go to the top `search.traversal.bodies` symbols only; `--full` lifts both. See the [CLI Reference](../usage/cli-reference.md) and [Scripting &amp; Agents](../usage/scripting-and-agents.md).

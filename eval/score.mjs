@@ -18,17 +18,20 @@
  *                anti-pattern that made the with-codeseekr agent SLOWER than
  *                grep-only. Reading an anchor an *outline* returned is the
  *                documented next step and is not counted. Target → ~0.
- *   pctFull      share of codeseekr searches that asked for source. Search
- *                defaults to an outline; full is the deliberate second step on a
- *                narrowed query. A high share means the agent is skipping the
- *                survey and paying for bodies it will not read. Target ≤ 0.34.
- *   maxSerialRun longest run of back-to-back codeseekr searches — proxy for serial
- *                narrow searches that should have been one fused multi-query call.
- *                Each search pays a fixed embedding round-trip. Target ≤ 2.
+ *   pctFull      share of codeseekr searches that asked for source everywhere.
+ *                A default search already carries source on its top-ranked
+ *                symbols, so full is a rare deliberate widening, not a second
+ *                step every question needs. Target ≤ 0.2.
+ *   maxSerialRun longest run of back-to-back codeseekr searches. Each pays a
+ *                fixed embedding round-trip, and traversal is supposed to make
+ *                the follow-ups unnecessary. Target ≤ 2.
  *
- *   pctFused           share of searches carrying ≥ 2 phrasings. Schema-native
- *                      fusion (MCP queries[]) or CLI -q. Hypothesis: MCP pushes
- *                      this up. Higher is better.
+ *   pctChained         share of searches whose query quotes an identifier the
+ *                      PREVIOUS codeseekr result already surfaced — the agent
+ *                      hand-walking the call graph one round trip per hop. This
+ *                      is the exact behavior traversal exists to delete, so it
+ *                      is the headline behavioral metric. Lower is better;
+ *                      target ≤ 0.2.
  *   readinessDetours    cs-admin calls (index/status/doctor/symbols) plus the
  *                       failed search that triggered them. Hypothesis: structured
  *                       readiness shrinks the token cost of each detour.
@@ -55,8 +58,9 @@ import { fileURLToPath } from "node:url";
 /** Absolute gates a single run must satisfy regardless of any baseline. */
 export const GATES = {
   reverifyMax: 2, // a stray confirm or two is fine; the loop is not
-  pctFullMax: 0.34, // source is the narrowed second step, not the opening move
-  maxSerialRunMax: 2, // 3+ back-to-back searches → should have been fused
+  pctFullMax: 0.2, // the default already ships source where it matters
+  maxSerialRunMax: 2, // 3+ back-to-back searches → the bundle was not read
+  pctChainedMax: 0.2, // chasing names out of the last result is the old loop
 };
 
 /** When comparing against a baseline, the candidate must be at least this much
@@ -137,21 +141,37 @@ function isFullSearch(call) {
   return /--full\b/.test(call.input) || /"full"\s*:\s*true/.test(call.input);
 }
 
-/** Returns whether a call is a fused search (≥ 2 phrasings).
- *  CLI arm: -q present. MCP arm: queries property in JSON args. */
-function isFusedSearch(call) {
-  const input = call.input;
-  // CLI: -q flag present
-  if (/-q\b/.test(input)) return true;
-  // MCP: JSON args with queries array of length ≥ 1 (which, combined with the
-  // primary query, gives ≥ 2 phrasings)
-  try {
-    // MCP calls come in as JSON arguments string
-    if (input.startsWith("{")) {
-      const parsed = JSON.parse(input);
-      if (Array.isArray(parsed.queries) && parsed.queries.length > 0) return true;
-    }
-  } catch { /* not JSON */ }
+/**
+ * Identifiers worth tracking across calls: UpperCamel, lowerCamel, snake_case
+ * and SCREAMING_SNAKE. Every branch requires an internal case change or an
+ * underscore, so ordinary prose words ("blocking", "storage") never match —
+ * only things that look like they were copied out of code.
+ *
+ * lowerCamel is the branch that matters most: real transcripts chase method
+ * names (`generateAsymmetricKey`, `createCipher`), not class names.
+ */
+const IDENT_RE = /\b(?:[A-Z][a-z0-9]+[A-Za-z0-9]*|[a-z][a-z0-9]*(?:[A-Z][a-z0-9]*)+|[A-Za-z][a-z0-9]*(?:_[A-Za-z0-9]+)+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b/g;
+
+/** Distinct identifier-shaped tokens in a blob. */
+function identifiers(text) {
+  return new Set((text || "").match(IDENT_RE) ?? []);
+}
+
+/**
+ * Did this search quote an identifier the previous codeseekr result already
+ * handed over? That is the loop traversal replaces: read a name off one
+ * result, spend a whole round trip asking about it, repeat. The transcripts
+ * that motivated this showed nine such calls for a single constant.
+ *
+ * Only the immediately preceding result counts. Reusing a term from four calls
+ * ago is ordinary vocabulary; quoting one straight out of the last answer is
+ * hand-walking the graph.
+ */
+function isChainedSearch(call, prevResultIdents) {
+  if (!prevResultIdents || prevResultIdents.size === 0) return false;
+  for (const id of identifiers(call.input)) {
+    if (prevResultIdents.has(id)) return true;
+  }
   return false;
 }
 
@@ -171,7 +191,16 @@ export function metrics(parsed) {
   const searches = tagged.filter((c) => c.kind === "cs-search");
   const csSearches = searches.length;
   const fullSearches = searches.filter(isFullSearch).length;
-  const fusedSearches = searches.filter((c) => isFusedSearch(c)).length;
+
+  // Chained searches need call order, so they are counted over the tagged
+  // stream rather than the filtered search list.
+  let chainedSearches = 0;
+  let prevResultIdents = null;
+  for (const c of tagged) {
+    if (c.kind !== "cs-search") continue;
+    if (isChainedSearch(c, prevResultIdents)) chainedSearches++;
+    prevResultIdents = identifiers(c.result);
+  }
 
   // Single pass: serial runs, readiness detours, re-verification, token buckets.
   // Readiness detour: an admin call (index/status/doctor/symbols) that follows a
@@ -252,7 +281,7 @@ export function metrics(parsed) {
     toolUses: parsed.toolUses,
     csSearches,
     pctFull: csSearches ? fullSearches / csSearches : 0,
-    pctFused: csSearches ? fusedSearches / csSearches : 0,
+    pctChained: csSearches ? chainedSearches / csSearches : 0,
     maxSerialRun,
     reverify,
     readinessDetours,
@@ -272,7 +301,9 @@ export function gate(m) {
   if (m.pctFull > GATES.pctFullMax)
     failures.push(`pctFull ${(m.pctFull * 100).toFixed(0)}% > ${GATES.pctFullMax * 100}% (reflex --full)`);
   if (m.maxSerialRun > GATES.maxSerialRunMax)
-    failures.push(`maxSerialRun ${m.maxSerialRun} > ${GATES.maxSerialRunMax} (unfused serial searches)`);
+    failures.push(`maxSerialRun ${m.maxSerialRun} > ${GATES.maxSerialRunMax} (serial searches)`);
+  if (m.pctChained > GATES.pctChainedMax)
+    failures.push(`pctChained ${(m.pctChained * 100).toFixed(0)}% > ${GATES.pctChainedMax * 100}% (hand-walking the call graph)`);
   return { pass: failures.length === 0, failures };
 }
 
@@ -302,7 +333,7 @@ function fmtMs(ms) {
   return ms == null ? "?" : `${(ms / 1000).toFixed(0)}s`;
 }
 
-const TABLE_HEAD = "label                   dur    tokens  cs#  full fused  ser  rev detour   gate";
+const TABLE_HEAD = "label                   dur    tokens  cs#  full chain  ser  rev detour   gate";
 
 function row(label, m, g) {
   const flags = g.pass ? "PASS" : "FAIL";
@@ -312,7 +343,7 @@ function row(label, m, g) {
     String(m.tokens ?? "?").padStart(8),
     String(m.csSearches).padStart(4),
     `${(m.pctFull * 100).toFixed(0)}%`.padStart(5),
-    `${(m.pctFused * 100).toFixed(0)}%`.padStart(5),
+    `${(m.pctChained * 100).toFixed(0)}%`.padStart(5),
     String(m.maxSerialRun).padStart(4),
     String(m.reverify).padStart(4),
     String(m.readinessDetours).padStart(6),

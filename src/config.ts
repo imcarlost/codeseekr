@@ -45,6 +45,22 @@ const DEFAULTS: CodeseekrConfig = {
     docPenalty: 0.55,
     testPenalty: 0.4,
     maxBlockLines: 80,
+    // Depth 2 is the shape of the question agents kept asking by hand: the
+    // symbol that matched, what it calls, and what calls that. Depth 3 is
+    // reachable per-call for blast-radius questions but is not the default —
+    // fanout compounds, and the third ring is mostly framework noise.
+    // Budget 12 lands a call at roughly what the old outline-only call cost
+    // (~10 KB against ~9.3 KB) while carrying the chain and source on the top
+    // symbols — so the assembled answer is not a more expensive call than the
+    // survey it replaces. Above 12 the extra symbols measurably cost tokens
+    // without changing whether the question got answered.
+    traversal: {
+      depth: 2,
+      fanout: 8,
+      decay: 0.55,
+      budget: 12,
+      bodies: 3,
+    },
   },
 };
 

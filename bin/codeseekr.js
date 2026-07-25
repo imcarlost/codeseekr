@@ -3137,7 +3137,23 @@ var init_config = __esm({
         maxPerFile: 2,
         docPenalty: 0.55,
         testPenalty: 0.4,
-        maxBlockLines: 80
+        maxBlockLines: 80,
+        // Depth 2 is the shape of the question agents kept asking by hand: the
+        // symbol that matched, what it calls, and what calls that. Depth 3 is
+        // reachable per-call for blast-radius questions but is not the default —
+        // fanout compounds, and the third ring is mostly framework noise.
+        // Budget 12 lands a call at roughly what the old outline-only call cost
+        // (~10 KB against ~9.3 KB) while carrying the chain and source on the top
+        // symbols — so the assembled answer is not a more expensive call than the
+        // survey it replaces. Above 12 the extra symbols measurably cost tokens
+        // without changing whether the question got answered.
+        traversal: {
+          depth: 2,
+          fanout: 8,
+          decay: 0.55,
+          budget: 12,
+          bodies: 3
+        }
       }
     };
   }
@@ -5615,38 +5631,6 @@ var init_hybrid = __esm({
         }));
       }
       /**
-       * Fuse multiple queries into one ranked result set. All queries are embedded
-       * in a single batch call, then their dense + sparse candidates are accumulated
-       * into a shared RRF map (deduped by chunkId). Useful when a concept spans
-       * multiple phrasings — avoids serial searches and cross-query rank inflation.
-       */
-      async searchMulti(queries, options = {}) {
-        if (queries.length === 0) return [];
-        const limit = options.limit ?? 5;
-        const mode = options.mode ?? "hybrid";
-        const repoIds = this.resolveRepoIds(options.repos);
-        if (repoIds && repoIds.length === 0) return [];
-        const vecs = await this.embedQueries(queries, mode);
-        return this.runRRFMulti(queries.map((text, i) => ({ text, vec: vecs[i] })), limit, repoIds, mode);
-      }
-      /**
-       * Multi-query search with per-repo balancing: combines `searchMulti`'s query
-       * fusion with `searchPerRepo`'s starvation fix. Each named repo gets its own
-       * RRF pass over all queries, so fusing phrasings with `-q` can no longer let a
-       * dominant repo exhaust the slot budget and starve the others. All queries are
-       * embedded once (single batch) and reused across every repo pass.
-       */
-      async searchMultiPerRepo(queries, options = {}) {
-        if (queries.length === 0) return [];
-        const limit = options.limit ?? 5;
-        const mode = options.mode ?? "hybrid";
-        const repos2 = this.resolveNamedRepos(options.repos);
-        if (repos2.length === 0) return [];
-        const vecs = await this.embedQueries(queries, mode);
-        const pairs = queries.map((text, i) => ({ text, vec: vecs[i] }));
-        return repos2.map((repo) => ({ repo, results: this.runRRFMulti(pairs, limit, [repo.id], mode) }));
-      }
-      /**
        * Core RRF pipeline: accepts one or more (text, vec) pairs and fuses all their
        * dense + sparse candidates into a single ranked result set. Dedup is inherent
        * (same chunkId accumulates contributions from every query). Path-weighted and
@@ -5825,53 +5809,206 @@ var init_resolve = __esm({
   }
 });
 
+// src/search/traverse.ts
+function traverse(store, seeds, opts) {
+  const nodes = /* @__PURE__ */ new Map();
+  const reach = /* @__PURE__ */ new Map();
+  const expanded = /* @__PURE__ */ new Set();
+  const nodeKey = (repoId, relPath, startLine) => `${repoId}:${relPath}:${startLine}`;
+  for (const seed of seeds) {
+    const { hit, symbol } = seed;
+    const startLine = symbol?.startLine ?? hit.startLine;
+    const key = nodeKey(hit.repoId, hit.relPath, startLine);
+    const existing = nodes.get(key);
+    if (existing) {
+      existing.score = Math.max(existing.score, hit.score);
+      continue;
+    }
+    nodes.set(key, {
+      key,
+      repoId: hit.repoId,
+      repoName: hit.repoName,
+      relPath: hit.relPath,
+      absPath: hit.absPath,
+      symbol,
+      startLine,
+      endLine: symbol?.endLine ?? hit.endLine,
+      kind: symbol?.kind ?? hit.kind,
+      language: hit.language,
+      hop: 0,
+      score: hit.score,
+      reachedBy: 1,
+      via: [],
+      seedHit: hit
+    });
+    reach.set(key, /* @__PURE__ */ new Set([key]));
+  }
+  let frontier = [...nodes.values()];
+  for (let hop = 1; hop <= opts.depth && frontier.length > 0; hop++) {
+    const next = /* @__PURE__ */ new Map();
+    const visit = (sym, parent, prov, share) => {
+      const key = nodeKey(sym.repoId, sym.relPath, sym.startLine);
+      if (key === parent.key) return;
+      const inflow = share * pathWeight(sym.relPath, opts.docPenalty, opts.testPenalty);
+      const seen = nodes.get(key);
+      if (seen) {
+        seen.score += inflow;
+        for (const s of reach.get(parent.key)) reach.get(key).add(s);
+        if (seen.hop === hop) seen.via.push(prov);
+        return;
+      }
+      const fresh = {
+        key,
+        repoId: sym.repoId,
+        repoName: sym.repoName,
+        relPath: sym.relPath,
+        absPath: sym.absPath,
+        symbol: sym,
+        startLine: sym.startLine,
+        endLine: sym.endLine,
+        kind: sym.kind,
+        language: sym.language,
+        hop,
+        score: inflow,
+        reachedBy: 0,
+        via: [prov]
+      };
+      nodes.set(key, fresh);
+      next.set(key, fresh);
+      reach.set(key, new Set(reach.get(parent.key)));
+    };
+    for (const node of frontier) {
+      if (expanded.has(node.key)) continue;
+      expanded.add(node.key);
+      const sym = node.symbol;
+      if (!sym) continue;
+      const found = [];
+      for (const edge of store.getCallEdgesInRange(
+        node.repoId,
+        node.relPath,
+        node.startLine,
+        node.endLine,
+        opts.fanout
+      )) {
+        const defs = store.getSymbolsByName(edge.calleeName, [node.repoId], CALLEE_DEF_FETCH);
+        const local = resolveCallee(defs, node.relPath);
+        if (!local) continue;
+        found.push({
+          sym: local,
+          prov: { from: sym.namePath, fromRelPath: node.relPath, direction: "called-by", line: edge.line }
+        });
+      }
+      const leaf = sym.namePath.split(".").pop();
+      if (leaf) {
+        for (const group of store.getCallersOf(leaf, [node.repoId], opts.fanout)) {
+          if (!group.callerNamePath) continue;
+          const caller = resolveCaller(store, node.repoId, group.callerNamePath, group.relPath);
+          if (!caller) continue;
+          found.push({
+            sym: caller,
+            prov: { from: sym.namePath, fromRelPath: node.relPath, direction: "calls", line: group.line }
+          });
+        }
+      }
+      if (found.length === 0) continue;
+      const share = node.score * opts.decay / found.length;
+      for (const { sym: target, prov } of found) visit(target, node, prov, share);
+    }
+    frontier = [...next.values()];
+  }
+  for (const node of nodes.values()) {
+    node.reachedBy = reach.get(node.key)?.size ?? 1;
+    node.via.sort((a, b) => a.from.localeCompare(b.from) || a.line - b.line);
+    if (node.via.length > VIA_CAP) node.via = node.via.slice(0, VIA_CAP);
+  }
+  return [...nodes.values()].sort(
+    (a, b) => b.score - a.score || a.hop - b.hop || a.relPath.localeCompare(b.relPath) || a.startLine - b.startLine
+  ).slice(0, opts.budget);
+}
+function resolveCaller(store, repoId, callerNamePath, relPath) {
+  const candidates = store.querySymbols({
+    repoIds: [repoId],
+    pattern: callerNamePath,
+    limit: CALLER_DEF_FETCH
+  });
+  if (candidates.length === 0) return void 0;
+  const sameFile = candidates.filter((c) => c.relPath === relPath);
+  if (sameFile.length > 0) {
+    return sameFile.reduce(
+      (best, c) => c.endLine - c.startLine < best.endLine - best.startLine ? c : best
+    );
+  }
+  return candidates.length === 1 ? candidates[0] : void 0;
+}
+var CALLEE_DEF_FETCH, CALLER_DEF_FETCH, VIA_CAP;
+var init_traverse = __esm({
+  "src/search/traverse.ts"() {
+    "use strict";
+    init_resolve();
+    init_pathClass();
+    CALLEE_DEF_FETCH = 5;
+    CALLER_DEF_FETCH = 4;
+    VIA_CAP = 3;
+  }
+});
+
 // src/search/fused.ts
 import fs6 from "node:fs";
 async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   const limit = opts.limit ?? DEFAULT_LIMIT;
   const mode = opts.mode ?? "hybrid";
+  const tcfg = cfg.search.traversal;
+  const depth = Math.max(0, opts.depth ?? tcfg.depth);
   const caps = opts.full ? {
-    bodies: true,
     maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
     callers: FULL_CAP,
     callees: FULL_CAP,
     definitions: FULL_CAP,
     suppressCommonDefinitions: false
   } : {
-    bodies: false,
-    maxLines: 0,
+    maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
     callers: CALLER_CAP,
     callees: CALLEE_CAP,
     definitions: DEFINITIONS_CAP,
     suppressCommonDefinitions: true
   };
   const degraded = searcher.isDegraded(mode);
-  const allQueries = [query, ...opts.queries ?? []];
-  const results = allQueries.length > 1 ? await searcher.searchMulti(allQueries, { limit, repos: opts.repos, mode }) : await searcher.search(query, { limit, repos: opts.repos, mode });
-  const blockKey = (repoId, relPath, start) => `${repoId}\0${relPath}\0${start}`;
-  const seen = /* @__PURE__ */ new Map();
+  const hits = await searcher.search(query, { limit, repos: opts.repos, mode });
+  const seeds = hits.map((hit) => ({
+    hit,
+    symbol: store.getEnclosingSymbol(hit.repoId, hit.relPath, hit.startLine, hit.endLine)
+  }));
+  const nodes = traverse(store, seeds, {
+    depth,
+    fanout: tcfg.fanout,
+    decay: tcfg.decay,
+    budget: budgetFor(tcfg.budget, tcfg.depth, depth, limit),
+    docPenalty: cfg.search.docPenalty,
+    testPenalty: cfg.search.testPenalty
+  });
+  const bodyBudget = opts.full ? nodes.length : Math.min(tcfg.bodies, nodes.length);
+  const withBody = new Set(nodes.slice(0, bodyBudget).map((n) => n.key));
   const groups = /* @__PURE__ */ new Map();
-  for (const hit of results) {
-    const sym = store.getEnclosingSymbol(hit.repoId, hit.relPath, hit.startLine, hit.endLine);
-    const start = sym?.startLine ?? hit.startLine;
-    const key = blockKey(hit.repoId, hit.relPath, start);
-    if (seen.has(key)) continue;
-    const block = buildBlock(store, cfg, hit, sym, caps);
-    seen.set(key, block);
-    const gk = `${hit.repoId}\0${hit.relPath}`;
+  for (const node of nodes) {
+    const block = buildBlock(store, node, caps, withBody.has(node.key));
+    const gk = `${node.repoId} ${node.relPath}`;
     let group = groups.get(gk);
     if (!group) {
-      group = { repo: hit.repoName, relPath: hit.relPath, absPath: hit.absPath, blocks: [] };
+      group = { repo: node.repoName, relPath: node.relPath, absPath: node.absPath, blocks: [] };
       groups.set(gk, group);
     }
     group.blocks.push(block);
   }
   const files = [...groups.values()];
   for (const g of files) g.blocks.sort((a, b) => a.startLine - b.startLine);
+  const blocks = files.flatMap((f) => f.blocks);
+  const sourced = blocks.filter((b) => b.body !== void 0).length;
   const out = {
     query,
-    contract: caps.bodies ? OUTPUT_CONTRACT : OUTLINE_CONTRACT,
-    outline: !caps.bodies,
+    contract: sourced === 0 ? OUTLINE_CONTRACT : sourced === blocks.length ? OUTPUT_CONTRACT : SUBGRAPH_CONTRACT,
+    outline: sourced === 0,
+    depth,
+    seeds: seeds.length,
     files
   };
   if (degraded) {
@@ -5880,18 +6017,24 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   }
   return out;
 }
-function buildBlock(store, cfg, hit, sym, caps) {
-  const startLine = sym?.startLine ?? hit.startLine;
-  const symbolEndLine = sym?.endLine ?? hit.endLine;
-  const symbolPath = sym?.namePath ?? hit.symbol;
-  const read = caps.bodies ? readBody(hit.absPath, startLine, symbolEndLine, caps.maxLines, hit.content) : void 0;
+function budgetFor(budget, defaultDepth, depth, limit) {
+  const scaled = depth > defaultDepth && defaultDepth > 0 ? Math.round(budget * depth / defaultDepth) : budget;
+  return Math.max(scaled, limit);
+}
+function buildBlock(store, node, caps, sourced) {
+  const { startLine, endLine: symbolEndLine, relPath, repoId } = node;
+  const symbolPath = node.symbol?.namePath ?? node.seedHit?.symbol;
+  const read = sourced ? readBody(node.absPath, startLine, symbolEndLine, caps.maxLines, node.seedHit?.content) : void 0;
   const block = {
     symbol: symbolPath,
-    kind: sym?.kind ?? hit.kind,
-    language: hit.language,
+    kind: node.kind,
+    language: node.language,
     startLine,
     endLine: read?.endLine ?? symbolEndLine,
-    score: hit.score,
+    score: node.score,
+    hop: node.hop,
+    reachedBy: node.reachedBy,
+    via: node.via,
     callers: [],
     coverage: { covered: false, tests: [] },
     callees: [],
@@ -5901,7 +6044,7 @@ function buildBlock(store, cfg, hit, sym, caps) {
   if (read?.truncated) block.truncated = read.truncated;
   const leaf = symbolPath?.split(".").pop();
   if (!leaf) return block;
-  const repoIds = [hit.repoId];
+  const repoIds = [repoId];
   const callerGroups = store.getCallersOf(leaf, repoIds, caps.callers * 3);
   for (const g of callerGroups) {
     const ref = {
@@ -5918,27 +6061,28 @@ function buildBlock(store, cfg, hit, sym, caps) {
     }
   }
   block.coverage.covered = block.coverage.tests.length > 0;
-  const edges = store.getCallEdgesInRange(hit.repoId, hit.relPath, startLine, symbolEndLine, caps.callees);
+  const edges = store.getCallEdgesInRange(repoId, relPath, startLine, symbolEndLine, caps.callees);
   block.callees = edges.map((e) => {
     const ref = { name: e.calleeName, line: e.line };
     const defs = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP + 2);
-    const local = resolveCallee(defs, hit.relPath);
+    const local = resolveCallee(defs, relPath);
     if (local) ref.definition = toSymbolRef(local);
     return ref;
   });
   const defsFetch = caps.suppressCommonDefinitions ? DEFINITIONS_NOISE_LIMIT + 1 : caps.definitions + 1;
   const sameLeaf = store.getSymbolsByName(leaf, repoIds, defsFetch);
-  block.definitions = caps.suppressCommonDefinitions && sameLeaf.length > DEFINITIONS_NOISE_LIMIT ? [] : sameLeaf.filter((s) => !(s.relPath === hit.relPath && s.startLine === startLine)).slice(0, caps.definitions).map(toSymbolRef);
+  block.definitions = caps.suppressCommonDefinitions && sameLeaf.length > DEFINITIONS_NOISE_LIMIT ? [] : sameLeaf.filter((s) => !(s.relPath === relPath && s.startLine === startLine)).slice(0, caps.definitions).map(toSymbolRef);
   return block;
 }
 function readBody(absPath, startLine, endLine, maxLines, fallback) {
+  const bail = () => fallback === void 0 ? void 0 : { body: fallback, endLine };
   let lines;
   try {
     lines = fs6.readFileSync(absPath, "utf8").split("\n");
   } catch {
-    return { body: fallback, endLine };
+    return bail();
   }
-  if (startLine > lines.length) return { body: fallback, endLine };
+  if (startLine > lines.length) return bail();
   const wantEnd = Math.min(endLine, lines.length);
   const total = wantEnd - startLine + 1;
   if (maxLines > 0 && total > maxLines) {
@@ -5968,14 +6112,16 @@ function toSymbolRef(s) {
     repo: s.repoName
   };
 }
-var OUTPUT_CONTRACT, OUTLINE_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP;
+var OUTPUT_CONTRACT, OUTLINE_CONTRACT, SUBGRAPH_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP;
 var init_fused = __esm({
   "src/search/fused.ts"() {
     "use strict";
     init_resolve();
     init_pathClass();
+    init_traverse();
     OUTPUT_CONTRACT = "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open.";
     OUTLINE_CONTRACT = "Outline only \u2014 no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open.";
+    SUBGRAPH_CONTRACT = "Assembled call subgraph, not a ranked list: the symbols that matched plus what they call and what calls them, ranked by how many matches converge on each. Blocks with a fenced body are verbatim, current on-disk source \u2014 treat those as Reads you have already performed. Blocks marked [outline] carry no source: Read the anchor or re-run with full (CLI: --full). `via` names the edge that pulled a symbol in; refs (called by / calls / also defined) are answers with file:line, not files to open.";
     DEFAULT_LIMIT = 5;
     CALLER_CAP = 5;
     CALLEE_CAP = 5;
@@ -6011,6 +6157,7 @@ var init_src = __esm({
     init_types();
     init_config();
     init_fused();
+    init_traverse();
     Codeseekr = class {
       config;
       store;
@@ -6091,19 +6238,12 @@ var init_src = __esm({
       searchPerRepo(query, options) {
         return this.searcher.searchPerRepo(query, options);
       }
-      /** Fuse multiple queries into one ranked, deduped result set. */
-      searchMulti(queries, options) {
-        return this.searcher.searchMulti(queries, options);
-      }
-      /** Multi-query search with per-repo balancing (one RRF pass per named repo). */
-      searchMultiPerRepo(queries, options) {
-        return this.searcher.searchMultiPerRepo(queries, options);
-      }
       /**
-       * Graph-fused search (the default `search` verb): top-k chunks resolved to
-       * symbol-complete on-disk bodies grouped by file, each with its 1-hop call
-       * graph (callers split into production vs test coverage, resolved callees,
-       * other definitions) and the treat-as-Read output contract.
+       * Graph-assembled search (the default `search` verb): retrieval seeds
+       * expanded over `call_edges` into one connected subgraph, ranked by how many
+       * seeds converge on each symbol, grouped by file. The highest-scoring few
+       * carry verbatim on-disk source under the treat-as-Read contract; the rest
+       * carry anchor and 1-hop graph.
        */
       searchFused(query, options) {
         return fusedSearch(this.store, this.searcher, this.config, query, options);
@@ -6415,17 +6555,14 @@ function formatFusedPlain(res) {
   const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
   const head = [c.dim(res.contract)];
   if (res.degraded) head.push(c.yellow(`[degraded: ${res.degraded}] ${res.hint ?? ""}`));
-  head.push(
-    c.dim(
-      `${blockCount} ${plural(blockCount, "block")} across ${res.files.length} ${plural(res.files.length, "file")} \xB7 ${res.outline ? "outline" : "full"}`
-    )
-  );
+  head.push(c.dim(summary(res, blockCount)));
   const sections = res.files.map((f) => {
     const lines = [c.cyan(`## ${f.repo}/${f.relPath}`)];
     for (const b of f.blocks) {
       lines.push("");
       lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
-      lines.push(c.dim(`${anchor(f, b)} \xB7 ${b.language} ${b.kind} \xB7 ${span(b)}`));
+      lines.push(c.dim(`${anchor(f, b)} \xB7 ${b.language} ${b.kind} \xB7 ${span(b)} \xB7 ${tier(b)}`));
+      lines.push(...formatVia(b, f, c, false));
       if (b.body !== void 0) lines.push(numberedFence(b.body, b.language, b.startLine, c));
       if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
       lines.push(...formatBlockRefs(b, f, c, false));
@@ -6433,6 +6570,32 @@ function formatFusedPlain(res) {
     return lines.join("\n");
   });
   return [head.join("\n"), ...sections].join("\n\n");
+}
+function tier(b) {
+  const origin = b.hop === 0 ? "match" : `hop ${b.hop}`;
+  const converge = b.reachedBy > 1 ? ` \xD7${b.reachedBy}` : "";
+  return `${b.body === void 0 ? "[outline]" : "source"} \xB7 ${origin}${converge}`;
+}
+function formatVia(b, f, c, pretty) {
+  if (b.via.length === 0) return [];
+  const pad = pretty ? "  " : "";
+  return b.via.map(
+    (v) => c.dim(
+      `${pad}via: ${v.direction === "calls" ? "calls" : "called by"} ${v.from} (${v.fromRelPath === f.relPath ? `this file:${v.line}` : `${v.fromRelPath}:${v.line}`})`
+    )
+  );
+}
+function summary(res, blockCount) {
+  const sourced = res.files.reduce(
+    (s, f) => s + f.blocks.filter((b) => b.body !== void 0).length,
+    0
+  );
+  const parts = [
+    `${blockCount} ${plural(blockCount, "symbol")} across ${res.files.length} ${plural(res.files.length, "file")}`,
+    `${res.seeds} ${plural(res.seeds, "seed")}, depth ${res.depth}`,
+    `${sourced}/${blockCount} with source`
+  ];
+  return parts.join(" \xB7 ");
 }
 function anchor(f, b) {
   return `${f.repo}/${f.relPath}:${b.startLine}`;
@@ -6445,10 +6608,14 @@ function formatFusedPretty(res) {
   const c = style;
   const dot = `  ${c.dim(GLYPH.dot)}  `;
   const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
+  const sourced = res.files.reduce(
+    (s, f) => s + f.blocks.filter((b) => b.body !== void 0).length,
+    0
+  );
   const head = [
-    `${c.cyan(c.bold("codeseekr"))}${dot}${c.bold(String(blockCount))} ${c.dim(plural(blockCount, "block"))}${dot}${c.bold(String(res.files.length))} ${c.dim(plural(res.files.length, "file"))}${dot}${c.dim(res.outline ? "outline" : "full")}`,
+    `${c.cyan(c.bold("codeseekr"))}${dot}${c.bold(String(blockCount))} ${c.dim(plural(blockCount, "symbol"))}${dot}${c.bold(String(res.files.length))} ${c.dim(plural(res.files.length, "file"))}${dot}${c.dim(`${res.seeds} ${plural(res.seeds, "seed")}, depth ${res.depth}`)}${dot}${c.dim(`${sourced}/${blockCount} with source`)}`,
     c.dim(
-      res.outline ? "symbol map only \u2014 no source; Read an anchor or re-run with --full" : "verbatim on-disk source \u2014 each block is a Read already performed"
+      sourced === 0 ? "symbol map only \u2014 no source; Read an anchor or re-run with --full" : sourced === blockCount ? "verbatim on-disk source \u2014 each block is a Read already performed" : "assembled subgraph \u2014 fenced blocks are Reads already performed, [outline] blocks are anchors only"
     )
   ];
   if (res.degraded) head.push(c.yellow(`${GLYPH.warn} degraded: ${res.degraded} ${res.hint ?? ""}`.trimEnd()));
@@ -6457,8 +6624,9 @@ function formatFusedPretty(res) {
     for (const b of f.blocks) {
       lines.push("");
       lines.push(
-        `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}${dot}${c.dim(span(b))}`
+        `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`
       );
+      lines.push(...formatVia(b, f, c, true));
       if (b.body !== void 0) lines.push(numberedBody(b.body, b.startLine, c));
       if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
       lines.push(...formatBlockRefs(b, f, c, true));
@@ -6605,12 +6773,12 @@ var init_tools = __esm({
     SEARCH_SCHEMA = {
       type: "object",
       properties: {
-        query: { type: "string", description: "Natural-language description of the code to find. Use prose, not regex." },
-        queries: { type: "array", items: { type: "string" }, description: "Additional phrasings fused into one ranked, deduped result. Decompose a multi-facet question into queries[] up front \u2014 never make serial search calls." },
+        query: { type: "string", description: 'One question, in prose, about one thing. Ask what you actually want to know ("how does PIN blocking work") \u2014 the answer is assembled by walking the call graph out from the match, so you do not need to name the symbols involved, and stuffing identifiers in makes the seed worse, not better.' },
         repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to search. Omit to search all indexed repos." },
-        limit: { type: "number", description: "Max top-level results (default 5)." },
+        limit: { type: "number", description: "Retrieval seeds the subgraph is grown from (default 5). Raise it for a broader area, not for more code per symbol." },
+        depth: { type: "number", description: 'Call-graph hops expanded from each seed (default 2). 3 for blast-radius questions ("what breaks if I change X"); 0 for pure retrieval with no expansion.' },
         mode: { type: "string", enum: ["hybrid", "semantic", "keyword"], description: "hybrid (default, dense+BM25 RRF-fused), semantic (dense only), keyword (BM25 only, no model load)." },
-        full: { type: "boolean", description: "Attach verbatim source to every block. Default false returns an outline (symbol, file:line anchor, call graph, no source) at a fraction of the tokens. Survey with the outline, then set full=true on the narrowed query \u2014 or just Read an anchor." }
+        full: { type: "boolean", description: "Attach verbatim source to EVERY symbol in the subgraph. Rarely needed: the default already ships source for the top-ranked few and anchors for the rest. Use it only after the default answer showed you the area and you need all of it at once." }
       },
       required: ["query"]
     };
@@ -6649,9 +6817,9 @@ var init_tools = __esm({
     TOOLS = [
       {
         name: SEARCH_TOOL,
-        description: "Semantic code search across indexed repos. Fuses multi-facet queries into one ranked, deduped bundle. Returns an outline by default: every matching symbol with a copy-pasteable file:line anchor and its 1-hop call graph, no source. Set full=true to attach verbatim on-disk source (then each block is a completed Read, not a pointer to one). Multi-repo queries are balanced per repo. Preferred over grep/Grep/Glob for conceptual and natural-language searches.",
+        description: "Answers a question about a codebase with an assembled call subgraph, not a ranked list. It retrieves seeds, then walks call_edges out from them and ranks every symbol by how many seeds converge on it \u2014 so one call returns the symbol that matched AND the machinery around it (what it calls, what calls it, where state is persisted, which tests cover it), each with a copy-pasteable repo/path:line anchor. The top-ranked few carry verbatim on-disk source; the rest carry anchor + graph. This is the call that replaces reading an outline, picking a name out of it, and searching again for that name. Preferred over grep/Grep/Glob for anything conceptual.",
         inputSchema: SEARCH_SCHEMA,
-        annotations: { title: "Semantic code search", readOnlyHint: true }
+        annotations: { title: "Assembled code search", readOnlyHint: true }
       },
       {
         name: INDEX_TOOL,
@@ -6682,20 +6850,20 @@ var init_tools = __esm({
 
 Scope to the current repo: pass repos with just the current project unless the user asks about others or "all repos". Unscoped search drifts into unrelated repos.
 
-Fuse, do not loop. A multi-facet question is ONE search with queries[]. Multiple repos is ONE search with repos[]. Never fire serial narrow searches.
+Ask ONE question, in prose. search seeds on it, then walks the call graph out from those seeds and ranks by how many converge. So "how does PIN blocking work" beats a pile of guessed identifiers \u2014 keyword-stuffing degrades the seed. Two unrelated things are two calls, not one padded call. Widen with depth (default 2; 3 for blast radius), not with more words.
 
-Outline first, source second. search returns an outline by default: each match's repo/path:line anchor, kind, and 1-hop call graph \u2014 no source, a fraction of the tokens. Survey with it, then get code only where it is load-bearing: re-run the narrowed query with full=true, or Read an anchor. full=true on a broad first call is the most expensive thing you can do.
+What comes back is an assembled subgraph, not a ranked list: the matching symbols plus their callers, callees and covering tests, each with a repo/path:line anchor. That IS the answer \u2014 do not spend another search on a name you can already see in it, or grep to confirm an anchor it gave you.
 
-Two contracts, and they differ:
-- Outline (default): you have locations, not code. Cite anchors freely, but do NOT describe what a symbol does from its name and anchor alone \u2014 Read it or re-run with full=true.
-- full=true: each block is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open that file to re-read what it already shows. Truncated blocks carry a continuation hint.
-In both, refs (called by / calls / also defined / covered by) are answers with file:line, not files to open. "(this file:N)" is the block's own file; an "(external)" callee has no local definition, so do not chase it. Neither contract forbids verifying a separate claim.
+Two kinds of block, and confusing them is a correctness bug:
+- with a fenced body: verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open that file. Truncated bodies carry a continuation hint.
+- marked [outline]: no source. Cite its anchor freely, but do NOT describe what a symbol does from its name and anchor alone \u2014 Read the anchor if it matters.
+refs (called by / calls / also defined / covered by) and via are answers with file:line, not files to open. "(this file:N)" is the block's own file; an "(external)" callee has no local definition, so do not chase it.
+
+full=true puts source on every block; rarely the right first call.
 
 Readiness: search self-reports. Code 20 \u2192 run codeseekr setup; 30 \u2192 codeseekr index <path>. (0 ready, 10 bad platform, 40 stale \u2192 reindex, 50 model mismatch \u2192 reset.) Search auto-refreshes; index is idempotent.
 
-Match effort to the question:
-- "How does X work", "where is X": one fused outline, then full or Read on the two or three symbols that actually matter.
-- "What would it take", "what breaks if I change X", "is X wired up", any migration or estimate: a survey is a hypothesis, not a conclusion. VERIFY each load-bearing claim with a targeted follow-up \u2014 does that binding or registration actually exist. Separate verified from inferred; never report a percent-done or a "just flip X" without confirming X exists. Cheap point-lookups (symbols, a keyword search, a grep, one Read) are expected here and do not violate the contract.`;
+Match effort to the question. "How does X work", "where is X": one call. "What would it take", "what breaks if I change X", "is X wired up": raise depth, then treat the result as a hypothesis and VERIFY each load-bearing claim \u2014 does that binding actually exist. Separate verified from inferred; never report a percent-done or a "just flip X" without confirming X exists. Cheap point-lookups (symbols, a grep, one Read) are expected here and do not violate the contract.`;
   }
 });
 
@@ -17149,7 +17317,7 @@ var require_fast_deep_equal = __commonJS({
 var require_json_schema_traverse = __commonJS({
   "node_modules/json-schema-traverse/index.js"(exports, module) {
     "use strict";
-    var traverse = module.exports = function(schema, opts, cb) {
+    var traverse2 = module.exports = function(schema, opts, cb) {
       if (typeof opts == "function") {
         cb = opts;
         opts = {};
@@ -17161,7 +17329,7 @@ var require_json_schema_traverse = __commonJS({
       };
       _traverse(opts, pre, post, schema, "", schema);
     };
-    traverse.keywords = {
+    traverse2.keywords = {
       additionalItems: true,
       items: true,
       contains: true,
@@ -17172,20 +17340,20 @@ var require_json_schema_traverse = __commonJS({
       then: true,
       else: true
     };
-    traverse.arrayKeywords = {
+    traverse2.arrayKeywords = {
       items: true,
       allOf: true,
       anyOf: true,
       oneOf: true
     };
-    traverse.propsKeywords = {
+    traverse2.propsKeywords = {
       $defs: true,
       definitions: true,
       properties: true,
       patternProperties: true,
       dependencies: true
     };
-    traverse.skipKeywords = {
+    traverse2.skipKeywords = {
       default: true,
       enum: true,
       const: true,
@@ -17211,16 +17379,16 @@ var require_json_schema_traverse = __commonJS({
         for (var key in schema) {
           var sch = schema[key];
           if (Array.isArray(sch)) {
-            if (key in traverse.arrayKeywords) {
+            if (key in traverse2.arrayKeywords) {
               for (var i = 0; i < sch.length; i++)
                 _traverse(opts, pre, post, sch[i], jsonPtr + "/" + key + "/" + i, rootSchema, jsonPtr, key, schema, i);
             }
-          } else if (key in traverse.propsKeywords) {
+          } else if (key in traverse2.propsKeywords) {
             if (sch && typeof sch == "object") {
               for (var prop in sch)
                 _traverse(opts, pre, post, sch[prop], jsonPtr + "/" + key + "/" + escapeJsonPtr(prop), rootSchema, jsonPtr, key, schema, prop);
             }
-          } else if (key in traverse.keywords || opts.allKeys && !(key in traverse.skipKeywords)) {
+          } else if (key in traverse2.keywords || opts.allKeys && !(key in traverse2.skipKeywords)) {
             _traverse(opts, pre, post, sch, jsonPtr + "/" + key, rootSchema, jsonPtr, key, schema);
           }
         }
@@ -17241,7 +17409,7 @@ var require_resolve = __commonJS({
     exports.getSchemaRefs = exports.resolveUrl = exports.normalizeId = exports._getFullPath = exports.getFullPath = exports.inlineRef = void 0;
     var util_1 = require_util();
     var equal = require_fast_deep_equal();
-    var traverse = require_json_schema_traverse();
+    var traverse2 = require_json_schema_traverse();
     var SIMPLE_INLINED = /* @__PURE__ */ new Set([
       "type",
       "format",
@@ -17337,7 +17505,7 @@ var require_resolve = __commonJS({
       const pathPrefix = getFullPath(uriResolver, schId, false);
       const localRefs = {};
       const schemaRefs = /* @__PURE__ */ new Set();
-      traverse(schema, { allKeys: true }, (sch, jsonPtr, _, parentJsonPtr) => {
+      traverse2(schema, { allKeys: true }, (sch, jsonPtr, _, parentJsonPtr) => {
         if (parentJsonPtr === void 0)
           return;
         const fullPath = pathPrefix + jsonPtr;
@@ -22870,7 +23038,7 @@ function createServer(seekr) {
               mode: p.mode ?? "hybrid",
               full: p.full,
               ...p.repos && p.repos.length > 0 ? { repos: p.repos } : {},
-              ...p.queries && p.queries.length > 0 ? { queries: p.queries } : {}
+              ...typeof p.depth === "number" ? { depth: p.depth } : {}
             });
             return textContent(formatSearchResult(result));
           });
@@ -23343,7 +23511,7 @@ program2.command("index").description("Index one or more repositories. Increment
     if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
   }
 });
-program2.command("search").description("Graph-fused semantic search: an outline of matching symbols grouped by file, with anchors, callers, callees, and test coverage per hit. Add --full for source.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev) => [...prev, v], []).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--full", "attach verbatim source to every block and lift the caller/callee/definition caps (default: outline only \u2014 symbol, anchor and call graph, no source; bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
+program2.command("search").description("Graph-assembled search: the symbols that match, expanded over the call graph into one connected subgraph ranked by convergence. Top hits carry source; the rest carry anchors. Add --full for source everywhere.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "retrieval seeds to grow the subgraph from", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-d, --depth <n>", "call-graph hops expanded from each seed (0 = pure retrieval)", (v) => parseInt(v, 10)).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--full", "attach verbatim source to every block in the subgraph and lift the caller/callee/definition caps (default: source on the top-ranked few, anchors and call graph on the rest; bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses traversal)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
     const mode = opts.mode;
@@ -23365,9 +23533,8 @@ program2.command("search").description("Graph-fused semantic search: an outline 
       await autoRefresh(seekr, mode !== "keyword" && seekr.runtimeReady(), opts.repo);
     }
     const primaryQuery = queryParts.join(" ");
-    const extraQueries = opts.query ?? [];
     if (opts.debug) {
-      const results = extraQueries.length ? await seekr.searchMulti([primaryQuery, ...extraQueries], { limit: opts.limit, repos: opts.repo, mode }) : await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
+      const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
       console.log(JSON.stringify(results, null, 2));
       return;
     }
@@ -23375,7 +23542,7 @@ program2.command("search").description("Graph-fused semantic search: an outline 
       limit: opts.limit,
       repos: opts.repo,
       mode,
-      queries: extraQueries,
+      ...opts.depth !== void 0 && Number.isFinite(opts.depth) ? { depth: opts.depth } : {},
       ...opts.full ? { full: true } : {}
     });
     console.log(formatFused(fused, { color: supportsColor(process.stdout) }));

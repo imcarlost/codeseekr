@@ -10,7 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { Codeseekr } from "../src/index.js";
 import { createServer } from "../src/mcp/server.js";
-import { INSTRUCTIONS, formatSymbols } from "../src/mcp/tools.js";
+import { INSTRUCTIONS, TOOLS, formatSymbols } from "../src/mcp/tools.js";
 import type { StoredSymbol } from "../src/types.js";
 import { formatFused } from "../src/format.js";
 
@@ -63,13 +63,12 @@ async function makeIndexedSeekr(): Promise<{ seekr: Codeseekr; proj: string }> {
 
 // --- Handshake tests (no runtime) ---
 
-test("MCP: handshake returns instructions containing both output contracts", async () => {
+test("MCP: handshake returns instructions containing both block contracts", async () => {
   const { client } = await connectPair();
   const instructions = client.getInstructions();
   assert.ok(instructions, "server should send instructions at handshake");
   assert.match(instructions!, /Treat each block as a Read/);
-  assert.match(instructions!, /Outline first, source second/);
-  assert.match(instructions!, /queries\[\]/);
+  assert.match(instructions!, /marked \[outline\]: no source/);
 
   const serverInfo = client.getServerVersion();
   assert.ok(serverInfo, "should have server info");
@@ -94,7 +93,7 @@ test("MCP: tools/list returns exactly the five locked tools", async () => {
   // Verify schemas match locked shapes
   const search = result.tools.find((t) => t.name === "search");
   assert.ok(search, "search tool exists");
-  assert.ok(search.description.includes("Semantic code search"));
+  assert.ok(search.description.includes("assembled call subgraph"));
   assert.equal((search.inputSchema as { required?: string[] }).required?.[0], "query");
 
   const index = result.tools.find((t) => t.name === "index");
@@ -118,13 +117,24 @@ test("MCP: instructions string is non-empty and contains key contract phrases", 
   assert.ok(INSTRUCTIONS.length > 0);
   assert.match(INSTRUCTIONS, /Pick by question shape/);
   assert.match(INSTRUCTIONS, /Readiness/i);
-  assert.match(INSTRUCTIONS, /queries\[\]/);
   assert.match(INSTRUCTIONS, /treat each block/i);
   assert.match(INSTRUCTIONS, /Read you have already performed/);
-  // Both halves of the two-contract split must survive any rewrite: the
-  // outline-first workflow, and the warning not to describe unread code.
-  assert.match(INSTRUCTIONS, /Outline first, source second/);
+  // Both halves of the per-block contract must survive any rewrite: the
+  // treat-as-Read claim for sourced blocks, and the warning not to describe
+  // code that only came back as an anchor.
+  assert.match(INSTRUCTIONS, /marked \[outline\]/);
   assert.match(INSTRUCTIONS, /do NOT describe what a symbol does/);
+});
+
+test("MCP: nothing in the agent surface still advertises multi-query fusion", () => {
+  // queries[] taught agents to shotgun unrelated facets into one RRF pool,
+  // where each facet got a slot or two and the rest of the budget was
+  // dilution. Traversal replaced it; the guidance must not resurrect it.
+  const search = TOOLS.find((t) => t.name === "search")!;
+  const surface = [INSTRUCTIONS, search.description, JSON.stringify(search.inputSchema)].join("\n");
+  assert.doesNotMatch(surface, /queries/i, "queries[] must be gone from the whole agent surface");
+  assert.ok(!("queries" in (search.inputSchema.properties as Record<string, unknown>)));
+  assert.ok("depth" in (search.inputSchema.properties as Record<string, unknown>), "depth is the widening dial now");
 });
 
 test("MCP: instructions string is ≤ 600 tokens by chars/4 estimator", () => {
@@ -197,16 +207,26 @@ test("MCP: index a fixture repo and search it", { skip: !nativeOK }, async () =>
   assert.match(idxText, /indexed/);
   assert.match(idxText, /chunks:/);
 
-  // Search — default is the outline: anchors, no source, outline contract.
+  // Search. These two symbols have no edges between them, so the subgraph is
+  // just the seed — and a seed inside the body budget arrives WITH its source.
+  // That is the point of the tiering: the common case needs no second call.
   const result = await client.callTool({ name: "search", arguments: { query: "alphaOmega", mode: "keyword" } });
   const text = textOf(result);
   assert.match(text, /alphaOmega/);
-  assert.match(text, /Outline only/);
   assert.match(text, /alpha\.ts:1/, "block header carries a whole file:line anchor");
-  assert.doesNotMatch(text, /```/, "outline must not emit code fences");
+  assert.match(text, /· source · match/, "the seed self-declares as source at hop 0");
+  assert.match(text, /```/, "a body-bearing block emits a code fence");
   assert.equal(result.isError, undefined, "search should not be an error");
 
-  // full=true swaps in the treat-as-Read contract and the bodies it describes.
+  // depth=0 turns traversal off; the shape is unchanged for an edgeless repo.
+  const flat = textOf(await client.callTool({
+    name: "search",
+    arguments: { query: "alphaOmega", mode: "keyword", depth: 0 },
+  }));
+  assert.match(flat, /depth 0/);
+  assert.match(flat, /alphaOmega/);
+
+  // full=true keeps the blanket treat-as-Read contract and the bodies it describes.
   const fullResult = await client.callTool({
     name: "search",
     arguments: { query: "alphaOmega", mode: "keyword", full: true },
@@ -215,6 +235,47 @@ test("MCP: index a fixture repo and search it", { skip: !nativeOK }, async () =>
   assert.match(fullText, /Treat each block as a Read/);
   assert.match(fullText, /```/, "full must emit code fences");
   assert.equal(fullResult.isError, undefined, "full search should not be an error");
+});
+
+test("MCP: one search returns the call chain around a match", { skip: !nativeOK }, async () => {
+  // The regression this exists for: an agent searching "checkout", reading the
+  // one symbol it got back, then spending a second search on a name it saw in
+  // that result, then a third. One call has to carry the chain.
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), "cs-mcp-chain-"));
+  fs.writeFileSync(
+    path.join(proj, "chain.ts"),
+    [
+      "export function persistToken(t: string) {",
+      "  return t.trim();",
+      "}",
+      "",
+      "export function issueToken(user: string) {",
+      "  return persistToken(user);",
+      "}",
+      "",
+      "export function loginHandler(user: string) {",
+      "  return issueToken(user);",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+  await client.callTool({ name: "index", arguments: { paths: [proj], structuralOnly: true } });
+
+  const text = textOf(await client.callTool({
+    name: "search",
+    arguments: { query: "issueToken", mode: "keyword", limit: 1 },
+  }));
+
+  // Seeded on issueToken alone, the bundle must still reach both directions:
+  // the function it calls and the one that calls it.
+  assert.match(text, /issueToken/);
+  assert.match(text, /persistToken/, "downstream callee must be pulled in");
+  assert.match(text, /loginHandler/, "upstream caller must be pulled in");
+  assert.match(text, /via: called by issueToken/, "callee states the edge that reached it");
+  assert.match(text, /via: calls issueToken/, "caller states the edge that reached it");
+  assert.match(text, /1 seed, depth 2/);
 });
 
 test("MCP: search output is byte-identical to the CLI contract renderer", { skip: !nativeOK }, async () => {

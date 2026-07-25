@@ -141,7 +141,7 @@ export function createServer(seekr?: Codeseekr): McpServerState {
               mode: p.mode ?? "hybrid",
               full: p.full,
               ...(p.repos && p.repos.length > 0 ? { repos: p.repos } : {}),
-              ...(p.queries && p.queries.length > 0 ? { queries: p.queries } : {}),
+              ...(typeof p.depth === "number" ? { depth: p.depth } : {}),
             });
 
             return textContent(formatSearchResult(result));

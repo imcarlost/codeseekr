@@ -78,7 +78,7 @@ Codeseekr also ships an MCP stdio server (`codeseekr mcp`) that exposes five too
 
 | Tool | Backs onto | Annotations | Notes |
 |---|---|---|---|
-| `search` | `searchFused` | `readOnlyHint` | `query` + `queries[]` (schema-native fusion), `repos[]`, `limit`, `mode`, `full` (off = outline, no source). Debounced auto-refresh inside. Readiness failure returns `isError: true` with `{ error, code, next }` payload. |
+| `search` | `searchFused` | `readOnlyHint` | `query` (one question, prose), `repos[]`, `limit` (seeds), `depth` (call-graph hops, default 2), `mode`, `full` (source on every block). Debounced auto-refresh inside. Readiness failure returns `isError: true` with `{ error, code, next }` payload. |
 | `index` | `indexRepo` / `reindexAll` | `idempotentHint` | `paths[]` or `repos[]`, `force`, `structuralOnly`, `skipExts`, `excludes`. Runs through the server's job queue. |
 | `status` | `statusReport` | `readOnlyHint` | No model load. |
 | `doctor` | `doctor()` | `readOnlyHint` | `code` is a field, not an exit code. |

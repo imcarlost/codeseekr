@@ -15,9 +15,9 @@ codeseekr search "where do we validate JWTs?"
 
 - 🔒 **Local-first.** Everything runs on-device via Apple's [MLX](https://github.com/ml-explore/mlx) on Apple Silicon. No network at query time.
 - 🧠 **Understands meaning.** It finds the right code even when your words don't match the source, by combining semantic (vector) and keyword (BM25) search.
-- 🕸️ **Graph-fused results.** Every hit comes back as the complete enclosing symbol (read from disk, not a stale snapshot), grouped by file, with who calls it, what it calls, and whether tests cover it — one search call instead of a search-then-re-read loop.
+- 🕸️ **Assembled, not ranked.** A search seeds on your question, then walks the call graph out from those seeds and ranks every symbol by how many seeds converge on it. You get the symbol that matched *and* the machinery around it — what it calls, what calls it, which tests cover it — in one call. Source comes attached to the top-ranked few; the rest carry precise anchors.
 - 📦 **Zero setup.** No `npm install`, no build, no native compiling. Install and go.
-- 🤖 **Built for agents.** Ships as a Claude Code plugin with an MCP server — the single agent interface. Typed tool schemas, structured readiness, and a warm persistent process. Search returns an outline by default (anchors + call graph, no source); ask for bodies only where they matter.
+- 🤖 **Built for agents.** Ships as a Claude Code plugin with an MCP server — the single agent interface. Typed tool schemas, structured readiness, and a warm persistent process. One `search` returns an assembled subgraph, so an agent never has to read a name off one result and spend another call asking about it.
 - ⚡ **Fast.** A warm model daemon keeps searches sub-second.
 
 ## Get started
@@ -41,8 +41,8 @@ alias codeseekr='node "$PWD/codeseekr/bin/codeseekr.js"'
 
 codeseekr setup                          # one-time: provision the model
 codeseekr index ~/work/api               # index a repo (incremental on re-run)
-codeseekr search "retry logic" -k 5 --repo api   # outline: anchors + call graph
-codeseekr search "retry logic" --repo api --full # same hits, with source attached
+codeseekr search "retry logic" --repo api        # subgraph: top hits with source, rest as anchors
+codeseekr search "retry logic" --repo api -d 3   # widen the walk for blast-radius questions
 codeseekr symbols retryWithBackoff --repo api    # name you already know: no model load
 ```
 

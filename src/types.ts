@@ -213,5 +213,34 @@ export interface CodeseekrConfig {
      * never whole files. 0 disables the cap.
      */
     maxBlockLines: number;
+    /**
+     * Graph traversal applied to the retrieval seeds. Retrieval alone answers
+     * "which chunk looks like the query"; the question an agent actually asks
+     * ("how does X work") is answered by the machinery around that chunk, and
+     * hand-walking there costs one search per hop. These knobs bound the walk
+     * the server does instead.
+     */
+    traversal: {
+      /**
+       * How many call-graph hops to expand from each seed. 0 disables
+       * traversal entirely (pure retrieval, the pre-traversal behavior).
+       */
+      depth: number;
+      /** Max edges followed per node per direction (callers, callees). */
+      fanout: number;
+      /**
+       * Score multiplier per hop. A symbol one hop from a seed contributes
+       * `decay` of that seed's relevance, so distance costs but convergence
+       * (several seeds reaching the same symbol) still accumulates.
+       */
+      decay: number;
+      /** Max symbols in the assembled subgraph, seeds included. */
+      budget: number;
+      /**
+       * How many of the highest-scoring symbols carry verbatim source by
+       * default. The rest are outline. `full` lifts this to every block.
+       */
+      bodies: number;
+    };
   };
 }

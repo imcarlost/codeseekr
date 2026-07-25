@@ -41,22 +41,27 @@ Phase 2 drains pending chunks in priority order: `src` files first, then tests, 
 
 ```bash
 codeseekr search "how are dense and sparse results combined"
-codeseekr search "validate a json web token" -k 5     # up to 5 fused hits
+codeseekr search "validate a json web token" -k 5     # 5 retrieval seeds to grow from
 codeseekr search "retry logic" --repo api             # restrict to one repo
 codeseekr search "retry logic" --repo api web         # or several repos (balanced per repo)
-codeseekr search "PIN lockout" -q "maximum attempts"  # fuse extra phrasings, one deduped set
+codeseekr search "what breaks if I change retry" -d 3 # widen the call-graph walk
+codeseekr search "retry logic" -d 0                   # no traversal, pure retrieval
 codeseekr search "hybrid retriever class" --full      # attach source to every block
 ```
 
-### Outline by default, source on request
+### An assembled subgraph, not a ranked list
 
-Search output is **graph-fused**: every top-k chunk is resolved to its innermost enclosing symbol, grouped by file. It comes in two shapes.
+Search does not return "the top k chunks". It retrieves seeds, resolves each to its innermost enclosing symbol, then **walks `call_edges` out from every seed** (default 2 hops, `--depth`/`-d` to change) and ranks the whole set by how much seed relevance flows into each symbol. A symbol that several seeds route through outranks one that a single retriever liked, which is how the load-bearing collaborator surfaces even when it is named nothing like the query.
 
-**Default — the outline.** Each block is a header only: the enclosing symbol, its kind, a whole copy-pasteable `repo/path:line` anchor, the line span, and the 1-hop call graph. **No source.** This is the cheap survey — typically half to a fifth the tokens of the same query with bodies — and the anchors are precise enough to `Read` straight from. The contract line says so plainly: you have locations, not code.
+Each parent splits its outflow across its resolved edges rather than handing every neighbour a full copy, so a symbol with many callers cannot win on edge count alone. Without that, hub symbols (`__init__`, `main`, `String`) displaced every seed.
 
-**`--full` — bodies attached.** The same blocks, each carrying its symbol read verbatim from disk and line-numbered like `Read` output. Here the contract is the strict one: treat each block as a `Read` already performed. Bodies are capped at `search.maxBlockLines` (default 80); a truncated block carries an exact `Read <absPath> offset=<line>` continuation hint — never whole files. `--full` also lifts the per-block graph caps.
+**Tiered output.** The top `search.traversal.bodies` symbols (default 3) carry their source read verbatim from disk and line-numbered like `Read` output; the rest carry the anchor and 1-hop graph, marked `[outline]`. Bodies are capped at `search.maxBlockLines` (default 80) with an exact `Read <absPath> offset=<line>` continuation hint — never whole files.
 
-The intended loop is **survey with the outline, then pull source only where it's load-bearing** — either by re-running the narrowed query with `--full`, or by `Read`ing an anchor. Reaching for `--full` on a broad first query is the most expensive thing you can do.
+That split is why the contract line is per-bundle and the marker is per-block: a fenced block is a `Read` already performed, an `[outline]` block is a location you have not read. Describing what an `[outline]` symbol does from its name alone is the one error the format is built to prevent.
+
+Every traversed symbol also states the edge that pulled it in (`via: calls X` / `via: called by X`), so the bundle reads as a chain rather than a pile.
+
+**`--full`** promotes every block to source and lifts the per-block graph caps. It is rarely the right first call now that the default already carries source where it matters.
 
 In both shapes the 1-hop graph renders as short bullet lists — production callers, callees resolved to local definitions (same file, then same module; ambiguous stays `(external)`), other definitions of the same name, and test coverage (`covered by …` / `no covering tests found`). Locations in the block's own file collapse to `(this file:N)` so long paths are never repeated. The graph is capped per block by default (5 callers, 5 callees, 3 also-defined; hyper-common leaves suppress the also-defined list).
 

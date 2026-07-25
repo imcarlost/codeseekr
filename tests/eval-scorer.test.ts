@@ -60,7 +60,7 @@ Result summary: forgetPIN resets attempts and logs out
 \`\`\`
 `;
 
-// MCP transcript: single fused search via MCP tool, no re-verification.
+// MCP transcript: one search, then a targeted Read. No chained follow-up.
 const MCP_GOOD = `# Agent — MCP good
 **Duration:** 180,000 ms (3m 0s)
 **Tokens used:** 45,000
@@ -69,7 +69,7 @@ const MCP_GOOD = `# Agent — MCP good
 ## SEARCH LOG
 \`\`\`
 [CALL 1] Tool: mcp__codeseekr__search
-Input: {"query": "PIN max attempts", "queries": ["blocked storage", "blocked UI", "reset unblock"], "repos": ["android-mach"]}
+Input: {"query": "how PIN blocking works", "repos": ["android-mach"]}
 Result summary: Found Constants.kt, SPConstants.kt, PINKeyboardCV.java, BaseActivityKT.kt
 
 [CALL 2] Tool: Read
@@ -172,7 +172,7 @@ test("good run passes every discipline gate", () => {
   assert.equal(m.maxSerialRun, 1);
   assert.equal(m.pctFull, 0);
   assert.equal(m.reverify, 0, "the one Read targets a file with no prior cs hit by that basename pattern");
-  assert.equal(m.pctFused, 1, "fused multi-query search");
+  assert.equal(m.pctChained, 0, "nothing chased out of a previous result");
   assert.equal(gate(m).pass, true);
 });
 
@@ -196,16 +196,35 @@ test("compare flags a candidate that is more expensive than the baseline", () =>
   assert.equal(compare(base, cand).pass, true, "good candidate beats bad baseline");
 });
 
-test("MCP: fused query detection via queries[] array", () => {
+test("MCP: a lone search chases nothing", () => {
   const m = metrics(parseTranscript(MCP_GOOD));
   assert.equal(m.csSearches, 1);
-  assert.equal(m.pctFused, 1, "MCP queries[] should count as fused");
+  assert.equal(m.pctChained, 0, "a first search has no previous result to quote");
+});
+
+test("MCP: searching for a name the previous result surfaced counts as chained", () => {
+  // The transcript pattern this exists to catch: search, read a symbol name off
+  // the result, spend the next whole search asking about that name. One
+  // traversal call is supposed to have carried it already.
+  const chained = `**Duration:** 1 ms
+**Tokens used:** 1
+**Tool uses:** 2
+[CALL 1] Tool: mcp__codeseekr__search
+Input: {"query": "how biometric enrollment works", "repos": ["android-mach"]}
+Result summary: BiometricRegistrationViewModel calls generateAsymmetricKey
+
+[CALL 2] Tool: mcp__codeseekr__search
+Input: {"query": "generateAsymmetricKey implementation", "repos": ["android-mach"]}
+Result summary: CryptographyLocalDataSourceImpl`;
+  const m = metrics(parseTranscript(chained));
+  assert.equal(m.csSearches, 2);
+  assert.equal(m.pctChained, 0.5, "the second search quotes the first result");
+  assert.equal(gate(m).pass, false, "chain-chasing must fail the gate");
 });
 
 test("MCP: serial unfused searches detected", () => {
   const m = metrics(parseTranscript(MCP_SERIAL));
   assert.equal(m.csSearches, 3);
-  assert.equal(m.pctFused, 0, "all single-query searches");
   assert.equal(m.maxSerialRun, 3, "three back-to-back searches");
 });
 

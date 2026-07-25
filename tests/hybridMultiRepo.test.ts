@@ -5,10 +5,10 @@ import type { Store } from "../src/storage/store.js";
 import type { EmbeddingProvider, CodeseekrConfig, Repo, StoredChunk } from "../src/types.js";
 
 // Regression guard for cross-repo starvation: when several repos are in scope,
-// a dominant repo must not exhaust the slot budget and leave others empty.
-// runRRFMulti balances this inside the fusion (per-repo candidate pools with
-// within-repo ranks), so even the flat searchMulti path keeps every repo
-// represented; searchMultiPerRepo additionally returns grouped output.
+// a dominant repo must not exhaust the slot budget and leave others empty. The
+// RRF pipeline balances this with per-repo candidate pools ranked within each
+// repo, so the flat `search` path keeps every repo represented; `searchPerRepo`
+// additionally returns grouped output.
 
 const REPOS: Repo[] = [
   { id: 1, name: "android", path: "/android", addedAt: 0 },
@@ -83,9 +83,9 @@ function makeSearcher(): HybridSearch {
   return new HybridSearch(fakeStore, fakeEmbedder, cfg);
 }
 
-test("searchMulti over multiple repos keeps the weaker repo represented (per-repo RRF pools)", async () => {
+test("search over multiple repos keeps the weaker repo represented (per-repo RRF pools)", async () => {
   const s = makeSearcher();
-  const results = await s.searchMulti(["q1", "q2"], { repos: ["android", "ios"], limit: 3 });
+  const results = await s.search("q1", { repos: ["android", "ios"], limit: 3 });
   assert.equal(results.length, 3);
   assert.ok(
     results.some((r) => r.repoName === "ios"),
@@ -106,10 +106,10 @@ test("search with no repo filter over a multi-repo store is balanced too", async
   );
 });
 
-test("searchMultiPerRepo balances results so no named repo is starved", async () => {
+test("searchPerRepo balances results so no named repo is starved", async () => {
   embedCalls = 0;
   const s = makeSearcher();
-  const grouped = await s.searchMultiPerRepo(["q1", "q2"], { repos: ["android", "ios"], limit: 3 });
+  const grouped = await s.searchPerRepo("q1", { repos: ["android", "ios"], limit: 3 });
   assert.deepEqual(
     grouped.map((g) => g.repo.name),
     ["android", "ios"],
@@ -121,12 +121,12 @@ test("searchMultiPerRepo balances results so no named repo is starved", async ()
     grouped[1].results.every((r) => r.repoName === "ios"),
     "each group only contains its own repo's chunks",
   );
-  assert.equal(embedCalls, 1, "queries embedded once in a single batch, reused across repo passes");
+  assert.equal(embedCalls, 1, "the query is embedded once and reused across repo passes");
 });
 
-test("searchMultiPerRepo returns empty for unknown repos rather than searching all", async () => {
+test("searchPerRepo returns empty for unknown repos rather than searching all", async () => {
   const s = makeSearcher();
-  assert.deepEqual(await s.searchMultiPerRepo(["q"], { repos: ["nope"], limit: 3 }), []);
+  assert.deepEqual(await s.searchPerRepo("q", { repos: ["nope"], limit: 3 }), []);
 });
 
 // --mode gates the retrievers: keyword runs BM25 only (and skips the embedder

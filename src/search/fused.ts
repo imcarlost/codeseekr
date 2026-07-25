@@ -1,9 +1,12 @@
 import fs from "node:fs";
-import type { SearchResult, StoredSymbol, CodeseekrConfig } from "../types.js";
+import type { StoredSymbol, CodeseekrConfig } from "../types.js";
 import type { Store } from "../storage/store.js";
 import type { HybridSearch, SearchMode } from "./hybrid.js";
 import { resolveCallee } from "./resolve.js";
 import { pathClass } from "./pathClass.js";
+import { traverse, type GraphNode, type Provenance, type Seed } from "./traverse.js";
+
+export type { Provenance } from "./traverse.js";
 
 /** A lean symbol reference (no chunk body) used for definitions and callees. */
 export interface SymbolRef {
@@ -38,23 +41,26 @@ export interface CalleeRef {
   definition?: SymbolRef;
 }
 
-/** Options for the fused (graph-enriched) search that backs the `search` verb. */
+/** Options for the graph-assembled search that backs the `search` verb. */
 export interface FusedOptions {
-  /** Ranked chunks to fuse (default 5). */
+  /** Retrieval seeds pulled before traversal (default 5). */
   limit?: number;
   /** Restrict to these repo names (same semantics as search). */
   repos?: string[];
   /** Retriever mode (hybrid | semantic | keyword). */
   mode?: SearchMode;
-  /** Extra query phrasings fused into one ranked set (multi-query). */
-  queries?: string[];
+  /**
+   * Call-graph hops expanded from each seed. Defaults to the configured depth
+   * (2). 0 disables traversal and returns pure retrieval hits.
+   */
+  depth?: number;
   /** Override the configured per-block line cap (0 = uncapped). Bodies only. */
   maxBlockLines?: number;
   /**
-   * Attach source bodies. Default (`false`) is the **outline**: symbol,
-   * kind, anchor and 1-hop graph, no source — cheap enough to survey with.
-   * `true` reads each symbol verbatim from disk (capped at `maxBlockLines`
-   * with a continuation hint) and lifts every per-block graph cap.
+   * Attach verbatim source to **every** symbol in the subgraph. The default
+   * already carries source for the highest-scoring few (see
+   * `search.traversal.bodies`) and leaves the rest as outline; `full` lifts
+   * that tier and every per-block graph cap.
    */
   full?: boolean;
 }
@@ -67,28 +73,34 @@ export interface CoverageInfo {
 }
 
 /**
- * One search hit resolved to its innermost enclosing symbol, with its 1-hop
- * call graph attached. In the default outline the block locates the symbol and
- * maps its graph; under `full` it also carries the symbol's verbatim on-disk
- * source.
+ * One symbol in the assembled subgraph, with its 1-hop call graph attached.
+ * A block is either a retrieval seed (`hop: 0`) or a symbol the traversal
+ * reached from one; the highest-scoring few carry verbatim source and the rest
+ * are outline.
  */
 export interface FusedBlock {
   /** Dotted name path of the enclosing symbol (chunk symbol when no enclosure). */
   symbol?: string;
   kind: string;
   language: string;
-  /** 1-based inclusive line span of the symbol (of the emitted body under `full`). */
+  /** 1-based inclusive line span of the symbol (of the emitted body when present). */
   startLine: number;
   endLine: number;
   /**
    * Verbatim, current on-disk source of the symbol (possibly truncated).
-   * Only present under `full` — the outline deliberately omits it.
+   * Absent on outline blocks, which carry the anchor and graph only.
    */
   body?: string;
   /** Present when the body was cut at the line cap. */
   truncated?: { atLine: number; symbolEndLine: number; hint: string };
-  /** Fused relevance score of the best chunk that produced this block. */
+  /** Assembled score: retrieval score for seeds, decayed inflow beyond them. */
   score: number;
+  /** Call-graph distance from the nearest retrieval seed. 0 = the seed itself. */
+  hop: number;
+  /** Distinct seeds that route through this symbol (the convergence signal). */
+  reachedBy: number;
+  /** The edges that pulled this symbol in. Empty on seeds. */
+  via: Provenance[];
   /** Non-test callers, grouped by (caller, file), most call sites first. */
   callers: CallerRef[];
   coverage: CoverageInfo;
@@ -107,14 +119,13 @@ export interface FusedFileGroup {
 }
 
 /**
- * The output contract shipped inside every fused result. There are two, and
- * picking the wrong one is a correctness bug: an agent told it is holding
- * source it was never given will answer from an anchor line alone.
+ * The output contract shipped inside every result. Picking the wrong one is a
+ * correctness bug: an agent told it is holding source it was never given will
+ * answer from an anchor line alone. So the contract states which blocks carry
+ * source, and every block self-declares in the rendering.
  *
- * `full` ships source, so it keeps the original anti-re-read contract. The
- * outline ships none, so it says so plainly and points at the two ways to get
- * it. Both keep the graph refs framed as answers rather than as files to open —
- * that part is true either way.
+ * All three keep the graph refs framed as answers rather than as files to
+ * open — that part is true regardless of how much source shipped.
  */
 export const OUTPUT_CONTRACT =
   "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed — do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open.";
@@ -122,12 +133,24 @@ export const OUTPUT_CONTRACT =
 export const OUTLINE_CONTRACT =
   "Outline only — no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open.";
 
-/** The full fused-search bundle. */
+/**
+ * The default: an assembled subgraph, part source and part outline. The split
+ * is the whole point (source where the logic is, anchors everywhere else), so
+ * the contract has to name it rather than make a blanket claim about "blocks".
+ */
+export const SUBGRAPH_CONTRACT =
+  "Assembled call subgraph, not a ranked list: the symbols that matched plus what they call and what calls them, ranked by how many matches converge on each. Blocks with a fenced body are verbatim, current on-disk source — treat those as Reads you have already performed. Blocks marked [outline] carry no source: Read the anchor or re-run with full (CLI: --full). `via` names the edge that pulled a symbol in; refs (called by / calls / also defined) are answers with file:line, not files to open.";
+
+/** The assembled search bundle. */
 export interface FusedResult {
   query: string;
   contract: string;
-  /** True when blocks carry no source (the default). Drives the rendering. */
+  /** True when no block carries source at all. Drives the rendering. */
   outline: boolean;
+  /** Hops expanded from the retrieval seeds (0 = traversal disabled). */
+  depth: number;
+  /** Retrieval seeds the subgraph was grown from. */
+  seeds: number;
   files: FusedFileGroup[];
   degraded?: "keyword-only";
   hint?: string;
@@ -152,9 +175,7 @@ const FULL_CAP = 50;
 
 /** Per-block output budgets, tightened by default and lifted by `--full`. */
 interface BlockCaps {
-  /** Attach verbatim source bodies. False = outline (no source, no disk read). */
-  bodies: boolean;
-  /** Body line cap; 0 = uncapped. Only consulted when `bodies`. */
+  /** Body line cap; 0 = uncapped. Only consulted for body-bearing blocks. */
   maxLines: number;
   callers: number;
   callees: number;
@@ -164,18 +185,22 @@ interface BlockCaps {
 }
 
 /**
- * Graph-fused search: hybrid retrieval, then each top-k chunk resolved to its
- * innermost enclosing symbol, grouped by file, with a 1-hop expansion through
- * call_edges — callers split into test coverage vs production callers, callees
- * resolved conservatively (same file → same module → unique, else external).
+ * Graph-assembled search. Retrieval picks seeds; traversal grows them into the
+ * subgraph that actually answers the question.
  *
- * Two shapes, chosen by `full`:
- * - default — **outline**: symbol, kind, `file:line` anchor and graph. No
- *   source, no file reads. Cheap enough to survey a whole area with, and the
- *   anchors are precise enough to Read straight from.
- * - `full` — the same blocks with verbatim on-disk source attached, capped at
- *   cfg.search.maxBlockLines with a continuation hint pointing at the exact
- *   next line. Never whole files.
+ * The old shape was a ranked list of chunks, and it put the multi-hop work on
+ * the caller: read an outline, pick a name out of it, spend another search on
+ * that name, repeat. Ranking carried the entire burden of being right on the
+ * first try, and on a large repo it was not. Here retrieval only has to land
+ * somewhere in the neighbourhood: `traverse` walks call_edges out from every
+ * seed and scores by convergence, so the symbol that several seeds route
+ * through surfaces even when neither retriever ranked it.
+ *
+ * Output is tiered rather than all-or-nothing. The top
+ * `search.traversal.bodies` symbols carry verbatim on-disk source (capped at
+ * cfg.search.maxBlockLines with a continuation hint, never whole files); the
+ * rest carry anchor and graph. `full` promotes every block to source and lifts
+ * the per-block graph caps.
  */
 export async function fusedSearch(
   store: Store,
@@ -186,12 +211,14 @@ export async function fusedSearch(
 ): Promise<FusedResult> {
   const limit = opts.limit ?? DEFAULT_LIMIT;
   const mode = opts.mode ?? "hybrid";
-  // `full` is the only dial that turns source on. It still honours the line cap
-  // (an uncapped dump of k hits is exactly the token blowout the outline exists
-  // to avoid) — the continuation hint carries the reader past it.
+  const tcfg = cfg.search.traversal;
+  const depth = Math.max(0, opts.depth ?? tcfg.depth);
+
+  // Bodies always honour the line cap, in both tiers: an uncapped dump of a
+  // whole subgraph is exactly the token blowout the tiering exists to avoid.
+  // The continuation hint carries the reader past the cut.
   const caps: BlockCaps = opts.full
     ? {
-        bodies: true,
         maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
         callers: FULL_CAP,
         callees: FULL_CAP,
@@ -199,8 +226,7 @@ export async function fusedSearch(
         suppressCommonDefinitions: false,
       }
     : {
-        bodies: false,
-        maxLines: 0,
+        maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
         callers: CALLER_CAP,
         callees: CALLEE_CAP,
         definitions: DEFINITIONS_CAP,
@@ -208,44 +234,61 @@ export async function fusedSearch(
       };
 
   const degraded = searcher.isDegraded(mode);
-  const allQueries = [query, ...(opts.queries ?? [])];
-  const results =
-    allQueries.length > 1
-      ? await searcher.searchMulti(allQueries, { limit, repos: opts.repos, mode })
-      : await searcher.search(query, { limit, repos: opts.repos, mode });
+  const hits = await searcher.search(query, { limit, repos: opts.repos, mode });
 
-  // Resolve chunks to enclosing symbols, deduping several chunks of the same
-  // symbol into one block (best score wins).
-  const blockKey = (repoId: number, relPath: string, start: number) => `${repoId} ${relPath} ${start}`;
-  const seen = new Map<string, FusedBlock>();
+  const seeds: Seed[] = hits.map((hit) => ({
+    hit,
+    symbol: store.getEnclosingSymbol(hit.repoId, hit.relPath, hit.startLine, hit.endLine),
+  }));
+
+  const nodes = traverse(store, seeds, {
+    depth,
+    fanout: tcfg.fanout,
+    decay: tcfg.decay,
+    budget: budgetFor(tcfg.budget, tcfg.depth, depth, limit),
+    docPenalty: cfg.search.docPenalty,
+    testPenalty: cfg.search.testPenalty,
+  });
+
+  // Source goes to the highest-scoring symbols, which after traversal means the
+  // ones the graph converges on, not merely the ones a retriever liked.
+  const bodyBudget = opts.full ? nodes.length : Math.min(tcfg.bodies, nodes.length);
+  const withBody = new Set(nodes.slice(0, bodyBudget).map((n) => n.key));
+
   const groups = new Map<string, FusedFileGroup>();
-
-  for (const hit of results) {
-    const sym = store.getEnclosingSymbol(hit.repoId, hit.relPath, hit.startLine, hit.endLine);
-    const start = sym?.startLine ?? hit.startLine;
-    const key = blockKey(hit.repoId, hit.relPath, start);
-    if (seen.has(key)) continue; // same symbol already emitted by a better-ranked chunk
-
-    const block = buildBlock(store, cfg, hit, sym, caps);
-    seen.set(key, block);
-
-    const gk = `${hit.repoId} ${hit.relPath}`;
+  for (const node of nodes) {
+    const block = buildBlock(store, node, caps, withBody.has(node.key));
+    const gk = `${node.repoId} ${node.relPath}`;
     let group = groups.get(gk);
     if (!group) {
-      group = { repo: hit.repoName, relPath: hit.relPath, absPath: hit.absPath, blocks: [] };
+      group = { repo: node.repoName, relPath: node.relPath, absPath: node.absPath, blocks: [] };
       groups.set(gk, group);
     }
     group.blocks.push(block);
   }
 
-  // Files stay in rank order (first appearance); blocks within a file in line order.
+  // Files stay in rank order (first appearance, i.e. their best block); blocks
+  // within a file in line order.
   const files = [...groups.values()];
   for (const g of files) g.blocks.sort((a, b) => a.startLine - b.startLine);
 
+  // Which contract applies is a fact about what actually shipped, not about
+  // which flag was passed: a `full` run whose every read failed is an outline,
+  // and claiming otherwise is the single error the contract exists to prevent.
+  const blocks = files.flatMap((f) => f.blocks);
+  const sourced = blocks.filter((b) => b.body !== undefined).length;
+
   const out: FusedResult = {
     query,
-    contract: caps.bodies ? OUTPUT_CONTRACT : OUTLINE_CONTRACT,
-    outline: !caps.bodies,
+    contract:
+      sourced === 0
+        ? OUTLINE_CONTRACT
+        : sourced === blocks.length
+          ? OUTPUT_CONTRACT
+          : SUBGRAPH_CONTRACT,
+    outline: sourced === 0,
+    depth,
+    seeds: seeds.length,
     files,
   };
   if (degraded) {
@@ -256,32 +299,55 @@ export async function fusedSearch(
   return out;
 }
 
-/** Build one symbol-complete block for a hit (or a chunk-shaped fallback). */
+/**
+ * How many symbols the assembled subgraph may hold.
+ *
+ * The configured budget is calibrated for the configured depth. Asking for a
+ * deeper walk is asking for more of the graph, so the cap scales with it —
+ * otherwise `depth: 3` costs a third ring of traversal work and then throws the
+ * result away at the same cap, which is the worst of both. It never shrinks
+ * below the budget, and never below the seed count the caller asked for, so
+ * raising `limit` always widens the answer.
+ */
+export function budgetFor(budget: number, defaultDepth: number, depth: number, limit: number): number {
+  const scaled = depth > defaultDepth && defaultDepth > 0
+    ? Math.round((budget * depth) / defaultDepth)
+    : budget;
+  return Math.max(scaled, limit);
+}
+
+/**
+ * Build one symbol block: the anchor, the graph refs, and source when this
+ * symbol won a body slot. `sourced` is decided by the caller from the ranked
+ * subgraph, so a block never reads from disk unless its source is going out.
+ */
 function buildBlock(
   store: Store,
-  cfg: CodeseekrConfig,
-  hit: SearchResult,
-  sym: StoredSymbol | undefined,
+  node: GraphNode,
   caps: BlockCaps,
+  sourced: boolean,
 ): FusedBlock {
-  const startLine = sym?.startLine ?? hit.startLine;
-  const symbolEndLine = sym?.endLine ?? hit.endLine;
-  const symbolPath = sym?.namePath ?? hit.symbol;
+  const { startLine, endLine: symbolEndLine, relPath, repoId } = node;
+  const symbolPath = node.symbol?.namePath ?? node.seedHit?.symbol;
 
-  // Verbatim, current on-disk source. Falls back to the indexed chunk body when
-  // the file has moved/changed shape since indexing. The outline never needs
-  // it, so it skips the read entirely — one fewer whole-file read per hit.
-  const read = caps.bodies
-    ? readBody(hit.absPath, startLine, symbolEndLine, caps.maxLines, hit.content)
+  // Verbatim, current on-disk source. A hop-0 node can fall back to its indexed
+  // chunk body when the file moved or changed shape since indexing; a traversed
+  // node has no chunk to fall back to, so a failed read leaves it as outline
+  // rather than inventing a body.
+  const read = sourced
+    ? readBody(node.absPath, startLine, symbolEndLine, caps.maxLines, node.seedHit?.content)
     : undefined;
 
   const block: FusedBlock = {
     symbol: symbolPath,
-    kind: sym?.kind ?? hit.kind,
-    language: hit.language,
+    kind: node.kind,
+    language: node.language,
     startLine,
     endLine: read?.endLine ?? symbolEndLine,
-    score: hit.score,
+    score: node.score,
+    hop: node.hop,
+    reachedBy: node.reachedBy,
+    via: node.via,
     callers: [],
     coverage: { covered: false, tests: [] },
     callees: [],
@@ -292,7 +358,7 @@ function buildBlock(
 
   const leaf = symbolPath?.split(".").pop();
   if (!leaf) return block; // gap/plaintext block — no graph to attach
-  const repoIds = [hit.repoId];
+  const repoIds = [repoId];
 
   // Callers, split into production callers vs test coverage. Fetch extra so the
   // coverage split doesn't eat the production-caller budget.
@@ -315,11 +381,11 @@ function buildBlock(
 
   // Callees within the SYMBOL's range (not just the chunk), resolved
   // conservatively; unresolved/ambiguous stays external (no definition).
-  const edges = store.getCallEdgesInRange(hit.repoId, hit.relPath, startLine, symbolEndLine, caps.callees);
+  const edges = store.getCallEdgesInRange(repoId, relPath, startLine, symbolEndLine, caps.callees);
   block.callees = edges.map((e) => {
     const ref: CalleeRef = { name: e.calleeName, line: e.line };
     const defs = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP + 2);
-    const local = resolveCallee(defs, hit.relPath);
+    const local = resolveCallee(defs, relPath);
     if (local) ref.definition = toSymbolRef(local);
     return ref;
   });
@@ -333,7 +399,7 @@ function buildBlock(
     caps.suppressCommonDefinitions && sameLeaf.length > DEFINITIONS_NOISE_LIMIT
       ? []
       : sameLeaf
-          .filter((s) => !(s.relPath === hit.relPath && s.startLine === startLine))
+          .filter((s) => !(s.relPath === relPath && s.startLine === startLine))
           .slice(0, caps.definitions)
           .map(toSymbolRef);
 
@@ -344,22 +410,25 @@ function buildBlock(
  * Read `startLine..endLine` (1-based, inclusive) of a file from disk, capping
  * at `maxLines` with a continuation hint. Falls back to `fallback` (the indexed
  * chunk body) when the file cannot be read or is shorter than the range —
- * stale-index safety, never a crash.
+ * stale-index safety, never a crash. With no fallback available the block goes
+ * out as outline; the one thing that must never happen is a body the caller is
+ * told is current on-disk source when it is not.
  */
 function readBody(
   absPath: string,
   startLine: number,
   endLine: number,
   maxLines: number,
-  fallback: string,
-): { body: string; endLine: number; truncated?: FusedBlock["truncated"] } {
+  fallback: string | undefined,
+): { body: string; endLine: number; truncated?: FusedBlock["truncated"] } | undefined {
+  const bail = () => (fallback === undefined ? undefined : { body: fallback, endLine });
   let lines: string[];
   try {
     lines = fs.readFileSync(absPath, "utf8").split("\n");
   } catch {
-    return { body: fallback, endLine };
+    return bail();
   }
-  if (startLine > lines.length) return { body: fallback, endLine };
+  if (startLine > lines.length) return bail();
 
   const wantEnd = Math.min(endLine, lines.length);
   const total = wantEnd - startLine + 1;

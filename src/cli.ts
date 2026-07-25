@@ -178,16 +178,16 @@ program
 
 program
   .command("search")
-  .description("Graph-fused semantic search: an outline of matching symbols grouped by file, with anchors, callers, callees, and test coverage per hit. Add --full for source.")
+  .description("Graph-assembled search: the symbols that match, expanded over the call graph into one connected subgraph ranked by convergence. Top hits carry source; the rest carry anchors. Add --full for source everywhere.")
   .argument("<query...>", "natural-language or keyword query")
-  .option("-k, --limit <n>", "number of results", (v) => parseInt(v, 10), 5)
+  .option("-k, --limit <n>", "retrieval seeds to grow the subgraph from", (v) => parseInt(v, 10), 5)
   .option("-r, --repo <names...>", "restrict to these repo names")
-  .option("-q, --query <text>", "additional query to fuse (repeatable)", (v, prev: string[]) => [...prev, v], [] as string[])
+  .option("-d, --depth <n>", "call-graph hops expanded from each seed (0 = pure retrieval)", (v) => parseInt(v, 10))
   .option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid")
-  .option("--full", "attach verbatim source to every block and lift the caller/callee/definition caps (default: outline only — symbol, anchor and call graph, no source; bodies truncate at the configured cap with a continuation hint)")
-  .option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses graph fusion)")
+  .option("--full", "attach verbatim source to every block in the subgraph and lift the caller/callee/definition caps (default: source on the top-ranked few, anchors and call graph on the rest; bodies truncate at the configured cap with a continuation hint)")
+  .option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses traversal)")
   .option("--no-refresh", "skip the automatic incremental index refresh before searching")
-  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; query: string[]; mode: string; full?: boolean; debug?: boolean; refresh?: boolean }) => {
+  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; depth?: number; mode: string; full?: boolean; debug?: boolean; refresh?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
       const mode = opts.mode as SearchMode;
@@ -224,14 +224,11 @@ program
       }
 
       const primaryQuery = queryParts.join(" ");
-      const extraQueries: string[] = opts.query ?? [];
 
       if (opts.debug) {
-        // Raw ranked chunks with internal ranking fields — the eval/bench lens,
-        // not the agent surface.
-        const results = extraQueries.length
-          ? await seekr.searchMulti([primaryQuery, ...extraQueries], { limit: opts.limit, repos: opts.repo, mode })
-          : await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
+        // Raw ranked chunks with internal ranking fields — the eval/bench lens
+        // on retrieval alone, before traversal. Not the agent surface.
+        const results = await seekr.search(primaryQuery, { limit: opts.limit, repos: opts.repo, mode });
         console.log(JSON.stringify(results, null, 2));
         return;
       }
@@ -240,13 +237,13 @@ program
         limit: opts.limit,
         repos: opts.repo,
         mode,
-        queries: extraQueries,
+        ...(opts.depth !== undefined && Number.isFinite(opts.depth) ? { depth: opts.depth } : {}),
         ...(opts.full ? { full: true } : {}),
       });
       // Single output: pretty on a TTY, stable Markdown contract when piped.
-      // The Markdown itself is the agent/script contract (each block is a
-      // verbatim on-disk Read with its 1-hop graph), so there is no separate
-      // JSON mode to parse.
+      // The Markdown itself is the agent/script contract (a body-bearing block
+      // is a verbatim on-disk Read, with its 1-hop graph), so there is no
+      // separate JSON mode to parse.
       console.log(formatFused(fused, { color: supportsColor(process.stdout) }));
     } catch (err) {
       fail((err as Error).message);

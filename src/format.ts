@@ -89,19 +89,15 @@ function formatFusedPlain(res: FusedResult): string {
   const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
   const head: string[] = [c.dim(res.contract)];
   if (res.degraded) head.push(c.yellow(`[degraded: ${res.degraded}] ${res.hint ?? ""}`));
-  head.push(
-    c.dim(
-      `${blockCount} ${plural(blockCount, "block")} across ${res.files.length} ${plural(res.files.length, "file")}` +
-        ` · ${res.outline ? "outline" : "full"}`,
-    ),
-  );
+  head.push(c.dim(summary(res, blockCount)));
 
   const sections = res.files.map((f) => {
     const lines: string[] = [c.cyan(`## ${f.repo}/${f.relPath}`)];
     for (const b of f.blocks) {
       lines.push("");
       lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
-      lines.push(c.dim(`${anchor(f, b)} · ${b.language} ${b.kind} · ${span(b)}`));
+      lines.push(c.dim(`${anchor(f, b)} · ${b.language} ${b.kind} · ${span(b)} · ${tier(b)}`));
+      lines.push(...formatVia(b, f, c, false));
       if (b.body !== undefined) lines.push(numberedFence(b.body, b.language, b.startLine, c));
       if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
       lines.push(...formatBlockRefs(b, f, c, false));
@@ -109,6 +105,54 @@ function formatFusedPlain(res: FusedResult): string {
     return lines.join("\n");
   });
   return [head.join("\n"), ...sections].join("\n\n");
+}
+
+/**
+ * The per-block tier marker. A mixed bundle means the contract line cannot
+ * speak for every block, so each one says for itself whether it carries source
+ * — this is the token an agent keys off before claiming to know what a symbol
+ * does. `hop` doubles as the provenance summary: 0 is a direct match, ≥1 was
+ * pulled in by traversal, and `×N` counts the seeds converging on it.
+ */
+function tier(b: FusedBlock): string {
+  const origin = b.hop === 0 ? "match" : `hop ${b.hop}`;
+  const converge = b.reachedBy > 1 ? ` ×${b.reachedBy}` : "";
+  return `${b.body === undefined ? "[outline]" : "source"} · ${origin}${converge}`;
+}
+
+/**
+ * Why a traversed symbol is here: the edge that pulled it in. Without this a
+ * subgraph reads as an unexplained pile of symbols, and the caller cannot tell
+ * a load-bearing collaborator from an incidental one.
+ */
+function formatVia(b: FusedBlock, f: FusedFileGroup, c: Styler, pretty: boolean): string[] {
+  if (b.via.length === 0) return [];
+  const pad = pretty ? "  " : "";
+  return b.via.map((v) =>
+    c.dim(
+      `${pad}via: ${v.direction === "calls" ? "calls" : "called by"} ${v.from}` +
+        ` (${v.fromRelPath === f.relPath ? `this file:${v.line}` : `${v.fromRelPath}:${v.line}`})`,
+    ),
+  );
+}
+
+/**
+ * The size line. It reports what the bundle *is* — how many symbols, grown
+ * from how many seeds, over how many hops, and how many carry source — because
+ * with a tiered bundle "5 blocks" alone no longer tells the reader whether it
+ * is holding code or anchors.
+ */
+function summary(res: FusedResult, blockCount: number): string {
+  const sourced = res.files.reduce(
+    (s, f) => s + f.blocks.filter((b) => b.body !== undefined).length,
+    0,
+  );
+  const parts = [
+    `${blockCount} ${plural(blockCount, "symbol")} across ${res.files.length} ${plural(res.files.length, "file")}`,
+    `${res.seeds} ${plural(res.seeds, "seed")}, depth ${res.depth}`,
+    `${sourced}/${blockCount} with source`,
+  ];
+  return parts.join(" · ");
 }
 
 /** Whole `repo/path:line` anchor — copy-pasteable, no composition required. */
@@ -128,14 +172,21 @@ function formatFusedPretty(res: FusedResult): string {
   const dot = `  ${c.dim(GLYPH.dot)}  `;
   const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
 
+  const sourced = res.files.reduce(
+    (s, f) => s + f.blocks.filter((b) => b.body !== undefined).length,
+    0,
+  );
   const head: string[] = [
-    `${c.cyan(c.bold("codeseekr"))}${dot}${c.bold(String(blockCount))} ${c.dim(plural(blockCount, "block"))}` +
+    `${c.cyan(c.bold("codeseekr"))}${dot}${c.bold(String(blockCount))} ${c.dim(plural(blockCount, "symbol"))}` +
       `${dot}${c.bold(String(res.files.length))} ${c.dim(plural(res.files.length, "file"))}` +
-      `${dot}${c.dim(res.outline ? "outline" : "full")}`,
+      `${dot}${c.dim(`${res.seeds} ${plural(res.seeds, "seed")}, depth ${res.depth}`)}` +
+      `${dot}${c.dim(`${sourced}/${blockCount} with source`)}`,
     c.dim(
-      res.outline
+      sourced === 0
         ? "symbol map only — no source; Read an anchor or re-run with --full"
-        : "verbatim on-disk source — each block is a Read already performed",
+        : sourced === blockCount
+          ? "verbatim on-disk source — each block is a Read already performed"
+          : "assembled subgraph — fenced blocks are Reads already performed, [outline] blocks are anchors only",
     ),
   ];
   if (res.degraded) head.push(c.yellow(`${GLYPH.warn} degraded: ${res.degraded} ${res.hint ?? ""}`.trimEnd()));
@@ -149,8 +200,9 @@ function formatFusedPretty(res: FusedResult): string {
       lines.push(
         `  ${c.bold(b.symbol ?? "(top-level)")}${dot}` +
           `${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}` +
-          `${dot}${c.dim(span(b))}`,
+          `${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`,
       );
+      lines.push(...formatVia(b, f, c, true));
       if (b.body !== undefined) lines.push(numberedBody(b.body, b.startLine, c));
       if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
       lines.push(...formatBlockRefs(b, f, c, true));

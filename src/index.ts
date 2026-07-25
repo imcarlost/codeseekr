@@ -16,8 +16,10 @@ export * from "./types.js";
 export { loadConfig, dbPath } from "./config.js";
 export type { IndexResult, DriftResult, IndexProgress, ProgressFn, EmbedResult } from "./indexer/indexer.js";
 export type { SearchOptions, SearchMode } from "./search/hybrid.js";
-export type { FusedOptions, FusedResult, FusedFileGroup, FusedBlock, CoverageInfo, SymbolRef, CallerRef, CalleeRef } from "./search/fused.js";
-export { OUTPUT_CONTRACT } from "./search/fused.js";
+export type { FusedOptions, FusedResult, FusedFileGroup, FusedBlock, CoverageInfo, SymbolRef, CallerRef, CalleeRef, Provenance } from "./search/fused.js";
+export { OUTPUT_CONTRACT, OUTLINE_CONTRACT, SUBGRAPH_CONTRACT } from "./search/fused.js";
+export type { GraphNode, Seed, TraverseOptions } from "./search/traverse.js";
+export { traverse } from "./search/traverse.js";
 
 /** A machine-readable snapshot of the index for agents (`status --json`). */
 export interface StatusReport {
@@ -169,21 +171,12 @@ export class Codeseekr {
     return this.searcher.searchPerRepo(query, options);
   }
 
-  /** Fuse multiple queries into one ranked, deduped result set. */
-  searchMulti(queries: string[], options?: SearchOptions): Promise<SearchResult[]> {
-    return this.searcher.searchMulti(queries, options);
-  }
-
-  /** Multi-query search with per-repo balancing (one RRF pass per named repo). */
-  searchMultiPerRepo(queries: string[], options?: SearchOptions): Promise<RepoResults[]> {
-    return this.searcher.searchMultiPerRepo(queries, options);
-  }
-
   /**
-   * Graph-fused search (the default `search` verb): top-k chunks resolved to
-   * symbol-complete on-disk bodies grouped by file, each with its 1-hop call
-   * graph (callers split into production vs test coverage, resolved callees,
-   * other definitions) and the treat-as-Read output contract.
+   * Graph-assembled search (the default `search` verb): retrieval seeds
+   * expanded over `call_edges` into one connected subgraph, ranked by how many
+   * seeds converge on each symbol, grouped by file. The highest-scoring few
+   * carry verbatim on-disk source under the treat-as-Read contract; the rest
+   * carry anchor and 1-hop graph.
    */
   searchFused(query: string, options?: FusedOptions): Promise<FusedResult> {
     return fusedSearch(this.store, this.searcher, this.config, query, options);
