@@ -112,6 +112,23 @@ function run(cmd, args, timeoutMs) {
   return spawnSync(cmd, args, { encoding: "utf8", timeout: timeoutMs });
 }
 
+// src/embedding/warmSocket.ts
+import path2 from "node:path";
+import crypto from "node:crypto";
+var DEFAULT_IDLE_MS = 18e4;
+var JSON_SAFE_LINE_SEPARATORS = /[\u2028\u2029]/g;
+function ndjson(value) {
+  const json = JSON.stringify(value).replace(
+    JSON_SAFE_LINE_SEPARATORS,
+    (c) => c === "\u2028" ? "\\u2028" : "\\u2029"
+  );
+  return json + "\n";
+}
+function socketPathFor(dataDir, model) {
+  const hash = crypto.createHash("sha256").update(model).digest("hex").slice(0, 8);
+  return path2.join(dataDir, `embed-${hash}.sock`);
+}
+
 // src/embedding/mlx.ts
 var WORKER = fileURLToPath2(new URL("./mlx_embed.py", import.meta.url));
 var EMBED_BATCH_TIMEOUT_MS = 3e4;
@@ -245,8 +262,8 @@ ${this.stderr.trim()}` : ""}`
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
       this.pending.set(id, { resolve, reject });
-      const payload = JSON.stringify({ id, texts: batch, max_length: this.opts.maxLength });
-      this.proc.stdin.write(payload + "\n", (err) => {
+      const payload = ndjson({ id, texts: batch, max_length: this.opts.maxLength });
+      this.proc.stdin.write(payload, (err) => {
         if (err) {
           this.pending.delete(id);
           reject(err);
@@ -276,15 +293,6 @@ ${this.stderr.trim()}` : ""}`
     this.proc?.kill();
   }
 };
-
-// src/embedding/warmSocket.ts
-import path2 from "node:path";
-import crypto from "node:crypto";
-var DEFAULT_IDLE_MS = 18e4;
-function socketPathFor(dataDir, model) {
-  const hash = crypto.createHash("sha256").update(model).digest("hex").slice(0, 8);
-  return path2.join(dataDir, `embed-${hash}.sock`);
-}
 
 // src/embedding/warmServer.ts
 async function runWarmServer(args, deps = {}) {
@@ -345,9 +353,9 @@ async function runWarmServer(args, deps = {}) {
       armIdle();
     };
     modelReady.then(
-      (dim) => sock.write(JSON.stringify({ type: "ready", dim, model: args.model }) + "\n"),
+      (dim) => sock.write(ndjson({ type: "ready", dim, model: args.model })),
       (err) => {
-        sock.write(JSON.stringify({ type: "fatal", error: err.message }) + "\n");
+        sock.write(ndjson({ type: "fatal", error: err.message }));
         sock.end();
       }
     );
@@ -365,9 +373,9 @@ async function runWarmServer(args, deps = {}) {
       inFlight++;
       try {
         const embeddings = await embedder.embed(req.texts ?? []);
-        sock.write(JSON.stringify({ id: req.id, embeddings }) + "\n");
+        sock.write(ndjson({ id: req.id, embeddings }));
       } catch (err) {
-        sock.write(JSON.stringify({ id: req.id, error: err.message }) + "\n");
+        sock.write(ndjson({ id: req.id, error: err.message }));
       } finally {
         inFlight--;
         armIdle();

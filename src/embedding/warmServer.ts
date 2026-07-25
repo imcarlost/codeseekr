@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { MlxEmbedder } from "./mlx.js";
-import { DEFAULT_IDLE_MS, socketPathFor } from "./warmSocket.js";
+import { DEFAULT_IDLE_MS, ndjson, socketPathFor } from "./warmSocket.js";
 
 export { DEFAULT_IDLE_MS, socketPathFor } from "./warmSocket.js";
 
@@ -117,9 +117,9 @@ export async function runWarmServer(args: WarmServerArgs, deps: WarmServerDeps =
       armIdle(); // begin the idle countdown only once the last client leaves
     };
     modelReady.then(
-      (dim) => sock.write(JSON.stringify({ type: "ready", dim, model: args.model }) + "\n"),
+      (dim) => sock.write(ndjson({ type: "ready", dim, model: args.model })),
       (err: Error) => {
-        sock.write(JSON.stringify({ type: "fatal", error: err.message }) + "\n");
+        sock.write(ndjson({ type: "fatal", error: err.message }));
         sock.end();
       },
     );
@@ -137,9 +137,11 @@ export async function runWarmServer(args: WarmServerArgs, deps: WarmServerDeps =
       inFlight++;
       try {
         const embeddings = await embedder.embed(req.texts ?? []);
-        sock.write(JSON.stringify({ id: req.id, embeddings }) + "\n");
+        sock.write(ndjson({ id: req.id, embeddings }));
       } catch (err) {
-        sock.write(JSON.stringify({ id: req.id, error: (err as Error).message }) + "\n");
+        // An error message can quote the offending source (and so carry a
+        // separator of its own) — serialize it the same way as any other frame.
+        sock.write(ndjson({ id: req.id, error: (err as Error).message }));
       } finally {
         inFlight--;
         armIdle();

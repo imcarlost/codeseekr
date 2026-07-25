@@ -4015,6 +4015,28 @@ var init_pyenv = __esm({
   }
 });
 
+// src/embedding/warmSocket.ts
+import path4 from "node:path";
+import crypto from "node:crypto";
+function ndjson(value) {
+  const json = JSON.stringify(value).replace(
+    JSON_SAFE_LINE_SEPARATORS,
+    (c) => c === "\u2028" ? "\\u2028" : "\\u2029"
+  );
+  return json + "\n";
+}
+function socketPathFor(dataDir, model) {
+  const hash = crypto.createHash("sha256").update(model).digest("hex").slice(0, 8);
+  return path4.join(dataDir, `embed-${hash}.sock`);
+}
+var JSON_SAFE_LINE_SEPARATORS;
+var init_warmSocket = __esm({
+  "src/embedding/warmSocket.ts"() {
+    "use strict";
+    JSON_SAFE_LINE_SEPARATORS = /[\u2028\u2029]/g;
+  }
+});
+
 // src/embedding/mlx.ts
 import { spawn } from "node:child_process";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -4024,6 +4046,7 @@ var init_mlx = __esm({
   "src/embedding/mlx.ts"() {
     "use strict";
     init_pyenv();
+    init_warmSocket();
     WORKER = fileURLToPath2(new URL("./mlx_embed.py", import.meta.url));
     EMBED_BATCH_TIMEOUT_MS = 3e4;
     MlxEmbedder = class {
@@ -4156,8 +4179,8 @@ ${this.stderr.trim()}` : ""}`
         return new Promise((resolve, reject) => {
           const id = this.nextId++;
           this.pending.set(id, { resolve, reject });
-          const payload = JSON.stringify({ id, texts: batch, max_length: this.opts.maxLength });
-          this.proc.stdin.write(payload + "\n", (err) => {
+          const payload = ndjson({ id, texts: batch, max_length: this.opts.maxLength });
+          this.proc.stdin.write(payload, (err) => {
             if (err) {
               this.pending.delete(id);
               reject(err);
@@ -4187,19 +4210,6 @@ ${this.stderr.trim()}` : ""}`
         this.proc?.kill();
       }
     };
-  }
-});
-
-// src/embedding/warmSocket.ts
-import path4 from "node:path";
-import crypto from "node:crypto";
-function socketPathFor(dataDir, model) {
-  const hash = crypto.createHash("sha256").update(model).digest("hex").slice(0, 8);
-  return path4.join(dataDir, `embed-${hash}.sock`);
-}
-var init_warmSocket = __esm({
-  "src/embedding/warmSocket.ts"() {
-    "use strict";
   }
 });
 
@@ -4393,8 +4403,8 @@ var init_warmClient = __esm({
         return new Promise((resolve, reject) => {
           const id = this.nextId++;
           this.pending.set(id, { resolve, reject });
-          const payload = JSON.stringify({ id, texts: batch, max_length: this.opts.maxLength });
-          this.conn.write(payload + "\n", (err) => {
+          const payload = ndjson({ id, texts: batch, max_length: this.opts.maxLength });
+          this.conn.write(payload, (err) => {
             if (err) {
               this.pending.delete(id);
               reject(err);
@@ -5408,7 +5418,8 @@ var init_indexer = __esm({
           callEdges: totalEdges,
           chunksEmbedded: embedded.embedded,
           chunksPending: embedded.pending,
-          fromCache: embedded.fromCache
+          fromCache: embedded.fromCache,
+          ...embedded.error ? { embedError: embedded.error } : {}
         };
       }
       /**
@@ -5466,13 +5477,17 @@ var init_indexer = __esm({
         });
         progress();
         let misses = [];
+        let abortError;
         const drainMisses = async (flushAll) => {
           while (misses.length >= batchSize || flushAll && misses.length > 0) {
             const batch = misses.slice(0, batchSize);
             let vectors;
             try {
               vectors = await this.embedBatchWithRetry(batch.map((m) => m.text));
-            } catch {
+            } catch (err) {
+              const files = [...new Set(batch.map((m) => m.relPath))];
+              const shown = files.slice(0, 3).join(", ");
+              abortError = `embedding stopped: ${err.message} (batch of ${batch.length} from ${shown}${files.length > 3 ? `, +${files.length - 3} more` : ""})`;
               return false;
             }
             if (vectors[0] && vectors[0].length !== dims) {
@@ -5526,11 +5541,11 @@ var init_indexer = __esm({
             progress(window[window.length - 1]?.relPath);
           }
           if (!await drainMisses(false)) {
-            return finish({ embedded: done, fromCache, pending: total - done });
+            return finish({ embedded: done, fromCache, pending: total - done, error: abortError });
           }
         }
         if (!await drainMisses(true)) {
-          return finish({ embedded: done, fromCache, pending: total - done });
+          return finish({ embedded: done, fromCache, pending: total - done, error: abortError });
         }
         return finish({ embedded: done, fromCache, pending: 0 });
       }
@@ -23863,7 +23878,9 @@ async function autoRefresh(seekr, embed, repos2) {
 }
 function summaryLine(r) {
   const embed = r.chunksPending > 0 ? `embedded ${r.chunksEmbedded}, ${r.chunksPending} pending` : r.chunksEmbedded > 0 ? `embedded ${r.chunksEmbedded}${r.fromCache > 0 ? ` (${r.fromCache} cached)` : ""}` : "up to date";
-  return `${stderrStyle.green(GLYPH.ok)} ${stderrStyle.bold(r.repo.name)}: ${r.chunks} chunks, ${r.symbols} symbols from ${r.filesChanged} changed file(s) ${stderrStyle.dim(`(${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped)`)} \u2014 ${embed}`;
+  const head = `${stderrStyle.green(GLYPH.ok)} ${stderrStyle.bold(r.repo.name)}: ${r.chunks} chunks, ${r.symbols} symbols from ${r.filesChanged} changed file(s) ${stderrStyle.dim(`(${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped)`)} \u2014 ${embed}`;
+  return r.embedError ? `${head}
+  ${stderrLines.warnLine(r.embedError)}` : head;
 }
 function phaseAwareProgress(dash) {
   let structure = { chunks: 0, symbols: 0 };

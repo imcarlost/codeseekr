@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface, type Interface } from "node:readline";
 import type { EmbeddingProvider } from "../types.js";
 import { MlxEmbedder, type MlxEmbedderOptions } from "./mlx.js";
-import { socketPathFor } from "./warmSocket.js";
+import { ndjson, socketPathFor } from "./warmSocket.js";
 
 const SERVER = fileURLToPath(new URL("./warmServer.js", import.meta.url));
 
@@ -221,8 +221,8 @@ export class WarmEmbedder implements EmbeddingProvider {
     return new Promise<number[][]>((resolve, reject) => {
       const id = this.nextId++;
       this.pending.set(id, { resolve, reject });
-      const payload = JSON.stringify({ id, texts: batch, max_length: this.opts.maxLength });
-      this.conn!.write(payload + "\n", (err) => {
+      const payload = ndjson({ id, texts: batch, max_length: this.opts.maxLength });
+      this.conn!.write(payload, (err) => {
         if (err) {
           this.pending.delete(id);
           reject(err);

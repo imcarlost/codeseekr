@@ -42,6 +42,8 @@ export interface IndexResult {
   chunksPending: number;
   /** How many of chunksEmbedded came from the embed cache (no model call). */
   fromCache: number;
+  /** Why phase 2 stopped early, when it did. Absent on a complete drain. */
+  embedError?: string;
 }
 
 /** Outcome of a phase-2 embedding drain (also the library API for the bench). */
@@ -50,6 +52,14 @@ export interface EmbedResult {
   fromCache: number;
   /** Chunks still pending after the run (non-zero after an aborted drain). */
   pending: number;
+  /**
+   * The failure that aborted the drain, if one did. An aborted drain is not an
+   * exception (the run keeps everything it embedded, and the next run resumes),
+   * so without this the abort is indistinguishable from an ordinary partial
+   * pass — which is exactly how a batch that could never succeed stayed
+   * invisible through repeated full-repo runs.
+   */
+  error?: string;
 }
 
 /** Outcome of a read-only drift check (no embedding). */
@@ -275,6 +285,7 @@ export class Indexer {
       chunksEmbedded: embedded.embedded,
       chunksPending: embedded.pending,
       fromCache: embedded.fromCache,
+      ...(embedded.error ? { embedError: embedded.error } : {}),
     };
   }
 
@@ -363,6 +374,8 @@ export class Indexer {
     // regardless of cache-hit interleaving.
     type Miss = { chunkId: number; repoId: number; relPath: string; text: string; hash: string };
     let misses: Miss[] = [];
+    /** Set by drainMisses when a batch fails; names the file it died on. */
+    let abortError: string | undefined;
 
     const drainMisses = async (flushAll: boolean): Promise<boolean> => {
       while (misses.length >= batchSize || (flushAll && misses.length > 0)) {
@@ -370,8 +383,16 @@ export class Indexer {
         let vectors: number[][];
         try {
           vectors = await this.embedBatchWithRetry(batch.map((m) => m.text));
-        } catch {
-          // Aborted drain: leave the rest pending; the next run resumes.
+        } catch (err) {
+          // Aborted drain: leave the rest pending; the next run resumes. Record
+          // why, and which files were in the batch — a batch that fails
+          // deterministically will fail again next run, so the caller needs
+          // enough to act on rather than just a pending count that never drops.
+          const files = [...new Set(batch.map((m) => m.relPath))];
+          const shown = files.slice(0, 3).join(", ");
+          abortError =
+            `embedding stopped: ${(err as Error).message} ` +
+            `(batch of ${batch.length} from ${shown}${files.length > 3 ? `, +${files.length - 3} more` : ""})`;
           return false;
         }
         // Same rebuild remedy for the corner the meta check can't see (an
@@ -436,11 +457,11 @@ export class Indexer {
         progress(window[window.length - 1]?.relPath);
       }
       if (!(await drainMisses(false))) {
-        return finish({ embedded: done, fromCache, pending: total - done });
+        return finish({ embedded: done, fromCache, pending: total - done, error: abortError });
       }
     }
     if (!(await drainMisses(true))) {
-      return finish({ embedded: done, fromCache, pending: total - done });
+      return finish({ embedded: done, fromCache, pending: total - done, error: abortError });
     }
     return finish({ embedded: done, fromCache, pending: 0 });
   }

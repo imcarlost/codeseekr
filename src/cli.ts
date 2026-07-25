@@ -640,10 +640,12 @@ function summaryLine(r: IndexResult): string {
       : r.chunksEmbedded > 0
         ? `embedded ${r.chunksEmbedded}${r.fromCache > 0 ? ` (${r.fromCache} cached)` : ""}`
         : "up to date";
-  return (
+  const head =
     `${stderrStyle.green(GLYPH.ok)} ${stderrStyle.bold(r.repo.name)}: ${r.chunks} chunks, ${r.symbols} symbols from ${r.filesChanged} changed file(s) ` +
-    `${stderrStyle.dim(`(${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped)`)} — ${embed}`
-  );
+    `${stderrStyle.dim(`(${r.filesScanned} scanned, ${r.filesDeleted} pruned, ${r.skipped} skipped)`)} — ${embed}`;
+  // A drain that aborted leaves a pending count that looks routine but will not
+  // shrink on the next run either, so say why it stopped.
+  return r.embedError ? `${head}\n  ${stderrLines.warnLine(r.embedError)}` : head;
 }
 
 /**

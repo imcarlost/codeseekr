@@ -25,6 +25,9 @@ import json
 
 
 def emit(obj):
+    # ensure_ascii (the default) escapes U+2028/U+2029 for us. That matters:
+    # the reader on the other end is Node's readline, which treats both as line
+    # terminators and would silently tear one response into unparseable halves.
     sys.stdout.write(json.dumps(obj))
     sys.stdout.write("\n")
     sys.stdout.flush()

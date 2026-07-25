@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { runWarmServer, type WarmServerArgs, type WarmServerEmbedder } from "../src/embedding/warmServer.js";
+import { ndjson } from "../src/embedding/warmSocket.js";
 
 // MLX-free stub: resolves dimensions instantly and echoes fixed-width vectors,
 // so these tests exercise the daemon's connection/idle lifecycle without the
@@ -101,6 +102,44 @@ test("daemon idles out only after the last client disconnects", async () => {
   sock.destroy();
   await delay(300 * 3);
   assert.equal(exitCode, 0, "daemon should idle-shut-down 0 once no client remains");
+});
+
+// U+2028 LINE SEPARATOR. One of these inside a Swift string literal in iOS-mach
+// used to stall an entire index: JSON.stringify passes it through raw, Node's
+// readline splits on it, so the daemon saw two unparseable halves and never
+// answered. The batch timed out, the drain aborted, and 24k chunks stayed
+// pending with no error reported anywhere.
+const LINE_SEP = "\u2028";
+
+test("ndjson escapes the separators readline would split on", () => {
+  const frame = ndjson({ texts: [`a${LINE_SEP}b`, `c\u2029d`] });
+  assert.equal(frame.indexOf(LINE_SEP), -1, "no raw U+2028 survives serialization");
+  assert.equal(frame.indexOf("\u2029"), -1, "no raw U+2029 survives serialization");
+  assert.equal(frame.split("\n").length, 2, "exactly one line plus the terminator");
+  // Escaped, but still the same string once parsed.
+  assert.deepEqual(JSON.parse(frame).texts, [`a${LINE_SEP}b`, `c\u2029d`]);
+});
+
+test("a chunk containing U+2028 gets an embedding instead of hanging the daemon", async () => {
+  const args = tmpArgs(5000);
+  await runWarmServer(args, { makeEmbedder: stubEmbedder, exit: () => {} });
+
+  const { sock, lines } = await connectReady(args.socket);
+  sock.write(ndjson({ id: 7, texts: [`static let s = " Bci${LINE_SEP}seguros "`] }));
+
+  const deadline = Date.now() + 3000;
+  let responses: { id: number; embeddings?: number[][] }[] = [];
+  while (Date.now() < deadline) {
+    responses = lines.map((l) => JSON.parse(l)).filter((m) => typeof m.id === "number");
+    if (responses.length > 0) break;
+    await delay(25);
+  }
+
+  assert.equal(responses.length, 1, "daemon answered the frame carrying a separator");
+  assert.equal(responses[0].id, 7);
+  assert.equal(responses[0].embeddings?.length, 1);
+
+  sock.destroy();
 });
 
 test("a request between long silent gaps keeps the daemon alive", async () => {

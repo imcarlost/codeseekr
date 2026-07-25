@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface, type Interface } from "node:readline";
 import type { EmbeddingProvider } from "../types.js";
 import { ensurePythonEnv } from "./pyenv.js";
+import { ndjson } from "./warmSocket.js";
 
 /** Settings the embedder needs to find or provision its Python runtime. */
 export interface MlxEmbedderOptions {
@@ -179,8 +180,11 @@ export class MlxEmbedder implements EmbeddingProvider {
     return new Promise<number[][]>((resolve, reject) => {
       const id = this.nextId++;
       this.pending.set(id, { resolve, reject });
-      const payload = JSON.stringify({ id, texts: batch, max_length: this.opts.maxLength });
-      this.proc!.stdin.write(payload + "\n", (err) => {
+      // Python's readline splits on "\n" alone, so this frame is safe either
+      // way — but keeping one serializer for every NDJSON hop means a chunk
+      // that survives the daemon can't trip the in-process worker instead.
+      const payload = ndjson({ id, texts: batch, max_length: this.opts.maxLength });
+      this.proc!.stdin.write(payload, (err) => {
         if (err) {
           this.pending.delete(id);
           reject(err);
