@@ -77,19 +77,30 @@ export function resolveHandle(store: Store, raw: string): ResolveResult {
   const repo = store.getRepoByName(parsed.repo) ?? store.getRepoByPath(parsed.repo);
   if (!repo) return { raw, status: "gone", parsed };
 
-  const matches = (symbol: StoredSymbol): boolean => {
-    const hash = store.getChunkContentHash(repo.id, symbol.relPath, symbol.startLine);
+  const matches = (relPath: string, line: number): boolean => {
+    const hash = store.getChunkContentHash(repo.id, relPath, line);
     return hash !== undefined && hash.startsWith(parsed.chunkHash8);
   };
 
   const exact = store.findSymbolByLocation(repo.id, parsed.relPath, parsed.startLine);
   if (exact) {
-    return { raw, status: matches(exact) ? "exact" : "changed", parsed, symbol: exact };
+    return { raw, status: matches(exact.relPath, exact.startLine) ? "exact" : "changed", parsed, symbol: exact };
+  }
+
+  // No symbol recorded exactly at the minted line — a common, benign cause
+  // is that the line was a leading doc comment pulled into the chunk (a
+  // chunk's own start can precede its symbol's; chunker.ts never adjusts the
+  // symbol row for it). Before assuming drift, check whether the covering
+  // chunk's content still matches at the ORIGINAL minted line: if so, this
+  // is unchanged, just resolved by symbol path rather than by line.
+  if (matches(parsed.relPath, parsed.startLine)) {
+    const bySymbolPath = store.findSymbolInFile(repo.id, parsed.relPath, parsed.symbolPath);
+    if (bySymbolPath) return { raw, status: "exact", parsed, symbol: bySymbolPath };
   }
 
   const sameFile = store.findSymbolInFile(repo.id, parsed.relPath, parsed.symbolPath);
   if (sameFile) {
-    return { raw, status: matches(sameFile) ? "moved" : "changed", parsed, symbol: sameFile };
+    return { raw, status: matches(sameFile.relPath, sameFile.startLine) ? "moved" : "changed", parsed, symbol: sameFile };
   }
 
   // File moved: search the whole repo by symbol path. Ambiguous matches pick
@@ -99,7 +110,7 @@ export function resolveHandle(store: Store, raw: string): ResolveResult {
     const innermost = candidates.reduce((best, c) =>
       c.endLine - c.startLine < best.endLine - best.startLine ? c : best,
     );
-    return { raw, status: matches(innermost) ? "moved" : "changed", parsed, symbol: innermost };
+    return { raw, status: matches(innermost.relPath, innermost.startLine) ? "moved" : "changed", parsed, symbol: innermost };
   }
 
   return { raw, status: "gone", parsed };

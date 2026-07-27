@@ -182,3 +182,41 @@ test("resolveHandle: malformed handle -> 'gone', no parsed field", () => {
     store.close();
   }
 });
+
+// Regression: a chunk's recorded start_line can precede its symbol's own
+// (chunker.ts pulls a contiguous leading doc comment into the chunk, but
+// never adjusts the symbol row to match). A handle minted where symbol
+// resolution fell back to the chunk's start (the comment line, not the
+// def's) must still resolve as "exact" on an untouched file — not "changed",
+// which would send a caller trusting the status off to re-verify for no
+// reason, the exact loop preview/inspect exists to avoid.
+test("resolveHandle: a handle minted at a leading doc comment's line resolves 'exact' when nothing changed", async () => {
+  const { Indexer } = await import("../src/indexer/indexer.js");
+  const { loadConfig } = await import("../src/config.js");
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs-handles-doc-data-"));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs-handles-doc-repo-"));
+  fs.writeFileSync(
+    path.join(repoDir, "main.go"),
+    "package main\n\n// Config holds the runtime configuration for the app.\ntype Config struct {\n\tName string\n}\n",
+  );
+  const store = new Store(path.join(dataDir, "seekr.db"));
+  try {
+    const cfg = loadConfig({ dataDir });
+    const embedder = { name: "stub", model: "stub", dimensions: async () => 4, embed: async (t: string[]) => t.map(() => [0, 0, 0, 0]) };
+    const indexer = new Indexer(store, embedder, cfg);
+    await indexer.indexRepo(repoDir, "app", undefined, { embed: false });
+
+    // The chunk starts at the comment (line 3); the symbol itself starts at
+    // the struct keyword (line 4) — confirmed by chunker.test.ts's identical
+    // fixture. Mint at the chunk's line, mirroring what buildBlock does when
+    // getEnclosingSymbol can't bridge that gap.
+    const handle = handleFor(store, "app", store.getRepoByName("app")!.id, "main.go", 3, "Config")!;
+    assert.ok(handle, "a chunk exists at the comment line to mint from");
+
+    const result = resolveHandle(store, handle);
+    assert.equal(result.status, "exact", "unchanged file must resolve exact, not changed or moved");
+    assert.equal(result.symbol?.namePath, "Config");
+  } finally {
+    store.close();
+  }
+});

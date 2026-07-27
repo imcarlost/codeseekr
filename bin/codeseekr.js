@@ -3838,14 +3838,34 @@ var init_store = __esm({
         ).get(repoId, relPath, namePath);
         return row ? this.rowToStoredSymbol(row) : void 0;
       }
-      /** content_hash of the chunk starting at this exact location, or undefined (pre-upgrade row, or no such chunk). */
-      getChunkContentHash(repoId, relPath, startLine) {
-        const row = this.db.prepare("SELECT content_hash AS h FROM chunks WHERE repo_id = ? AND rel_path = ? AND start_line = ? LIMIT 1").get(repoId, relPath, startLine);
+      /**
+       * content_hash of the chunk covering `line` (start_line <= line <=
+       * end_line, innermost wins), or undefined (pre-upgrade row, or no such
+       * chunk). A covering range, not an exact `start_line` match: a chunk's
+       * recorded start can precede its symbol's own (chunker.ts pulls a
+       * contiguous leading doc comment into the chunk without moving the
+       * symbol row), so a caller resolving by the symbol's line must still land
+       * on the same chunk the comment's line would.
+       */
+      getChunkContentHash(repoId, relPath, line) {
+        const row = this.db.prepare(
+          `SELECT content_hash AS h FROM chunks
+         WHERE repo_id = ? AND rel_path = ? AND start_line <= ? AND end_line >= ?
+         ORDER BY (end_line - start_line) ASC LIMIT 1`
+        ).get(repoId, relPath, line, line);
         return row?.h ?? void 0;
       }
-      /** Indexed content of the chunk starting at this exact location — the fallback `inspect` reads for a resolved handle when the live file can't be read. */
-      getChunkContent(repoId, relPath, startLine) {
-        const row = this.db.prepare("SELECT content FROM chunks WHERE repo_id = ? AND rel_path = ? AND start_line = ? LIMIT 1").get(repoId, relPath, startLine);
+      /**
+       * Indexed content of the chunk covering `line` (same covering-range
+       * semantics as getChunkContentHash) — the fallback `inspect` reads for a
+       * resolved handle when the live file can't be read.
+       */
+      getChunkContent(repoId, relPath, line) {
+        const row = this.db.prepare(
+          `SELECT content FROM chunks
+         WHERE repo_id = ? AND rel_path = ? AND start_line <= ? AND end_line >= ?
+         ORDER BY (end_line - start_line) ASC LIMIT 1`
+        ).get(repoId, relPath, line, line);
         return row?.content;
       }
       /** Distinct callee edges within a file's line range (context callees). */
@@ -6823,24 +6843,28 @@ function resolveHandle(store, raw) {
   if (!parsed) return { raw, status: "gone" };
   const repo = store.getRepoByName(parsed.repo) ?? store.getRepoByPath(parsed.repo);
   if (!repo) return { raw, status: "gone", parsed };
-  const matches = (symbol) => {
-    const hash = store.getChunkContentHash(repo.id, symbol.relPath, symbol.startLine);
+  const matches = (relPath, line) => {
+    const hash = store.getChunkContentHash(repo.id, relPath, line);
     return hash !== void 0 && hash.startsWith(parsed.chunkHash8);
   };
   const exact = store.findSymbolByLocation(repo.id, parsed.relPath, parsed.startLine);
   if (exact) {
-    return { raw, status: matches(exact) ? "exact" : "changed", parsed, symbol: exact };
+    return { raw, status: matches(exact.relPath, exact.startLine) ? "exact" : "changed", parsed, symbol: exact };
+  }
+  if (matches(parsed.relPath, parsed.startLine)) {
+    const bySymbolPath = store.findSymbolInFile(repo.id, parsed.relPath, parsed.symbolPath);
+    if (bySymbolPath) return { raw, status: "exact", parsed, symbol: bySymbolPath };
   }
   const sameFile = store.findSymbolInFile(repo.id, parsed.relPath, parsed.symbolPath);
   if (sameFile) {
-    return { raw, status: matches(sameFile) ? "moved" : "changed", parsed, symbol: sameFile };
+    return { raw, status: matches(sameFile.relPath, sameFile.startLine) ? "moved" : "changed", parsed, symbol: sameFile };
   }
   const candidates = store.querySymbols({ repoIds: [repo.id], pattern: parsed.symbolPath, limit: 8 });
   if (candidates.length > 0) {
     const innermost = candidates.reduce(
       (best, c) => c.endLine - c.startLine < best.endLine - best.startLine ? c : best
     );
-    return { raw, status: matches(innermost) ? "moved" : "changed", parsed, symbol: innermost };
+    return { raw, status: matches(innermost.relPath, innermost.startLine) ? "moved" : "changed", parsed, symbol: innermost };
   }
   return { raw, status: "gone", parsed };
 }

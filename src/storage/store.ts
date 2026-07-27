@@ -910,19 +910,39 @@ export class Store {
     return row ? this.rowToStoredSymbol(row) : undefined;
   }
 
-  /** content_hash of the chunk starting at this exact location, or undefined (pre-upgrade row, or no such chunk). */
-  getChunkContentHash(repoId: number, relPath: string, startLine: number): string | undefined {
+  /**
+   * content_hash of the chunk covering `line` (start_line <= line <=
+   * end_line, innermost wins), or undefined (pre-upgrade row, or no such
+   * chunk). A covering range, not an exact `start_line` match: a chunk's
+   * recorded start can precede its symbol's own (chunker.ts pulls a
+   * contiguous leading doc comment into the chunk without moving the
+   * symbol row), so a caller resolving by the symbol's line must still land
+   * on the same chunk the comment's line would.
+   */
+  getChunkContentHash(repoId: number, relPath: string, line: number): string | undefined {
     const row = this.db
-      .prepare("SELECT content_hash AS h FROM chunks WHERE repo_id = ? AND rel_path = ? AND start_line = ? LIMIT 1")
-      .get(repoId, relPath, startLine) as { h: string | null } | undefined;
+      .prepare(
+        `SELECT content_hash AS h FROM chunks
+         WHERE repo_id = ? AND rel_path = ? AND start_line <= ? AND end_line >= ?
+         ORDER BY (end_line - start_line) ASC LIMIT 1`,
+      )
+      .get(repoId, relPath, line, line) as { h: string | null } | undefined;
     return row?.h ?? undefined;
   }
 
-  /** Indexed content of the chunk starting at this exact location — the fallback `inspect` reads for a resolved handle when the live file can't be read. */
-  getChunkContent(repoId: number, relPath: string, startLine: number): string | undefined {
+  /**
+   * Indexed content of the chunk covering `line` (same covering-range
+   * semantics as getChunkContentHash) — the fallback `inspect` reads for a
+   * resolved handle when the live file can't be read.
+   */
+  getChunkContent(repoId: number, relPath: string, line: number): string | undefined {
     const row = this.db
-      .prepare("SELECT content FROM chunks WHERE repo_id = ? AND rel_path = ? AND start_line = ? LIMIT 1")
-      .get(repoId, relPath, startLine) as { content: string } | undefined;
+      .prepare(
+        `SELECT content FROM chunks
+         WHERE repo_id = ? AND rel_path = ? AND start_line <= ? AND end_line >= ?
+         ORDER BY (end_line - start_line) ASC LIMIT 1`,
+      )
+      .get(repoId, relPath, line, line) as { content: string } | undefined;
     return row?.content;
   }
 
