@@ -156,6 +156,53 @@ test("classify recognises mcp__codeseekr__index/status/doctor/symbols as cs-admi
   assert.equal(kinds[2], "cs-search");
 });
 
+const PREVIEW_ARM = `# preview arm
+**Duration:** 12,000 ms
+**Tokens used:** 9,000
+**Tool uses:** 4
+
+## SEARCH LOG
+\`\`\`
+[CALL 1] Tool: Bash (codeseekr CLI)
+Input: codeseekr search "how are panics recovered" -r gin --preview
+Result summary: Recovery, CustomRecoveryWithWriter, handle gin#recovery.go@51:CustomRecoveryWithWriter:abcd1234
+
+[CALL 2] Tool: Bash (codeseekr CLI)
+Input: codeseekr inspect gin#recovery.go@51:CustomRecoveryWithWriter:abcd1234
+Result summary: full body of recovery.go CustomRecoveryWithWriter with callers
+
+[CALL 3] Tool: mcp__codeseekr__inspect
+Input: {"handles":["gin#tree.go@75:longestCommonPrefix:beef0001"]}
+Result summary: full body of tree.go longestCommonPrefix
+
+[CALL 4] Tool: Bash (codeseekr CLI)
+Input: codeseekr search "how is the radix tree searched" -r gin --preview
+Result summary: node, findCaseInsensitivePathRec
+\`\`\`
+`;
+
+test("classify recognises inspect on both the CLI and MCP surfaces", () => {
+  const kinds = parseTranscript(PREVIEW_ARM).calls.map(classify);
+  assert.deepEqual(kinds, ["cs-search", "cs-inspect", "cs-inspect", "cs-search"]);
+});
+
+test("inspect is counted and billed, but never as a search or a reverify", () => {
+  const m = metrics(parseTranscript(PREVIEW_ARM));
+  assert.equal(m.csSearches, 2, "an inspect is not a search");
+  assert.equal(m.csInspects, 2);
+  assert.equal(m.reverify, 0, "the documented follow-up is not a re-derivation");
+  assert.ok(m.inspectTokens > 0, "inspect's own cost is billed to its own bucket");
+  assert.equal(m.maxSerialRun, 1, "an inspect between two searches breaks the serial run");
+  assert.equal(gate(m).pass, true);
+});
+
+test("an inspect quoting the previous result does not count as a chained search", () => {
+  // CALL 2 quotes CustomRecoveryWithWriter straight out of CALL 1 — that is
+  // exactly what handles are for, and it must not read as hand-walking the graph.
+  const m = metrics(parseTranscript(PREVIEW_ARM));
+  assert.equal(m.pctChained, 0);
+});
+
 test("bad run trips every discipline gate", () => {
   const m = metrics(parseTranscript(BAD));
   assert.equal(m.csSearches, 4);

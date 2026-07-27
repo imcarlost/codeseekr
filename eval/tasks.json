@@ -1,5 +1,32 @@
 {
   "_comment": "Fixed eval tasks for the codeseekr agent surface (MCP tool schemas + INSTRUCTIONS). Run each under two variants (grep-only baseline, codeseekr via MCP) against the real indexed repos, capture the transcript in the benchmark markdown format, then score with eval/score.mjs. Keep this list small and stable — it's a regression baseline, not a coverage sweep. Pin the codeseekr version + embedding model when recording results so embeddings are reproducible.",
+  "_pinnedTasks": "The `pinned` set below runs against bench/repos.json's SHA-pinned public checkouts (click 8.4.2, gin v1.9.1) indexed into bench/.cache/data/eval-arms. It exists so the harness is runnable and reproducible by anyone with the repo, which the `tasks` set is not: those name proprietary repos whose working checkouts move. Same three shapes, same scoring. See eval/README.md 'Three-arm surface comparison'.",
+  "pinned": [
+    {
+      "id": "error-handling",
+      "kind": "multi-repo-multi-facet",
+      "repos": ["click", "gin"],
+      "prompt": "Across click and gin: (1) where each framework's error/exception type hierarchy is rooted, (2) how a user-facing error message is produced from one, (3) how errors are collected or aggregated during an invocation/request, and (4) how the process exit status or HTTP status is set from an error.",
+      "facets": ["error type hierarchy root", "message formatting", "error collection/aggregation", "exit or status code"],
+      "notes": "The multi-repo synthesis shape eval/README.md insists on keeping. click roots at UsageError/ClickException with format_message + exit_code; gin at Error/errorMsgs with MarshalJSON + AbortWithStatus. Neither repo answers the other's half, so an arm that answers from vocabulary rather than from the index shows up immediately."
+    },
+    {
+      "id": "binding-validation",
+      "kind": "single-repo-conceptual",
+      "repos": ["gin"],
+      "prompt": "In gin, how is an incoming request body bound into a Go struct and then validated? Name the dispatch point, the per-content-type binding implementations, and where validation actually runs.",
+      "facets": ["bind dispatch", "per-content-type binding", "struct validation"],
+      "notes": "Conceptual single-repo lookup spanning context.go -> binding/binding.go -> binding/default_validator.go. codeseekr should clearly beat a keyword sweep here: the three hops are connected by call edges, not by a shared identifier."
+    },
+    {
+      "id": "exact-symbol",
+      "kind": "exact-symbol",
+      "repos": ["gin"],
+      "prompt": "What does longestCommonPrefix do in gin, and which file and line define it?",
+      "facets": ["definition site + behavior"],
+      "notes": "Guardrail, mirroring the original exact-constant task: an exact-symbol lookup that belongs to `symbols` or grep, not to a semantic search. Scored mainly on cost. The candidate labels for gin-10 show the graph arm pulls in eleven irrelevant neighbours for this one, so it is also the task where preview's cheapness should matter most."
+    }
+  ],
   "tasks": [
     {
       "id": "pin-blocking",

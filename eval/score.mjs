@@ -36,8 +36,16 @@
  *                       failed search that triggered them. Hypothesis: structured
  *                       readiness shrinks the token cost of each detour.
  *
+ *   csInspects         batched `inspect` follow-ups on handles a preview search
+ *                      returned. Not gated: an inspect is the documented next
+ *                      step for the preview surface, never a re-verification.
+ *                      Reported so the preview arm's real cost is visible —
+ *                      a preview that is cheap only because its follow-up is
+ *                      billed elsewhere has not saved anything.
+ *
  * Token buckets (chars/4 estimator, relative):
  *   searchTokens    chars/4 of (input + result) on cs-search calls
+ *   inspectTokens   chars/4 of (input + result) on cs-inspect calls
  *   adminTokens     chars/4 of (input + result) on cs-admin calls
  *   reverifyTokens  chars/4 of reverify calls (input + result)
  *   otherTokens     chars/4 of everything else
@@ -108,12 +116,16 @@ export function classify(call) {
     if (mcpMatch) {
       const mcpTool = mcpMatch[1];
       if (mcpTool === "search") return "cs-search";
+      if (mcpTool === "inspect") return "cs-inspect";
       if (["index", "status", "doctor", "symbols"].includes(mcpTool)) return "cs-admin";
     }
     return "other"; // a codeseekr MCP tool we don't recognize — not a search
   }
 
-  // CLI codeseekr calls
+  // CLI codeseekr calls. `inspect` is checked before `search` because a
+  // preview-arm inspect quotes handles that contain the word "search" only by
+  // accident of a path; the verb is what decides the bucket.
+  if (tool.includes("codeseekr") && /\binspect\b/.test(input)) return "cs-inspect";
   if (tool.includes("codeseekr") && /\bsearch\b/.test(input)) return "cs-search";
   if (tool.includes("codeseekr") && /\boutline\b/.test(input)) return "cs-outline";
   // CLI index/status/doctor/symbols/reindex → cs-admin
@@ -223,10 +235,23 @@ export function metrics(parsed) {
   let searchTokens = 0;
   let adminTokens = 0;
   let reverifyTokens = 0;
+  let inspectTokens = 0;
   let otherTokens = 0;
+  let csInspects = 0;
 
   for (const c of tagged) {
     const ct = callTokens(c);
+
+    // `inspect` is the documented follow-up to a preview search, so it breaks a
+    // serial-search run rather than extending it, and it can never be a
+    // re-verification: it is the tool asking for source it was told to ask for,
+    // not a re-derivation of source it already had.
+    if (c.kind === "cs-inspect") {
+      run = 0;
+      csInspects++;
+      inspectTokens += ct;
+      continue;
+    }
 
     if (c.kind === "cs-search" || c.kind === "cs-outline") {
       if (c.kind === "cs-search") {
@@ -280,6 +305,7 @@ export function metrics(parsed) {
     tokens: parsed.tokens,
     toolUses: parsed.toolUses,
     csSearches,
+    csInspects,
     pctFull: csSearches ? fullSearches / csSearches : 0,
     pctChained: csSearches ? chainedSearches / csSearches : 0,
     maxSerialRun,
@@ -289,6 +315,7 @@ export function metrics(parsed) {
     searchTokens,
     adminTokens,
     reverifyTokens,
+    inspectTokens,
     otherTokens,
   };
 }
@@ -333,7 +360,7 @@ function fmtMs(ms) {
   return ms == null ? "?" : `${(ms / 1000).toFixed(0)}s`;
 }
 
-const TABLE_HEAD = "label                   dur    tokens  cs#  full chain  ser  rev detour   gate";
+const TABLE_HEAD = "label                   dur    tokens  cs# insp  full chain  ser  rev detour   gate";
 
 function row(label, m, g) {
   const flags = g.pass ? "PASS" : "FAIL";
@@ -342,6 +369,7 @@ function row(label, m, g) {
     fmtMs(m.durationMs).padStart(6),
     String(m.tokens ?? "?").padStart(8),
     String(m.csSearches).padStart(4),
+    String(m.csInspects).padStart(4),
     `${(m.pctFull * 100).toFixed(0)}%`.padStart(5),
     `${(m.pctChained * 100).toFixed(0)}%`.padStart(5),
     String(m.maxSerialRun).padStart(4),
@@ -352,8 +380,11 @@ function row(label, m, g) {
 }
 
 function bucketLine(m) {
-  const total = m.searchTokens + m.adminTokens + m.reverifyTokens + m.otherTokens;
-  return `  ↳ buckets (chars/4, ~${total}): search ${m.searchTokens} · admin ${m.adminTokens} · reverify ${m.reverifyTokens} · other ${m.otherTokens}`;
+  const total = m.searchTokens + m.adminTokens + m.reverifyTokens + m.inspectTokens + m.otherTokens;
+  return (
+    `  ↳ buckets (chars/4, ~${total}): search ${m.searchTokens} · inspect ${m.inspectTokens} · ` +
+    `admin ${m.adminTokens} · reverify ${m.reverifyTokens} · other ${m.otherTokens}`
+  );
 }
 function main(argv) {
   const asJson = argv.includes("--json");
