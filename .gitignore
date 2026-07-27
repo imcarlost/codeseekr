@@ -25,3 +25,7 @@ dist/
 # repos.json, queries/, golden/ ARE committed — they're the shared artifact).
 bench/.cache/
 bench/results/
+
+# Eval: per-call recordings from eval/arms.mjs (raw stdout + timings). The
+# emitted transcripts under eval/runs/ ARE committed — they're the artifact.
+eval/.cache/

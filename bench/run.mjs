@@ -20,7 +20,27 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadReposCatalog, ensureRepo } from "./lib/repos.mjs";
-import { recallAtK, reciprocalRank, firstMatchRank, aggregate, compareToBaseline } from "./lib/metrics.mjs";
+import {
+  recallAtK,
+  reciprocalRank,
+  firstMatchRank,
+  aggregate,
+  compareToBaseline,
+  judgedPrecisionAtK,
+  labelFor,
+  bandAgreement,
+  abstentionSweep,
+  pickAbstentionThreshold,
+  mean,
+} from "./lib/metrics.mjs";
+
+/**
+ * Suppression thresholds swept for the abstention report. `distinctiveness` is
+ * a percentile rank against a background null sample, so it lives in [0, 1] and
+ * saturates near the top — the grid is dense above 0.9 because that is the only
+ * region where a useful threshold could possibly sit.
+ */
+const ABSTENTION_THRESHOLDS = [0, 0.5, 0.8, 0.9, 0.95, 0.97, 0.98, 0.99, 0.995, 1.0];
 
 const benchRoot = path.resolve(fileURLToPath(new URL(".", import.meta.url)));
 const repoRoot = path.resolve(benchRoot, "..");
@@ -54,6 +74,12 @@ async function main() {
   const outcomes = [];
   const golden = {};
   const timings = [];
+  // Candidate-level judgments (bench/labels/<repo>.json) and the no-answer set
+  // (bench/queries/no-answer.json). Both are per-query sidecars over the same
+  // searches the recall/MRR loop already runs, so neither costs an extra pass.
+  const judgedPerQuery = [];
+  const bandEntries = [];
+  const abstentionObservations = [];
 
   // One SHARED store for every bench repo — this is how codeseekr actually runs
   // (a single global index), and it makes the mixed-repo section meaningful:
@@ -80,13 +106,58 @@ async function main() {
 
       // ---- retrieval metrics ----------------------------------------------
       const queries = readJson(path.join(benchRoot, "queries", `${entry.name}.json`));
+      const labelFile = path.join(benchRoot, "labels", `${entry.name}.json`);
+      const labels = fs.existsSync(labelFile) ? readJson(labelFile) : { queries: [] };
       for (const q of queries) {
-        outcomes.push({
-          id: q.id,
-          repo: entry.name,
-          category: q.category,
-          ...(await scoreQuery(seekr, q, { repos: [entry.name], mode })),
-        });
+        const scored = await scoreQuery(seekr, q, { repos: [entry.name], mode });
+        outcomes.push({ id: q.id, repo: entry.name, category: q.category, recall: scored.recall, rr: scored.rr, rank: scored.rank });
+
+        // Candidate-level judgments, when this query is in the labeled sample.
+        const labeled = labels.queries?.find((l) => l.id === q.id);
+        if (labeled) {
+          judgedPerQuery.push({
+            id: q.id,
+            repo: entry.name,
+            category: q.category,
+            atK: judgedPrecisionAtK(scored.blocks, labeled.candidates, q.k ?? 5),
+            bundle: judgedPrecisionAtK(scored.blocks, labeled.candidates, scored.blocks.length),
+          });
+          for (const b of scored.blocks) {
+            const label = labelFor(b, labeled.candidates);
+            if (label !== undefined) bandEntries.push({ band: b.band, label });
+          }
+        }
+
+        // Abstention: an answerable observation. `hit` is real retrieval
+        // success, not merely "the system said something".
+        if (mode !== "keyword") {
+          abstentionObservations.push({
+            id: q.id,
+            repo: entry.name,
+            answerable: true,
+            score: scored.topDistinctiveness,
+            hit: scored.recall,
+          });
+        }
+      }
+
+      // ---- no-answer queries (abstention ground truth) ---------------------
+      // Scored for one thing only: how confident the system sounds about a
+      // question this repo does not answer. There is no `expected` to hit.
+      if (mode !== "keyword") {
+        const naFile = path.join(benchRoot, "queries", "no-answer.json");
+        if (fs.existsSync(naFile)) {
+          for (const q of readJson(naFile).filter((x) => x.repo === entry.name)) {
+            const scored = await scoreQuery(seekr, q, { repos: [entry.name], mode });
+            abstentionObservations.push({
+              id: q.id,
+              repo: entry.name,
+              answerable: false,
+              score: scored.topDistinctiveness,
+              hit: 0,
+            });
+          }
+        }
       }
 
       // ---- structural goldens (only when the API exists — proposition 1) ---
@@ -106,12 +177,8 @@ async function main() {
     const mixedFile = path.join(benchRoot, "queries", "mixed.json");
     if (fs.existsSync(mixedFile)) {
       for (const q of readJson(mixedFile)) {
-        outcomes.push({
-          id: q.id,
-          repo: "mixed",
-          category: "mixed",
-          ...(await scoreQuery(seekr, q, { mode })),
-        });
+        const scored = await scoreQuery(seekr, q, { mode });
+        outcomes.push({ id: q.id, repo: "mixed", category: "mixed", recall: scored.recall, rr: scored.rr, rank: scored.rank });
       }
     }
   } finally {
@@ -123,12 +190,16 @@ async function main() {
   // ---- aggregate + report -------------------------------------------------
   const agg = aggregate(outcomes);
   const phase1Ms = avg(timings.map((t) => t.phase1Ms).filter((x) => x != null));
+  const judged = summarizeJudged(judgedPerQuery, bandEntries);
+  const abstention = summarizeAbstention(abstentionObservations);
   const run = {
     section,
     overall: agg.overall,
     byCategory: agg.byCategory,
     byRepo: agg.byRepo,
     golden: Object.keys(golden).length ? golden : undefined,
+    ...(judged ? { judged } : {}),
+    ...(abstention ? { abstention } : {}),
     phase1Ms: Number.isFinite(phase1Ms) ? phase1Ms : undefined,
     timings,
   };
@@ -180,7 +251,13 @@ async function scoreQuery(seekr, q, { repos, mode }) {
     const fused = await seekr.searchFused(q.query, { ...(repos ? { repos } : {}), limit: k, mode });
     const stream = surfacedResults(fused);
     const rank = firstMatchRank(stream, q.expected);
-    return { recall: rank > 0 ? 1 : 0, rr: rank > 0 ? 1 / rank : 0, rank };
+    return {
+      recall: rank > 0 ? 1 : 0,
+      rr: rank > 0 ? 1 / rank : 0,
+      rank,
+      blocks: rankedBlocks(fused),
+      topDistinctiveness: topDistinctiveness(fused),
+    };
   }
   const results = await seekr.search(q.query, { ...(repos ? { repos } : {}), limit: Math.max(k, 10), mode });
   const simple = results.map((r) => ({ relPath: r.relPath, symbol: r.symbol }));
@@ -188,7 +265,39 @@ async function scoreQuery(seekr, q, { repos, mode }) {
     recall: recallAtK(simple, q.expected, k),
     rr: reciprocalRank(simple, q.expected),
     rank: firstMatchRank(simple, q.expected),
+    blocks: simple.map((r) => ({ ...r, band: undefined })),
+    topDistinctiveness: null,
   };
+}
+
+/**
+ * The bundle's own blocks in rank order, WITHOUT the graph refs that
+ * `surfacedResults` folds in. Candidate labels are judgments about symbols the
+ * search chose to surface as blocks; a ref is a one-line pointer inside another
+ * block's answer, not a candidate the reader pays for separately.
+ */
+function rankedBlocks(fused) {
+  return fused.files
+    .flatMap((f) => f.blocks.map((b) => ({ f, b })))
+    .sort((x, y) => y.b.score - x.b.score)
+    .map(({ f, b }) => ({ relPath: f.relPath, symbol: b.symbol, band: b.band, hop: b.hop }));
+}
+
+/**
+ * The suppression signal: the highest `distinctiveness` among the bundle's
+ * retrieval seeds. Only hop-0 blocks carry one — a traversed symbol was never
+ * scored against the query — so a bundle with no scored seed yields null, which
+ * every threshold treats as an abstention.
+ */
+function topDistinctiveness(fused) {
+  let top = null;
+  for (const f of fused.files) {
+    for (const b of f.blocks) {
+      if (b.distinctiveness === undefined) continue;
+      if (top === null || b.distinctiveness > top) top = b.distinctiveness;
+    }
+  }
+  return top;
 }
 
 /**
@@ -282,6 +391,43 @@ function report(run, outcomes) {
     const pass = Object.values(run.golden).filter(Boolean).length;
     console.log(`structural goldens: ${pass}/${Object.keys(run.golden).length} pass`);
   }
+
+  if (run.judged) {
+    const j = run.judged;
+    console.log(
+      `\ncandidate labels: ${j.labeledCandidates} judged over ${j.n} queries · ` +
+        `precision@k ${j.precisionAtK.toFixed(3)} · precision(bundle) ${j.precisionBundle.toFixed(3)} · ` +
+        `label coverage ${(j.coverage * 100).toFixed(0)}%`,
+    );
+    console.table(
+      Object.entries(j.bands).map(([band, m]) => ({
+        band,
+        n: m.n,
+        relevant: m.relevant,
+        "relevant rate": m.rate === null ? "—" : m.rate.toFixed(3),
+      })),
+    );
+  }
+
+  if (run.abstention) {
+    const a = run.abstention;
+    console.log(`\nabstention (${a.n.answerable} answerable + ${a.n.noAnswer} no-answer, signal: ${a.signal})`);
+    console.table(
+      a.sweep.map((s) => ({
+        threshold: s.threshold,
+        coverage: s.coverage.toFixed(3),
+        "false abstain": s.falseAbstentionRate.toFixed(3),
+        "true abstain": s.trueAbstentionRate.toFixed(3),
+        "false answer": s.falseAnswerRate.toFixed(3),
+        precision: s.precision === null ? "—" : s.precision.toFixed(3),
+      })),
+    );
+    console.log(
+      a.decision.ok
+        ? `  → threshold ${a.decision.pick.threshold} (false abstain ${a.decision.pick.falseAbstentionRate.toFixed(3)}, true abstain ${a.decision.pick.trueAbstentionRate.toFixed(3)})`
+        : `  → DEFERRED: ${a.decision.reason}`,
+    );
+  }
 }
 
 /** Keep the baseline small and stable: metrics + golden pass-map + phase1 time. */
@@ -291,7 +437,56 @@ function stripForBaseline(run) {
     byCategory: run.byCategory,
     byRepo: run.byRepo,
     ...(run.golden ? { golden: run.golden } : {}),
+    ...(run.judged ? { judged: run.judged } : {}),
+    // The abstention block is a REPORT, not a gate. It is pinned so a later run
+    // can see whether the separation moved, but compareToBaseline never fails on
+    // it: no threshold has been validated, so there is nothing to regress from.
+    ...(run.abstention ? { abstention: run.abstention } : {}),
     ...(run.phase1Ms != null ? { phase1Ms: run.phase1Ms } : {}),
+  };
+}
+
+/**
+ * Roll the per-query candidate judgments up. `precisionAtK` is the gated
+ * number (same k as recall@k); `precisionBundle` is the more expensive
+ * question — of everything the bundle made the reader pay for, how much was
+ * worth reading. `coverage` is the drift alarm: the labels were authored
+ * against a specific pin, and anything below ~1 means search now returns
+ * candidates nobody has judged.
+ */
+function summarizeJudged(perQuery, bandEntries) {
+  if (perQuery.length === 0) return undefined;
+  const defined = (xs) => xs.filter((x) => x !== null);
+  return {
+    n: perQuery.length,
+    precisionAtK: mean(defined(perQuery.map((q) => q.atK.precision))),
+    precisionBundle: mean(defined(perQuery.map((q) => q.bundle.precision))),
+    coverage: mean(perQuery.map((q) => q.bundle.coverage)),
+    labeledCandidates: perQuery.reduce((a, q) => a + q.bundle.judged, 0),
+    bands: bandAgreement(bandEntries),
+    byQuery: perQuery.map((q) => ({
+      id: q.id,
+      category: q.category,
+      precisionAtK: q.atK.precision,
+      precisionBundle: q.bundle.precision,
+      judged: q.bundle.judged,
+      unjudged: q.bundle.unjudged,
+    })),
+  };
+}
+
+/** Sweep suppression thresholds over the answerable + no-answer observations. */
+function summarizeAbstention(observations) {
+  if (observations.length === 0) return undefined;
+  const noAnswer = observations.filter((o) => !o.answerable);
+  if (noAnswer.length === 0) return undefined;
+  const sweep = abstentionSweep(observations, ABSTENTION_THRESHOLDS);
+  const decision = pickAbstentionThreshold(sweep);
+  return {
+    signal: "max distinctiveness over the bundle's retrieval seeds",
+    n: { answerable: observations.length - noAnswer.length, noAnswer: noAnswer.length },
+    sweep,
+    decision,
   };
 }
 

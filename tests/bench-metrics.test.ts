@@ -15,6 +15,14 @@ import {
   aggregate,
   compareToBaseline,
   TOLERANCE,
+  parseLocator,
+  locatorMatches,
+  labelFor,
+  judgedPrecisionAtK,
+  bandAgreement,
+  abstentionAt,
+  abstentionSweep,
+  pickAbstentionThreshold,
 } from "../bench/lib/metrics.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -108,7 +116,171 @@ test("compareToBaseline: no baseline → always ok (new metric can't regress)", 
   assert.equal(compareToBaseline({ overall: { recallAtK: 0, mrr: 0 } }, undefined).ok, true);
 });
 
-// Schema validation of the committed queries/golden files — shape only, no network.
+// ── candidate-level judgments ────────────────────────────────────────────────
+
+test("parseLocator splits on the LAST # so dotted symbol paths survive", () => {
+  assert.deepEqual(parseLocator("src/click/core.py#Parameter.__init__"), {
+    path: "src/click/core.py",
+    symbol: "Parameter.__init__",
+  });
+  assert.deepEqual(parseLocator("recovery.go"), { path: "recovery.go" });
+});
+
+test("locatorMatches is exact on the full symbol path, not the leaf", () => {
+  const noSuchOption = { relPath: "e.py", symbol: "NoSuchOption.format_message" };
+  const noSuchCommand = { relPath: "e.py", symbol: "NoSuchCommand.format_message" };
+  assert.ok(locatorMatches(noSuchOption, "e.py#NoSuchOption.format_message"));
+  assert.ok(
+    !locatorMatches(noSuchCommand, "e.py#NoSuchOption.format_message"),
+    "same leaf, different class, must not collide — the reason `expected`'s grammar is not reused",
+  );
+  // A bare-path locator names a gap block, i.e. a result with no symbol at all.
+  assert.ok(locatorMatches({ relPath: "e.py", symbol: undefined }, "e.py"));
+  assert.ok(!locatorMatches(noSuchOption, "e.py"));
+});
+
+test("labelFor prefers a symbol-bearing locator over a bare-path one", () => {
+  const candidates = [
+    { at: "r.go", label: "irrelevant" },
+    { at: "r.go#Recovery", label: "relevant" },
+  ];
+  assert.equal(labelFor({ relPath: "r.go", symbol: "Recovery" }, candidates), "relevant");
+  assert.equal(labelFor({ relPath: "r.go", symbol: undefined }, candidates), "irrelevant");
+  assert.equal(labelFor({ relPath: "r.go", symbol: "stack" }, candidates), undefined, "unjudged stays undefined");
+});
+
+test("judgedPrecisionAtK excludes unjudged results from the denominator", () => {
+  const candidates = [
+    { at: "a.py#one", label: "relevant" },
+    { at: "a.py#two", label: "irrelevant" },
+  ];
+  const results = [
+    { relPath: "a.py", symbol: "one" },
+    { relPath: "a.py", symbol: "two" },
+    { relPath: "a.py", symbol: "three" }, // never labeled
+  ];
+  const r = judgedPrecisionAtK(results, candidates, 3);
+  assert.equal(r.judged, 2);
+  assert.equal(r.relevant, 1);
+  assert.equal(r.precision, 0.5, "unjudged 'three' is not scored as a miss");
+  assert.equal(r.unjudged, 1);
+  assert.equal(r.coverage, 2 / 3);
+  // k cuts the list before judging.
+  assert.equal(judgedPrecisionAtK(results, candidates, 1).precision, 1);
+  // 0/0 is null, not 0.
+  assert.equal(judgedPrecisionAtK([{ relPath: "z.py", symbol: "q" }], candidates, 1).precision, null);
+});
+
+test("bandAgreement buckets judged results by band, unbanded included", () => {
+  const a = bandAgreement([
+    { band: "high", label: "relevant" },
+    { band: "high", label: "irrelevant" },
+    { band: "low", label: "irrelevant" },
+    { band: undefined, label: "relevant" },
+  ]);
+  assert.equal(a.high.n, 2);
+  assert.equal(a.high.rate, 0.5);
+  assert.equal(a.low.rate, 0);
+  assert.equal(a.medium.rate, null, "an empty band reports null, not 0");
+  assert.equal(a.unbanded.n, 1);
+});
+
+// ── abstention ───────────────────────────────────────────────────────────────
+
+const OBS = [
+  // answerable, confident, correct
+  { answerable: true, score: 0.99, hit: 1 },
+  // answerable, confident, wrong
+  { answerable: true, score: 0.97, hit: 0 },
+  // answerable, unconfident (this is the one a high threshold suppresses)
+  { answerable: true, score: 0.6, hit: 1 },
+  // no-answer, unconfident (correctly suppressible)
+  { answerable: false, score: 0.55, hit: 0 },
+  // no-answer, confident anyway (the failure mode that matters)
+  { answerable: false, score: 0.98, hit: 0 },
+];
+
+test("abstentionAt at threshold 0 answers everything", () => {
+  const a = abstentionAt(OBS, 0);
+  assert.equal(a.coverage, 1);
+  assert.equal(a.falseAbstentionRate, 0);
+  assert.equal(a.trueAbstentionRate, 0);
+  assert.equal(a.falseAnswerRate, 1);
+  assert.equal(a.precision, 2 / 5, "two of five answers were correct answerable hits");
+});
+
+test("abstentionAt trades coverage for suppression as the threshold rises", () => {
+  const a = abstentionAt(OBS, 0.9);
+  assert.equal(a.n.answered, 3, "0.6 and 0.55 are suppressed");
+  assert.equal(a.falseAbstentionRate.toFixed(3), (1 / 3).toFixed(3));
+  assert.equal(a.trueAbstentionRate, 0.5);
+  assert.equal(a.falseAnswerRate, 0.5);
+  assert.equal(a.precision.toFixed(3), (1 / 3).toFixed(3));
+});
+
+test("a null score always abstains (no scored seed = no confidence)", () => {
+  const a = abstentionAt([{ answerable: true, score: null, hit: 1 }], 0);
+  assert.equal(a.n.answered, 0);
+  assert.equal(a.falseAbstentionRate, 1);
+  assert.equal(a.precision, null);
+});
+
+test("abstentionSweep returns one row per threshold, ascending", () => {
+  const sweep = abstentionSweep(OBS, [0.9, 0, 0.99]);
+  assert.deepEqual(sweep.map((s) => s.threshold), [0, 0.9, 0.99]);
+});
+
+test("pickAbstentionThreshold maximizes true abstention under the false-abstention cap", () => {
+  const sweep = abstentionSweep(OBS, [0, 0.6, 0.9]);
+  // At 0.6 nothing answerable is lost (all answerable scores >= 0.6) and the
+  // 0.55 no-answer query is suppressed — the ideal pick.
+  const d = pickAbstentionThreshold(sweep, { maxFalseAbstentionRate: 0.05 });
+  assert.equal(d.ok, true);
+  assert.equal(d.pick.threshold, 0.6);
+  assert.equal(d.pick.falseAbstentionRate, 0);
+  assert.equal(d.pick.trueAbstentionRate, 0.5);
+});
+
+test("pickAbstentionThreshold defers when no threshold separates the two sets", () => {
+  // Every no-answer query is as confident as every answerable one: suppressing
+  // any of them costs an answerable query.
+  const inseparable = [
+    { answerable: true, score: 0.9, hit: 1 },
+    { answerable: true, score: 0.9, hit: 1 },
+    { answerable: false, score: 0.9, hit: 0 },
+  ];
+  const d = pickAbstentionThreshold(abstentionSweep(inseparable, [0, 0.5, 0.9, 0.95]), {
+    maxFalseAbstentionRate: 0.05,
+  });
+  assert.equal(d.ok, false);
+  assert.match(d.reason, /does not separate|falsely abstains/);
+});
+
+test("pickAbstentionThreshold defers rather than relaxing the cap", () => {
+  // The only threshold that suppresses the no-answer query also kills an
+  // answerable one, which is over the 5% cap at n=2.
+  const costly = [
+    { answerable: true, score: 0.5, hit: 1 },
+    { answerable: true, score: 0.99, hit: 1 },
+    { answerable: false, score: 0.6, hit: 0 },
+  ];
+  const d = pickAbstentionThreshold(abstentionSweep(costly, [0, 0.7]), { maxFalseAbstentionRate: 0.05 });
+  assert.equal(d.ok, false);
+});
+
+test("compareToBaseline: judged precision@k regresses like recall does", () => {
+  const baseline = { overall: { recallAtK: 1, mrr: 1 }, judged: { precisionAtK: 0.6 } };
+  const same = { overall: baseline.overall, judged: { precisionAtK: 0.6 - TOLERANCE.metric } };
+  assert.equal(compareToBaseline(same, baseline).ok, true, "at the edge");
+  const worse = { overall: baseline.overall, judged: { precisionAtK: 0.6 - TOLERANCE.metric - 0.001 } };
+  const res = compareToBaseline(worse, baseline);
+  assert.equal(res.ok, false);
+  assert.match(res.regressions[0], /judged precision@k/);
+  // A run with no labels can't regress against a baseline that has them.
+  assert.equal(compareToBaseline({ overall: baseline.overall }, baseline).ok, true);
+});
+
+// Schema validation of the committed queries/golden/labels files — shape only, no network.
 test("queries/*.json have the required shape", () => {
   const dir = path.join(root, "bench", "queries");
   const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
@@ -121,10 +293,49 @@ test("queries/*.json have the required shape", () => {
       assert.ok(typeof q.id === "string" && q.id, `${f}: id`);
       assert.ok(!ids.has(q.id), `${f}: duplicate id ${q.id}`);
       ids.add(q.id);
-      assert.ok(["semantic", "exact", "structural-adjacent", "mixed"].includes(q.category), `${f}: ${q.id} category`);
+      assert.ok(
+        ["semantic", "exact", "structural-adjacent", "mixed", "no-answer"].includes(q.category),
+        `${f}: ${q.id} category`,
+      );
       assert.ok(typeof q.query === "string" && q.query, `${f}: ${q.id} query`);
-      assert.ok(Array.isArray(q.expected) && q.expected.length >= 1, `${f}: ${q.id} expected`);
+      assert.ok(Array.isArray(q.expected), `${f}: ${q.id} expected`);
+      // A no-answer query's whole point is that nothing is expected; every
+      // other category must name at least one target, and must carry a repo
+      // only implicitly (via the filename).
+      if (q.category === "no-answer") {
+        assert.equal(q.expected.length, 0, `${f}: ${q.id} no-answer must have empty expected`);
+        assert.ok(typeof q.repo === "string" && q.repo, `${f}: ${q.id} no-answer needs an explicit repo`);
+        assert.ok(typeof q.rationale === "string" && q.rationale.length > 40, `${f}: ${q.id} needs an absence rationale`);
+      } else {
+        assert.ok(q.expected.length >= 1, `${f}: ${q.id} expected`);
+      }
       for (const e of q.expected) assert.ok(typeof e === "string" && e, `${f}: ${q.id} expected entry`);
+    }
+  }
+});
+
+test("labels/*.json reference real queries and label every candidate", () => {
+  const dir = path.join(root, "bench", "labels");
+  if (!fs.existsSync(dir)) return;
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
+  assert.ok(files.length >= 1, "at least one label file");
+  for (const f of files) {
+    const doc = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+    const repo = f.replace(/\.json$/, "");
+    assert.equal(doc.repo, repo, `${f}: repo field matches filename`);
+    const queries = JSON.parse(fs.readFileSync(path.join(root, "bench", "queries", `${repo}.json`), "utf8"));
+    const known = new Set(queries.map((q: { id: string }) => q.id));
+    for (const lq of doc.queries) {
+      assert.ok(known.has(lq.id), `${f}: ${lq.id} is not a query in queries/${repo}.json`);
+      assert.ok(Array.isArray(lq.candidates) && lq.candidates.length >= 1, `${f}: ${lq.id} candidates`);
+      const seen = new Set();
+      for (const c of lq.candidates) {
+        assert.ok(typeof c.at === "string" && c.at, `${f}: ${lq.id} candidate 'at'`);
+        assert.ok(!seen.has(c.at), `${f}: ${lq.id} duplicate locator ${c.at}`);
+        seen.add(c.at);
+        assert.ok(["relevant", "irrelevant"].includes(c.label), `${f}: ${lq.id} ${c.at} label`);
+        assert.ok(typeof c.rationale === "string" && c.rationale, `${f}: ${lq.id} ${c.at} rationale`);
+      }
     }
   }
 });

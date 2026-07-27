@@ -1,0 +1,92 @@
+[
+  {
+    "id": "na-click-01",
+    "repo": "click",
+    "category": "no-answer",
+    "query": "how is the websocket upgrade handshake performed",
+    "expected": [],
+    "k": 5,
+    "rationale": "click is a CLI framework and speaks no HTTP at all. `grep -rniE websocket` at the pin hits only uv.lock (a transitive dev-dependency pin); no source, docs or tests mention an upgrade handshake."
+  },
+  {
+    "id": "na-click-02",
+    "repo": "click",
+    "category": "no-answer",
+    "query": "where are JWT tokens signed and verified",
+    "expected": [],
+    "k": 5,
+    "rationale": "no auth or crypto anywhere in click. `grep -rniE '\\bjwt\\b|oauth'` at the pin hits only a CHANGES.md line about the `jwt` vs `PyJWT` import-name confusion, which is release-note prose, not an implementation."
+  },
+  {
+    "id": "na-click-03",
+    "repo": "click",
+    "category": "no-answer",
+    "query": "how are failed requests retried with exponential backoff",
+    "expected": [],
+    "k": 5,
+    "rationale": "zero hits for `exponential backoff|max_retries|retry` at the pin. click has no network layer and no retry policy of any kind."
+  },
+  {
+    "id": "na-click-04",
+    "repo": "click",
+    "category": "no-answer",
+    "query": "how is an incoming HTTP request routed to a handler",
+    "expected": [],
+    "k": 5,
+    "rationale": "zero hits for `\\brouter\\b|\\broute\\b` outside uv.lock. Deliberately the mirror of gin-02/gin-13: the same question has a strong answer in the other pinned repo, so this catches a system that answers from vocabulary rather than from the indexed repo."
+  },
+  {
+    "id": "na-click-05",
+    "repo": "click",
+    "category": "no-answer",
+    "query": "how are runtime metrics exported to prometheus",
+    "expected": [],
+    "k": 5,
+    "rationale": "zero hits for `prometheus|metrics` outside uv.lock. click emits no telemetry."
+  },
+  {
+    "id": "na-gin-01",
+    "repo": "gin",
+    "category": "no-answer",
+    "query": "how is shell tab completion generated for bash and zsh",
+    "expected": [],
+    "k": 5,
+    "rationale": "zero hits for `bash completion|zsh|tab completion|shell_completion` at the pin. gin ships no CLI. Deliberately the mirror of click-08."
+  },
+  {
+    "id": "na-gin-02",
+    "repo": "gin",
+    "category": "no-answer",
+    "query": "where are user passwords hashed with bcrypt before storage",
+    "expected": [],
+    "k": 5,
+    "rationale": "zero hits for `bcrypt|scrypt|argon2|password hash` at the pin. gin's BasicAuth compares credentials with subtle.ConstantTimeCompare and never hashes or stores anything."
+  },
+  {
+    "id": "na-gin-03",
+    "repo": "gin",
+    "category": "no-answer",
+    "query": "how are database schema migrations applied",
+    "expected": [],
+    "k": 5,
+    "rationale": "zero hits for `migration|schema version|ALTER TABLE` at the pin. gin has no persistence layer."
+  },
+  {
+    "id": "na-gin-04",
+    "repo": "gin",
+    "category": "no-answer",
+    "query": "how is an interactive terminal progress bar rendered",
+    "expected": [],
+    "k": 5,
+    "rationale": "zero hits for `progress ?bar|spinner` at the pin. Deliberately the mirror of click-06."
+  },
+  {
+    "id": "na-gin-05",
+    "repo": "gin",
+    "category": "no-answer",
+    "query": "how is per-client request rate limiting enforced",
+    "expected": [],
+    "k": 5,
+    "rationale": "zero hits for `rate ?limit|token bucket|leaky bucket` at the pin. Rate limiting is left to third-party gin middleware and is not in this repo. The most plausible-sounding of the gin no-answer queries, which is the point: it is exactly the kind of question a confident retriever will answer anyway."
+  }
+]

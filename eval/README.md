@@ -22,9 +22,25 @@ guards the behavior half of that.
 
 - `tasks.json` — a small, stable set of fixed tasks (multi-repo, single-repo
   conceptual, exact-symbol guardrail). A regression baseline, not a coverage sweep.
+  Two sets: `tasks` against proprietary repos, and `pinned` against
+  `bench/repos.json`'s SHA-pinned public checkouts, which anyone can reproduce.
 - `score.mjs` — the deterministic scorer. Parses a run transcript and computes
   headline cost (duration / tokens / tool uses) plus the **discipline counters**
   that explain cost and move when the guidance lands.
+- `arms.mjs` — call recorder for the three-arm surface comparison. Runs one CLI
+  call against the pinned index, measures it exactly, and (with `--emit`) turns
+  the recorded calls into a transcript `score.mjs` parses.
+- `three-arm-findings.md` — the phase-4 comparison of the graph default against
+  `--preview` + `inspect` and against `--preview` alone, with the decision.
+
+## Three-arm surface comparison
+
+**Result: preview+inspect passes the gate (quality unchanged, 0.72× the tokens
+of the default across three tasks) so it stays available and documented; the
+default does not change. Preview alone answers none of the three tasks.** Read
+[`three-arm-findings.md`](./three-arm-findings.md) before reaching for
+`--preview` — the saving is per-candidate-you-discard and shrinks to nothing as
+a task needs more of the bundle (0.41× → 0.73× → 0.89× as facet count rose).
 
 ## The metrics that matter
 
@@ -34,6 +50,7 @@ guards the behavior half of that.
 | `pctChained` | searches whose query quotes an identifier the **previous** result already surfaced — the agent hand-walking the call graph, one round trip per hop. The behavior traversal exists to delete. | ≤ 20% |
 | `pctFull` | asking for source everywhere when the default already ships it on the top hits | ≤ 20% |
 | `maxSerialRun` | back-to-back searches — traversal should have made the follow-ups unnecessary | ≤ 2 |
+| `csInspects` | batched `inspect` follow-ups on preview handles. **Not gated** — an inspect is the documented next step for the preview surface, never a re-verification. Reported so the preview arm's real cost is visible: a preview that is cheap only because its follow-up is billed elsewhere has not saved anything. | — |
 | duration / tokens | headline cost; must beat the grep-only baseline | ≤ baseline |
 
 `reverify` is the one to guard hardest: it's the single counter that explains the
