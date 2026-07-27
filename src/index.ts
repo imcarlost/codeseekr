@@ -8,7 +8,7 @@ import { createEmbedder } from "./embedding/index.js";
 import { findReadyPython, pythonVersion } from "./embedding/pyenv.js";
 import { Indexer, type IndexResult, type DriftResult, type ProgressFn, type EmbedResult } from "./indexer/indexer.js";
 import { HybridSearch, type SearchOptions } from "./search/hybrid.js";
-import { fusedSearch, type FusedOptions, type FusedResult } from "./search/fused.js";
+import { fusedSearch, inspectHandles, type FusedOptions, type FusedResult, type InspectEntry, type InspectOptions } from "./search/fused.js";
 import type { StoredSymbol } from "./types.js";
 import { socketPathFor } from "./embedding/warmSocket.js";
 
@@ -16,8 +16,9 @@ export * from "./types.js";
 export { loadConfig, dbPath } from "./config.js";
 export type { IndexResult, DriftResult, IndexProgress, ProgressFn, EmbedResult } from "./indexer/indexer.js";
 export type { SearchOptions, SearchMode } from "./search/hybrid.js";
-export type { FusedOptions, FusedResult, FusedFileGroup, FusedBlock, CoverageInfo, SymbolRef, CallerRef, CalleeRef, Provenance } from "./search/fused.js";
-export { OUTPUT_CONTRACT, OUTLINE_CONTRACT, SUBGRAPH_CONTRACT } from "./search/fused.js";
+export type { FusedOptions, FusedResult, FusedFileGroup, FusedBlock, CoverageInfo, SymbolRef, CallerRef, CalleeRef, Provenance, InspectEntry, InspectOptions } from "./search/fused.js";
+export { OUTPUT_CONTRACT, OUTLINE_CONTRACT, SUBGRAPH_CONTRACT, PREVIEW_CONTRACT } from "./search/fused.js";
+export type { ResolveStatus } from "./search/handles.js";
 export type { GraphNode, Seed, TraverseOptions } from "./search/traverse.js";
 export { traverse } from "./search/traverse.js";
 
@@ -180,6 +181,11 @@ export class Codeseekr {
    */
   searchFused(query: string, options?: FusedOptions): Promise<FusedResult> {
     return fusedSearch(this.store, this.searcher, this.config, query, options);
+  }
+
+  /** Batched follow-up on handles minted by a `preview` search (or any full block's own handle). */
+  inspect(handles: string[], options?: InspectOptions): InspectEntry[] {
+    return inspectHandles(this.store, this.config, handles, options);
   }
 
   /** Structural symbol listing (no model load). Pattern: exact leaf/namePath; contains % = SQL LIKE. */

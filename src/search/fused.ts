@@ -6,6 +6,9 @@ import { resolveCallee } from "./resolve.js";
 import { pathClass } from "./pathClass.js";
 import { traverse, type GraphNode, type Provenance, type Seed } from "./traverse.js";
 import { bandFor, type Band, type BandThresholds } from "./calibrate.js";
+import { handleFor, resolveHandle, type ResolveStatus } from "./handles.js";
+import { logInspect } from "../telemetry.js";
+import type { SearchResult } from "../types.js";
 
 export type { Provenance } from "./traverse.js";
 
@@ -64,6 +67,16 @@ export interface FusedOptions {
    * that tier and every per-block graph cap.
    */
   full?: boolean;
+  /**
+   * "preview" trades the subgraph's call-graph refs (callers/callees/tests/
+   * definitions) and source for a minimal per-block pointer: location, band,
+   * evidence, a signature or short span, and a handle for follow-up via
+   * `inspect`. For a caller that wants to look at many candidates before
+   * committing to reading any of them in full. Mutually exclusive with
+   * `full` in effect — when both are set, `preview` wins (nothing to attach
+   * "full" source to once refs and bodies are stripped).
+   */
+  detail?: "full" | "preview";
 }
 
 /** Test-coverage annotation for one block, derived from its test-file callers. */
@@ -106,6 +119,18 @@ export interface FusedBlock {
    */
   distinctiveness?: number;
   band?: Band;
+  /**
+   * Preview-mode-only fields (opts.detail === "preview"). `handle` is absent
+   * only when the block has no chunk to hash (a gap block, or a pre-upgrade
+   * row with no stored content_hash) — pass it to `inspect` for the full
+   * block. `evidence` names which retriever(s) surfaced this seed; absent on
+   * traversed (hop >= 1) symbols, which were never scored against the query.
+   * `preview` is the symbol's signature, or (absent one) its first couple of
+   * source lines — enough to judge relevance without the full body.
+   */
+  handle?: string;
+  evidence?: ("dense" | "sparse")[];
+  preview?: string;
   /** Distinct seeds that route through this symbol (the convergence signal). */
   reachedBy: number;
   /** The edges that pulled this symbol in. Empty on seeds. */
@@ -141,6 +166,19 @@ export const OUTPUT_CONTRACT =
 
 export const OUTLINE_CONTRACT =
   "Outline only — no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open.";
+
+/**
+ * `detail: "preview"` — no source, no call-graph refs, one entry per matched
+ * symbol: location, band, evidence, a signature or short span, and a handle.
+ * The handle is a self-describing pointer (not a result-set id): pass any
+ * subset of them to `inspect` in one batched call to get those specific
+ * blocks back with source and the full 1-hop graph, instead of paying for
+ * every candidate's refs up front. `distinctiveness` bands are NOT a
+ * probability of relevance — only how unusual a hit's similarity is against
+ * a random-chunk baseline.
+ */
+export const PREVIEW_CONTRACT =
+  "Preview — no source, no call graph. Each entry locates a matched symbol (file:line) with a handle. Call inspect with a batch of handles to get those specific blocks back with source and their 1-hop graph in one round trip, instead of paying for every candidate up front. A distinctiveness band is NOT a probability of relevance — only how unusual the hit's similarity is against a baseline.";
 
 /**
  * The default: an assembled subgraph, part source and part outline. The split
@@ -259,14 +297,17 @@ export async function fusedSearch(
     testPenalty: cfg.search.testPenalty,
   });
 
+  const preview = opts.detail === "preview";
+
   // Source goes to the highest-scoring symbols, which after traversal means the
   // ones the graph converges on, not merely the ones a retriever liked.
-  const bodyBudget = opts.full ? nodes.length : Math.min(tcfg.bodies, nodes.length);
+  // Preview never carries source — that's the whole trade for skipping refs.
+  const bodyBudget = preview ? 0 : opts.full ? nodes.length : Math.min(tcfg.bodies, nodes.length);
   const withBody = new Set(nodes.slice(0, bodyBudget).map((n) => n.key));
 
   const groups = new Map<string, FusedFileGroup>();
   for (const node of nodes) {
-    const block = buildBlock(store, node, caps, withBody.has(node.key), cfg.search.distinctiveness.thresholds);
+    const block = buildBlock(store, node, caps, withBody.has(node.key), cfg.search.distinctiveness.thresholds, preview);
     const gk = `${node.repoId} ${node.relPath}`;
     let group = groups.get(gk);
     if (!group) {
@@ -289,8 +330,9 @@ export async function fusedSearch(
 
   const out: FusedResult = {
     query,
-    contract:
-      sourced === 0
+    contract: preview
+      ? PREVIEW_CONTRACT
+      : sourced === 0
         ? OUTLINE_CONTRACT
         : sourced === blocks.length
           ? OUTPUT_CONTRACT
@@ -306,6 +348,95 @@ export async function fusedSearch(
       "index has no embeddings yet — ranking is BM25-only; run `codeseekr index` to finish phase 2 (structural enrichment is unaffected)";
   }
   return out;
+}
+
+/** One handle's outcome: its resolution status and, when found, the full block. */
+export interface InspectEntry {
+  handle: string;
+  status: ResolveStatus;
+  repo?: string;
+  relPath?: string;
+  absPath?: string;
+  block?: FusedBlock;
+}
+
+export interface InspectOptions {
+  /** Lift the caller/callee/definition caps (same meaning as search's `full`). */
+  full?: boolean;
+  maxBlockLines?: number;
+}
+
+/**
+ * Batched follow-up on specific handles from a `preview` search (or from any
+ * prior full block's own handle, once minted): resolve each independently,
+ * then build the SAME full block `search` would — source plus 1-hop graph —
+ * via `buildBlock`, unchanged. No cross-handle traversal or convergence
+ * scoring: each handle was chosen deliberately, so inspect answers exactly
+ * what was asked for, nothing pulled in besides it. A handle that fails to
+ * resolve does not fail the batch; its entry just carries `status: "gone"`
+ * and no block.
+ */
+export function inspectHandles(
+  store: Store,
+  cfg: CodeseekrConfig,
+  handles: string[],
+  opts: InspectOptions = {},
+): InspectEntry[] {
+  const caps: BlockCaps = opts.full
+    ? {
+        maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
+        callers: FULL_CAP,
+        callees: FULL_CAP,
+        definitions: FULL_CAP,
+        suppressCommonDefinitions: false,
+      }
+    : {
+        maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
+        callers: CALLER_CAP,
+        callees: CALLEE_CAP,
+        definitions: DEFINITIONS_CAP,
+        suppressCommonDefinitions: true,
+      };
+
+  if (cfg.search.telemetry.enabled) logInspect(cfg.dataDir, handles);
+
+  return handles.map((raw): InspectEntry => {
+    const resolved = resolveHandle(store, raw);
+    const sym = resolved.symbol;
+    if (!sym) return { handle: raw, status: resolved.status };
+
+    // A synthetic hop-0 seed anchored at the resolved symbol — same shape
+    // `traverse` already knows how to consume, at depth 0 so it does nothing
+    // but wrap the seed into a GraphNode (no expansion: inspect answers
+    // exactly the handles given, not a subgraph grown from them).
+    const hit: SearchResult = {
+      id: -1,
+      repoId: sym.repoId,
+      repoName: sym.repoName,
+      relPath: sym.relPath,
+      absPath: sym.absPath,
+      language: sym.language,
+      startLine: sym.startLine,
+      endLine: sym.endLine,
+      symbol: sym.namePath,
+      kind: sym.kind,
+      // Live-file read is the primary path in buildBlock/readBody; this only
+      // backstops the rare case where the file vanished between resolution
+      // and the read.
+      content: store.getChunkContent(sym.repoId, sym.relPath, sym.startLine) ?? "",
+      score: 1,
+    };
+    const [node] = traverse(store, [{ hit, symbol: sym }], {
+      depth: 0,
+      fanout: 0,
+      decay: 0,
+      budget: 1,
+      docPenalty: 1,
+      testPenalty: 1,
+    });
+    const block = buildBlock(store, node, caps, true, cfg.search.distinctiveness.thresholds);
+    return { handle: raw, status: resolved.status, repo: sym.repoName, relPath: sym.relPath, absPath: sym.absPath, block };
+  });
 }
 
 /**
@@ -336,6 +467,7 @@ function buildBlock(
   caps: BlockCaps,
   sourced: boolean,
   distinctivenessThresholds: BandThresholds,
+  previewMode = false,
 ): FusedBlock {
   const { startLine, endLine: symbolEndLine, relPath, repoId } = node;
   const symbolPath = node.symbol?.namePath ?? node.seedHit?.symbol;
@@ -369,6 +501,21 @@ function buildBlock(
   if (node.hop === 0 && node.seedHit?.distinctiveness !== undefined) {
     block.distinctiveness = node.seedHit.distinctiveness;
     block.band = bandFor(node.seedHit.distinctiveness, distinctivenessThresholds);
+  }
+
+  if (previewMode) {
+    if (symbolPath) block.handle = handleFor(store, node.repoName, repoId, relPath, startLine, symbolPath);
+    if (node.hop === 0 && node.seedHit) {
+      const evidence: NonNullable<FusedBlock["evidence"]> = [];
+      if (node.seedHit.denseRank !== undefined) evidence.push("dense");
+      if (node.seedHit.bm25Rank !== undefined) evidence.push("sparse");
+      if (evidence.length > 0) block.evidence = evidence;
+    }
+    block.preview =
+      node.symbol?.signature ?? readBody(node.absPath, startLine, symbolEndLine, 2, node.seedHit?.content)?.body;
+    // No graph refs in preview — that's the trade `inspect` exists to undo
+    // for the specific handles a caller actually wants.
+    return block;
   }
 
   const leaf = symbolPath?.split(".").pop();

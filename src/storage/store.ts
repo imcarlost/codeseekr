@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import type { Chunk, Repo, StoredChunk, StoredSymbol, SymbolDef, CallSite } from "../types.js";
@@ -7,6 +8,11 @@ import type { Chunk, Repo, StoredChunk, StoredSymbol, SymbolDef, CallSite } from
 /** Serialize a vector to the float32 BLOB layout sqlite-vec expects. */
 function vecToBlob(v: number[]): Buffer {
   return Buffer.from(new Float32Array(v).buffer);
+}
+
+/** sha256 hex of a chunk's content — the handle format's `chunkHash8` source. */
+function chunkContentHash(content: string): string {
+  return crypto.createHash("sha256").update(content).digest("hex");
 }
 
 /**
@@ -126,7 +132,8 @@ export class Store {
         end_line INTEGER NOT NULL,
         symbol TEXT,
         kind TEXT NOT NULL,
-        content TEXT NOT NULL
+        content TEXT NOT NULL,
+        content_hash TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_chunks_file ON chunks(file_id);
       CREATE INDEX IF NOT EXISTS idx_chunks_repo ON chunks(repo_id);
@@ -201,6 +208,15 @@ export class Store {
     // once, backfill via updateFileStat, then fast-path from the next run).
     if (!fileCols.has("size")) {
       this.db.exec("ALTER TABLE files ADD COLUMN size INTEGER");
+    }
+
+    // Handle resolution's content hash (nullable; pre-upgrade rows are NULL
+    // and resolve as "changed" rather than failing — see handles.ts).
+    const chunkCols = new Set(
+      (this.db.prepare("PRAGMA table_info(chunks)").all() as { name: string }[]).map((c) => c.name),
+    );
+    if (!chunkCols.has("content_hash")) {
+      this.db.exec("ALTER TABLE chunks ADD COLUMN content_hash TEXT");
     }
 
     const storedDims = this.getMeta("embedding_dims");
@@ -404,8 +420,8 @@ export class Store {
       const fileId = Number(fileInfo.lastInsertRowid);
 
       const insChunk = this.db.prepare(
-        `INSERT INTO chunks(repo_id, file_id, rel_path, language, start_line, end_line, symbol, kind, content)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO chunks(repo_id, file_id, rel_path, language, start_line, end_line, symbol, kind, content, content_hash)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       const insFts = this.db.prepare(
         "INSERT INTO fts_chunks(rowid, content, symbol) VALUES(?, ?, ?)",
@@ -422,6 +438,7 @@ export class Store {
           c.symbol ?? null,
           c.kind,
           c.content,
+          chunkContentHash(c.content),
         );
         const chunkId = Number(info.lastInsertRowid);
         insFts.run(chunkId, c.content, c.symbol ?? "");
@@ -816,6 +833,48 @@ export class Store {
       )
       .get(repoId, relPath, startLine, endLine) as any;
     return row ? this.rowToStoredSymbol(row) : undefined;
+  }
+
+  /** Symbol whose span starts at exactly this line (handle resolution, tier 1). */
+  findSymbolByLocation(repoId: number, relPath: string, startLine: number): StoredSymbol | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
+         JOIN repos r ON r.id = s.repo_id
+         WHERE s.repo_id = ? AND s.rel_path = ? AND s.start_line = ?
+         LIMIT 1`,
+      )
+      .get(repoId, relPath, startLine) as any;
+    return row ? this.rowToStoredSymbol(row) : undefined;
+  }
+
+  /** Exact name-path match within one file (handle resolution, tier 2: line drift). */
+  findSymbolInFile(repoId: number, relPath: string, namePath: string): StoredSymbol | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
+         JOIN repos r ON r.id = s.repo_id
+         WHERE s.repo_id = ? AND s.rel_path = ? AND s.name_path = ?
+         LIMIT 1`,
+      )
+      .get(repoId, relPath, namePath) as any;
+    return row ? this.rowToStoredSymbol(row) : undefined;
+  }
+
+  /** content_hash of the chunk starting at this exact location, or undefined (pre-upgrade row, or no such chunk). */
+  getChunkContentHash(repoId: number, relPath: string, startLine: number): string | undefined {
+    const row = this.db
+      .prepare("SELECT content_hash AS h FROM chunks WHERE repo_id = ? AND rel_path = ? AND start_line = ? LIMIT 1")
+      .get(repoId, relPath, startLine) as { h: string | null } | undefined;
+    return row?.h ?? undefined;
+  }
+
+  /** Indexed content of the chunk starting at this exact location — the fallback `inspect` reads for a resolved handle when the live file can't be read. */
+  getChunkContent(repoId: number, relPath: string, startLine: number): string | undefined {
+    const row = this.db
+      .prepare("SELECT content FROM chunks WHERE repo_id = ? AND rel_path = ? AND start_line = ? LIMIT 1")
+      .get(repoId, relPath, startLine) as { content: string } | undefined;
+    return row?.content;
   }
 
   /** Distinct callee edges within a file's line range (context callees). */

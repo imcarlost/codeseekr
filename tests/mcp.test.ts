@@ -82,13 +82,13 @@ test("MCP: serverInfo.version matches package.json", async () => {
   assert.equal(serverInfo!.version, pkg.version, "serverInfo.version must match package.json");
 });
 
-test("MCP: tools/list returns exactly the five locked tools", async () => {
+test("MCP: tools/list returns exactly the six locked tools", async () => {
   const { client } = await connectPair();
   const result = await client.listTools();
 
   const names = toolNames(result.tools);
-  assert.deepEqual(names, ["doctor", "index", "search", "status", "symbols"],
-    `expected 5 tools, got [${names.join(", ")}]`);
+  assert.deepEqual(names, ["doctor", "index", "inspect", "search", "status", "symbols"],
+    `expected 6 tools, got [${names.join(", ")}]`);
 
   // Verify schemas match locked shapes
   const search = result.tools.find((t) => t.name === "search");
@@ -263,6 +263,40 @@ test("MCP: index a fixture repo and search it", { skip: !nativeOK }, async () =>
   assert.match(fullText, /Treat each block as a Read/);
   assert.match(fullText, /```/, "full must emit code fences");
   assert.equal(fullResult.isError, undefined, "full search should not be an error");
+});
+
+test("MCP: search(detail=preview) yields a handle that inspect resolves to the same block", { skip: !nativeOK }, async () => {
+  const proj = makeFixtureProject();
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+
+  await client.callTool({ name: "index", arguments: { paths: [proj], structuralOnly: true } });
+
+  const previewResult = await client.callTool({
+    name: "search",
+    arguments: { query: "alphaOmega", mode: "keyword", detail: "preview" },
+  });
+  const previewText = textOf(previewResult);
+  assert.equal(previewResult.isError, undefined);
+  assert.doesNotMatch(previewText, /```/, "preview never carries a source fence");
+  assert.match(previewText, /handle: /);
+
+  const handle = previewText.match(/handle: (\S+)/)?.[1];
+  assert.ok(handle, "preview block prints a followable handle");
+
+  const inspectResult = await client.callTool({ name: "inspect", arguments: { handles: [handle] } });
+  const inspectText = textOf(inspectResult);
+  assert.equal(inspectResult.isError, undefined);
+  assert.match(inspectText, /exact/);
+  assert.match(inspectText, /alphaOmega/);
+  assert.match(inspectText, /```/, "inspect gives back the source preview withheld");
+});
+
+test("MCP: inspect with an empty handles array is an error, not a silent no-op", { skip: !nativeOK }, async () => {
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+  const result = await client.callTool({ name: "inspect", arguments: { handles: [] } });
+  assert.equal(result.isError, true);
 });
 
 test("MCP: one search returns the call chain around a match", { skip: !nativeOK }, async () => {

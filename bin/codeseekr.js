@@ -3184,10 +3184,14 @@ var init_config = __esm({
 // src/storage/store.ts
 import fs2 from "node:fs";
 import path2 from "node:path";
+import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 function vecToBlob(v) {
   return Buffer.from(new Float32Array(v).buffer);
+}
+function chunkContentHash(content) {
+  return crypto.createHash("sha256").update(content).digest("hex");
 }
 function* chunked(arr, size) {
   for (let i = 0; i < arr.length; i += size) yield arr.slice(i, i + size);
@@ -3259,7 +3263,8 @@ var init_store = __esm({
         end_line INTEGER NOT NULL,
         symbol TEXT,
         kind TEXT NOT NULL,
-        content TEXT NOT NULL
+        content TEXT NOT NULL,
+        content_hash TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_chunks_file ON chunks(file_id);
       CREATE INDEX IF NOT EXISTS idx_chunks_repo ON chunks(repo_id);
@@ -3324,6 +3329,12 @@ var init_store = __esm({
         }
         if (!fileCols.has("size")) {
           this.db.exec("ALTER TABLE files ADD COLUMN size INTEGER");
+        }
+        const chunkCols = new Set(
+          this.db.prepare("PRAGMA table_info(chunks)").all().map((c) => c.name)
+        );
+        if (!chunkCols.has("content_hash")) {
+          this.db.exec("ALTER TABLE chunks ADD COLUMN content_hash TEXT");
         }
         const storedDims = this.getMeta("embedding_dims");
         if (storedDims) {
@@ -3469,8 +3480,8 @@ var init_store = __esm({
           ).run(repoId, relPath, hash, mtime, structural.size ?? null, Date.now(), STRUCTURAL_VERSION);
           const fileId = Number(fileInfo.lastInsertRowid);
           const insChunk = this.db.prepare(
-            `INSERT INTO chunks(repo_id, file_id, rel_path, language, start_line, end_line, symbol, kind, content)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO chunks(repo_id, file_id, rel_path, language, start_line, end_line, symbol, kind, content, content_hash)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           );
           const insFts = this.db.prepare(
             "INSERT INTO fts_chunks(rowid, content, symbol) VALUES(?, ?, ?)"
@@ -3485,7 +3496,8 @@ var init_store = __esm({
               c.endLine,
               c.symbol ?? null,
               c.kind,
-              c.content
+              c.content,
+              chunkContentHash(c.content)
             );
             const chunkId = Number(info.lastInsertRowid);
             insFts.run(chunkId, c.content, c.symbol ?? "");
@@ -3777,6 +3789,36 @@ var init_store = __esm({
          LIMIT 1`
         ).get(repoId, relPath, startLine, endLine);
         return row ? this.rowToStoredSymbol(row) : void 0;
+      }
+      /** Symbol whose span starts at exactly this line (handle resolution, tier 1). */
+      findSymbolByLocation(repoId, relPath, startLine) {
+        const row = this.db.prepare(
+          `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
+         JOIN repos r ON r.id = s.repo_id
+         WHERE s.repo_id = ? AND s.rel_path = ? AND s.start_line = ?
+         LIMIT 1`
+        ).get(repoId, relPath, startLine);
+        return row ? this.rowToStoredSymbol(row) : void 0;
+      }
+      /** Exact name-path match within one file (handle resolution, tier 2: line drift). */
+      findSymbolInFile(repoId, relPath, namePath) {
+        const row = this.db.prepare(
+          `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
+         JOIN repos r ON r.id = s.repo_id
+         WHERE s.repo_id = ? AND s.rel_path = ? AND s.name_path = ?
+         LIMIT 1`
+        ).get(repoId, relPath, namePath);
+        return row ? this.rowToStoredSymbol(row) : void 0;
+      }
+      /** content_hash of the chunk starting at this exact location, or undefined (pre-upgrade row, or no such chunk). */
+      getChunkContentHash(repoId, relPath, startLine) {
+        const row = this.db.prepare("SELECT content_hash AS h FROM chunks WHERE repo_id = ? AND rel_path = ? AND start_line = ? LIMIT 1").get(repoId, relPath, startLine);
+        return row?.h ?? void 0;
+      }
+      /** Indexed content of the chunk starting at this exact location — the fallback `inspect` reads for a resolved handle when the live file can't be read. */
+      getChunkContent(repoId, relPath, startLine) {
+        const row = this.db.prepare("SELECT content FROM chunks WHERE repo_id = ? AND rel_path = ? AND start_line = ? LIMIT 1").get(repoId, relPath, startLine);
+        return row?.content;
       }
       /** Distinct callee edges within a file's line range (context callees). */
       getCallEdgesInRange(repoId, relPath, startLine, endLine, limit) {
@@ -4123,7 +4165,7 @@ var init_pyenv = __esm({
 
 // src/embedding/warmSocket.ts
 import path4 from "node:path";
-import crypto from "node:crypto";
+import crypto2 from "node:crypto";
 function ndjson(value) {
   const json = JSON.stringify(value).replace(
     JSON_SAFE_LINE_SEPARATORS,
@@ -4132,7 +4174,7 @@ function ndjson(value) {
   return json + "\n";
 }
 function socketPathFor(dataDir, model) {
-  const hash = crypto.createHash("sha256").update(model).digest("hex").slice(0, 8);
+  const hash = crypto2.createHash("sha256").update(model).digest("hex").slice(0, 8);
   return path4.join(dataDir, `embed-${hash}.sock`);
 }
 var JSON_SAFE_LINE_SEPARATORS;
@@ -5353,7 +5395,7 @@ var init_promptStyle = __esm({
 
 // src/indexer/indexer.ts
 import fs5 from "node:fs";
-import crypto2 from "node:crypto";
+import crypto3 from "node:crypto";
 import path7 from "node:path";
 function embedText(c, style2) {
   const header = c.symbol ? `${c.relPath} :: ${c.symbol}` : c.relPath;
@@ -5361,7 +5403,7 @@ function embedText(c, style2) {
 ${c.content}`, style2);
 }
 function sha256(s) {
-  return crypto2.createHash("sha256").update(s).digest("hex");
+  return crypto3.createHash("sha256").update(s).digest("hex");
 }
 function statClean(prev, mtime, size) {
   return prev !== void 0 && prev.size !== null && prev.mtime === mtime && prev.size === size && prev.indexedAt - mtime >= RACY_MTIME_MS;
@@ -5371,7 +5413,7 @@ function hashFile(absPath) {
   return buf === null ? null : sha256Buf(buf);
 }
 function sha256Buf(buf) {
-  return crypto2.createHash("sha256").update(buf).digest("hex");
+  return crypto3.createHash("sha256").update(buf).digest("hex");
 }
 function readBytes(absPath) {
   try {
@@ -5711,7 +5753,7 @@ var init_indexer = __esm({
 // src/telemetry.ts
 import fs6 from "node:fs";
 import path8 from "node:path";
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 function telemetryPath(dataDir) {
   return path8.join(dataDir, FILE_NAME);
 }
@@ -5723,7 +5765,7 @@ function appendRecord(dataDir, record2) {
   }
 }
 function logSearch(dataDir, query, mode, repos2, results, swaps) {
-  const id = crypto3.randomUUID();
+  const id = crypto4.randomUUID();
   appendRecord(dataDir, {
     type: "search",
     ts: Date.now(),
@@ -5746,6 +5788,9 @@ function logSearch(dataDir, query, mode, repos2, results, swaps) {
     swaps
   });
   return id;
+}
+function logInspect(dataDir, handles, searchId) {
+  appendRecord(dataDir, { type: "inspect", ts: Date.now(), searchId, handles });
 }
 function purgeTelemetry(dataDir) {
   try {
@@ -6260,6 +6305,56 @@ var init_traverse = __esm({
   }
 });
 
+// src/search/handles.ts
+function encodeHandle(h) {
+  return `${h.repo}#${h.relPath}@${h.startLine}:${h.symbolPath}:${h.chunkHash8}`;
+}
+function parseHandle(raw) {
+  const m = HANDLE_RE.exec(raw);
+  if (!m) return null;
+  const startLine = Number(m[3]);
+  if (!Number.isInteger(startLine) || startLine < 1) return null;
+  return { repo: m[1], relPath: m[2], startLine, symbolPath: m[4], chunkHash8: m[5] };
+}
+function handleFor(store, repoName, repoId, relPath, startLine, symbolPath) {
+  const hash = store.getChunkContentHash(repoId, relPath, startLine);
+  if (hash === void 0) return void 0;
+  return encodeHandle({ repo: repoName, relPath, startLine, symbolPath, chunkHash8: hash.slice(0, 8) });
+}
+function resolveHandle(store, raw) {
+  const parsed = parseHandle(raw);
+  if (!parsed) return { raw, status: "gone" };
+  const repo = store.getRepoByName(parsed.repo) ?? store.getRepoByPath(parsed.repo);
+  if (!repo) return { raw, status: "gone", parsed };
+  const matches = (symbol) => {
+    const hash = store.getChunkContentHash(repo.id, symbol.relPath, symbol.startLine);
+    return hash !== void 0 && hash.startsWith(parsed.chunkHash8);
+  };
+  const exact = store.findSymbolByLocation(repo.id, parsed.relPath, parsed.startLine);
+  if (exact) {
+    return { raw, status: matches(exact) ? "exact" : "changed", parsed, symbol: exact };
+  }
+  const sameFile = store.findSymbolInFile(repo.id, parsed.relPath, parsed.symbolPath);
+  if (sameFile) {
+    return { raw, status: matches(sameFile) ? "moved" : "changed", parsed, symbol: sameFile };
+  }
+  const candidates = store.querySymbols({ repoIds: [repo.id], pattern: parsed.symbolPath, limit: 8 });
+  if (candidates.length > 0) {
+    const innermost = candidates.reduce(
+      (best, c) => c.endLine - c.startLine < best.endLine - best.startLine ? c : best
+    );
+    return { raw, status: matches(innermost) ? "moved" : "changed", parsed, symbol: innermost };
+  }
+  return { raw, status: "gone", parsed };
+}
+var HANDLE_RE;
+var init_handles = __esm({
+  "src/search/handles.ts"() {
+    "use strict";
+    HANDLE_RE = /^([^#]+)#([^@]+)@(\d+):(.+):([0-9a-f]{8})$/;
+  }
+});
+
 // src/search/fused.ts
 import fs7 from "node:fs";
 async function fusedSearch(store, searcher, cfg, query, opts = {}) {
@@ -6294,11 +6389,12 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
     docPenalty: cfg.search.docPenalty,
     testPenalty: cfg.search.testPenalty
   });
-  const bodyBudget = opts.full ? nodes.length : Math.min(tcfg.bodies, nodes.length);
+  const preview = opts.detail === "preview";
+  const bodyBudget = preview ? 0 : opts.full ? nodes.length : Math.min(tcfg.bodies, nodes.length);
   const withBody = new Set(nodes.slice(0, bodyBudget).map((n) => n.key));
   const groups = /* @__PURE__ */ new Map();
   for (const node of nodes) {
-    const block = buildBlock(store, node, caps, withBody.has(node.key), cfg.search.distinctiveness.thresholds);
+    const block = buildBlock(store, node, caps, withBody.has(node.key), cfg.search.distinctiveness.thresholds, preview);
     const gk = `${node.repoId} ${node.relPath}`;
     let group = groups.get(gk);
     if (!group) {
@@ -6313,7 +6409,7 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   const sourced = blocks.filter((b) => b.body !== void 0).length;
   const out = {
     query,
-    contract: sourced === 0 ? OUTLINE_CONTRACT : sourced === blocks.length ? OUTPUT_CONTRACT : SUBGRAPH_CONTRACT,
+    contract: preview ? PREVIEW_CONTRACT : sourced === 0 ? OUTLINE_CONTRACT : sourced === blocks.length ? OUTPUT_CONTRACT : SUBGRAPH_CONTRACT,
     outline: sourced === 0,
     depth,
     seeds: seeds.length,
@@ -6325,11 +6421,59 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   }
   return out;
 }
+function inspectHandles(store, cfg, handles, opts = {}) {
+  const caps = opts.full ? {
+    maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
+    callers: FULL_CAP,
+    callees: FULL_CAP,
+    definitions: FULL_CAP,
+    suppressCommonDefinitions: false
+  } : {
+    maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
+    callers: CALLER_CAP,
+    callees: CALLEE_CAP,
+    definitions: DEFINITIONS_CAP,
+    suppressCommonDefinitions: true
+  };
+  if (cfg.search.telemetry.enabled) logInspect(cfg.dataDir, handles);
+  return handles.map((raw) => {
+    const resolved = resolveHandle(store, raw);
+    const sym = resolved.symbol;
+    if (!sym) return { handle: raw, status: resolved.status };
+    const hit = {
+      id: -1,
+      repoId: sym.repoId,
+      repoName: sym.repoName,
+      relPath: sym.relPath,
+      absPath: sym.absPath,
+      language: sym.language,
+      startLine: sym.startLine,
+      endLine: sym.endLine,
+      symbol: sym.namePath,
+      kind: sym.kind,
+      // Live-file read is the primary path in buildBlock/readBody; this only
+      // backstops the rare case where the file vanished between resolution
+      // and the read.
+      content: store.getChunkContent(sym.repoId, sym.relPath, sym.startLine) ?? "",
+      score: 1
+    };
+    const [node] = traverse(store, [{ hit, symbol: sym }], {
+      depth: 0,
+      fanout: 0,
+      decay: 0,
+      budget: 1,
+      docPenalty: 1,
+      testPenalty: 1
+    });
+    const block = buildBlock(store, node, caps, true, cfg.search.distinctiveness.thresholds);
+    return { handle: raw, status: resolved.status, repo: sym.repoName, relPath: sym.relPath, absPath: sym.absPath, block };
+  });
+}
 function budgetFor(budget, defaultDepth, depth, limit) {
   const scaled = depth > defaultDepth && defaultDepth > 0 ? Math.round(budget * depth / defaultDepth) : budget;
   return Math.max(scaled, limit);
 }
-function buildBlock(store, node, caps, sourced, distinctivenessThresholds) {
+function buildBlock(store, node, caps, sourced, distinctivenessThresholds, previewMode = false) {
   const { startLine, endLine: symbolEndLine, relPath, repoId } = node;
   const symbolPath = node.symbol?.namePath ?? node.seedHit?.symbol;
   const read = sourced ? readBody(node.absPath, startLine, symbolEndLine, caps.maxLines, node.seedHit?.content) : void 0;
@@ -6353,6 +6497,17 @@ function buildBlock(store, node, caps, sourced, distinctivenessThresholds) {
   if (node.hop === 0 && node.seedHit?.distinctiveness !== void 0) {
     block.distinctiveness = node.seedHit.distinctiveness;
     block.band = bandFor(node.seedHit.distinctiveness, distinctivenessThresholds);
+  }
+  if (previewMode) {
+    if (symbolPath) block.handle = handleFor(store, node.repoName, repoId, relPath, startLine, symbolPath);
+    if (node.hop === 0 && node.seedHit) {
+      const evidence = [];
+      if (node.seedHit.denseRank !== void 0) evidence.push("dense");
+      if (node.seedHit.bm25Rank !== void 0) evidence.push("sparse");
+      if (evidence.length > 0) block.evidence = evidence;
+    }
+    block.preview = node.symbol?.signature ?? readBody(node.absPath, startLine, symbolEndLine, 2, node.seedHit?.content)?.body;
+    return block;
   }
   const leaf = symbolPath?.split(".").pop();
   if (!leaf) return block;
@@ -6424,7 +6579,7 @@ function toSymbolRef(s) {
     repo: s.repoName
   };
 }
-var OUTPUT_CONTRACT, OUTLINE_CONTRACT, SUBGRAPH_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP;
+var OUTPUT_CONTRACT, OUTLINE_CONTRACT, PREVIEW_CONTRACT, SUBGRAPH_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP;
 var init_fused = __esm({
   "src/search/fused.ts"() {
     "use strict";
@@ -6432,8 +6587,11 @@ var init_fused = __esm({
     init_pathClass();
     init_traverse();
     init_calibrate();
+    init_handles();
+    init_telemetry();
     OUTPUT_CONTRACT = "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open.";
     OUTLINE_CONTRACT = "Outline only \u2014 no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open.";
+    PREVIEW_CONTRACT = "Preview \u2014 no source, no call graph. Each entry locates a matched symbol (file:line) with a handle. Call inspect with a batch of handles to get those specific blocks back with source and their 1-hop graph in one round trip, instead of paying for every candidate up front. A distinctiveness band is NOT a probability of relevance \u2014 only how unusual the hit's similarity is against a baseline.";
     SUBGRAPH_CONTRACT = "Assembled call subgraph, not a ranked list: the symbols that matched plus what they call and what calls them, ranked by how many matches converge on each. Blocks with a fenced body are verbatim, current on-disk source \u2014 treat those as Reads you have already performed. Blocks marked [outline] carry no source: Read the anchor or re-run with full (CLI: --full). `via` names the edge that pulled a symbol in; refs (called by / calls / also defined) are answers with file:line, not files to open.";
     DEFAULT_LIMIT = 5;
     CALLER_CAP = 5;
@@ -6560,6 +6718,10 @@ var init_src = __esm({
        */
       searchFused(query, options) {
         return fusedSearch(this.store, this.searcher, this.config, query, options);
+      }
+      /** Batched follow-up on handles minted by a `preview` search (or any full block's own handle). */
+      inspect(handles, options) {
+        return inspectHandles(this.store, this.config, handles, options);
       }
       /** Structural symbol listing (no model load). Pattern: exact leaf/namePath; contains % = SQL LIKE. */
       symbols(pattern, opts = {}) {
@@ -6863,6 +7025,34 @@ function formatFused(res, opts = {}) {
   if (res.files.length === 0) return `No results for "${res.query}".`;
   return opts.color ? formatFusedPretty(res) : formatFusedPlain(res);
 }
+function formatInspect(entries, opts = {}) {
+  if (entries.length === 0) return "No handles given.";
+  const pretty = Boolean(opts.color);
+  const c = pretty ? style : plain;
+  const sections = entries.map((e) => {
+    const statusLine = pretty ? `${c.dim(GLYPH.arrow)} ${c.bold(e.handle)}${c.dim(` \xB7 ${e.status}`)}` : c.dim(`${e.handle} \u2014 ${e.status}`);
+    if (!e.block || !e.repo || !e.relPath) return statusLine;
+    const b = e.block;
+    const f = { repo: e.repo, relPath: e.relPath, absPath: e.absPath ?? "", blocks: [b] };
+    const lines = [statusLine, c.dim(`${anchor(f, b)} \xB7 ${b.language} ${b.kind} \xB7 ${span(b)}`)];
+    lines.push(...formatVia(b, f, c, pretty));
+    if (b.body !== void 0) {
+      lines.push(pretty ? numberedBody(b.body, b.startLine, c) : numberedFence(b.body, b.language, b.startLine, c));
+    }
+    if (b.truncated) {
+      lines.push(pretty ? `  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}` : c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
+    }
+    lines.push(...formatBlockRefs(b, f, c, pretty));
+    return lines.join("\n");
+  });
+  return [c.dim(inspectSummary(entries)), ...sections].join("\n\n");
+}
+function inspectSummary(entries) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const e of entries) counts.set(e.status, (counts.get(e.status) ?? 0) + 1);
+  const parts = [...counts.entries()].map(([status, n]) => `${n} ${status}`);
+  return `${entries.length} ${plural(entries.length, "handle")}: ${parts.join(", ")}`;
+}
 function formatFusedPlain(res) {
   const c = plain;
   const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
@@ -6876,6 +7066,7 @@ function formatFusedPlain(res) {
       lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
       lines.push(c.dim(`${anchor(f, b)} \xB7 ${b.language} ${b.kind} \xB7 ${span(b)} \xB7 ${tier(b)}`));
       lines.push(...formatVia(b, f, c, false));
+      lines.push(...formatPreviewFields(b, c, false));
       if (b.body !== void 0) lines.push(numberedFence(b.body, b.language, b.startLine, c));
       if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
       lines.push(...formatBlockRefs(b, f, c, false));
@@ -6941,6 +7132,7 @@ function formatFusedPretty(res) {
         `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`
       );
       lines.push(...formatVia(b, f, c, true));
+      lines.push(...formatPreviewFields(b, c, true));
       if (b.body !== void 0) lines.push(numberedBody(b.body, b.startLine, c));
       if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
       lines.push(...formatBlockRefs(b, f, c, true));
@@ -6948,6 +7140,14 @@ function formatFusedPretty(res) {
     return lines.join("\n");
   });
   return [head.join("\n"), ...sections].join("\n\n");
+}
+function formatPreviewFields(b, c, pretty) {
+  const lines = [];
+  const pad = pretty ? "  " : "";
+  if (b.evidence && b.evidence.length > 0) lines.push(c.dim(`${pad}evidence: ${b.evidence.join(", ")}`));
+  if (b.preview !== void 0) lines.push(c.dim(`${pad}${b.preview}`));
+  if (b.handle) lines.push(c.dim(`${pad}handle: ${b.handle}`));
+  return lines;
 }
 function formatBlockRefs(b, f, c, pretty) {
   const loc = (relPath, line) => relPath === f.relPath ? `this file:${line}` : `${relPath}:${line}`;
@@ -7027,6 +7227,9 @@ function fmtIndexResult(r) {
 function formatSearchResult(result) {
   return formatFused(result);
 }
+function formatInspectResult(entries) {
+  return formatInspect(entries);
+}
 function formatStatusReport(r) {
   const lines = [];
   lines.push(`runtime: ${r.runtimeReady ? "ready" : "not provisioned"}`);
@@ -7078,7 +7281,7 @@ function normalizeExts(raw) {
   }
   return exts.size > 0 ? exts : void 0;
 }
-var SEARCH_TOOL, INDEX_TOOL, STATUS_TOOL, DOCTOR_TOOL, SYMBOLS_TOOL, MAX_LIMIT, REMOVED_SEARCH_PARAMS, SEARCH_SCHEMA, INDEX_SCHEMA, STATUS_SCHEMA, DOCTOR_SCHEMA, SYMBOLS_SCHEMA, TOOLS, INSTRUCTIONS;
+var SEARCH_TOOL, INDEX_TOOL, STATUS_TOOL, DOCTOR_TOOL, SYMBOLS_TOOL, INSPECT_TOOL, MAX_LIMIT, REMOVED_SEARCH_PARAMS, SEARCH_SCHEMA, INDEX_SCHEMA, STATUS_SCHEMA, DOCTOR_SCHEMA, SYMBOLS_SCHEMA, INSPECT_SCHEMA, TOOLS, INSTRUCTIONS;
 var init_tools = __esm({
   "src/mcp/tools.ts"() {
     "use strict";
@@ -7088,6 +7291,7 @@ var init_tools = __esm({
     STATUS_TOOL = "status";
     DOCTOR_TOOL = "doctor";
     SYMBOLS_TOOL = "symbols";
+    INSPECT_TOOL = "inspect";
     MAX_LIMIT = 25;
     REMOVED_SEARCH_PARAMS = {
       queries: "queries[] was removed in 0.13.0. It fused every phrasing into one ranked pool, so a multi-facet call spent most of its budget on dilution. Ask ONE question per search instead: the answer is assembled by walking the call graph out from the match, so the related machinery comes back on its own. Unrelated topics are separate calls; to widen a single question raise depth (default 2, 3 for blast radius)."
@@ -7100,7 +7304,8 @@ var init_tools = __esm({
         limit: { type: "number", description: "Retrieval seeds the subgraph is grown from (default 5, max 25 \u2014 higher is clamped). Raise it for a broader area, not for more code per symbol." },
         depth: { type: "number", description: 'Call-graph hops expanded from each seed (default 2). 3 for blast-radius questions ("what breaks if I change X"); 0 for pure retrieval with no expansion.' },
         mode: { type: "string", enum: ["hybrid", "semantic", "keyword"], description: "hybrid (default, dense+BM25 RRF-fused), semantic (dense only), keyword (BM25 only, no model load)." },
-        full: { type: "boolean", description: "Attach verbatim source to EVERY symbol in the subgraph. Rarely needed: the default already ships source for the top-ranked few and anchors for the rest. Use it only after the default answer showed you the area and you need all of it at once." }
+        full: { type: "boolean", description: "Attach verbatim source to EVERY symbol in the subgraph. Rarely needed: the default already ships source for the top-ranked few and anchors for the rest. Use it only after the default answer showed you the area and you need all of it at once." },
+        detail: { type: "string", enum: ["full", "preview"], description: "preview: no source, no call-graph refs \u2014 just location, a distinctiveness band, evidence, a signature/short span, and a handle per match. Use when scanning many candidates before committing to any of them; follow up on the ones that matter with inspect(handles). Omit for the normal assembled-subgraph answer." }
       },
       required: ["query"]
     };
@@ -7136,6 +7341,14 @@ var init_tools = __esm({
         limit: { type: "number", description: "Max results (default 50)." }
       }
     };
+    INSPECT_SCHEMA = {
+      type: "object",
+      properties: {
+        handles: { type: "array", items: { type: "string" }, description: "Handle strings, as returned by search with detail=preview (or on any full block). Batch several in one call rather than one call per handle." },
+        full: { type: "boolean", description: "Lift the caller/callee/definition caps on every returned block." }
+      },
+      required: ["handles"]
+    };
     TOOLS = [
       {
         name: SEARCH_TOOL,
@@ -7166,6 +7379,12 @@ var init_tools = __esm({
         description: "Structural symbol listing (no model load, no embedding round-trip \u2014 the cheapest call here). Use it to locate a symbol you can already name, instead of spending a search on it. Query by leaf name, kind, path glob, or language. Pattern: exact name/namePath; % = SQL LIKE wildcard. Returns repo/path:line anchors.",
         inputSchema: SYMBOLS_SCHEMA,
         annotations: { title: "Symbol listing", readOnlyHint: true }
+      },
+      {
+        name: INSPECT_TOOL,
+        description: "Batched follow-up on handles from search(detail=preview): resolves each independently and returns the full block (source + 1-hop graph) search would have shown for it, in one round trip instead of one call per handle. A handle that no longer resolves doesn't fail the batch \u2014 its entry reports moved/changed/gone instead of a block.",
+        inputSchema: INSPECT_SCHEMA,
+        annotations: { title: "Batched handle inspect", readOnlyHint: true }
       }
     ];
     INSTRUCTIONS = `Pick by question shape. Conceptual or cross-file: search. A symbol you can already name: symbols (no model load, cheapest). Exact literal string: grep. A known file: Read.
@@ -23717,7 +23936,8 @@ function createServer2(seekr) {
               mode: p.mode ?? "hybrid",
               full: p.full,
               ...p.repos && p.repos.length > 0 ? { repos: p.repos } : {},
-              ...typeof p.depth === "number" ? { depth: p.depth } : {}
+              ...typeof p.depth === "number" ? { depth: p.depth } : {},
+              ...p.detail === "preview" ? { detail: "preview" } : {}
             });
             return textContent(formatSearchResult(result));
           });
@@ -23770,6 +23990,14 @@ function createServer2(seekr) {
               limit: p.limit ?? 50
             });
             return textContent(formatSymbols(symbols));
+          });
+        }
+        case INSPECT_TOOL: {
+          const p = args;
+          if (!p.handles || p.handles.length === 0) return errorContent("handles is required and must be non-empty");
+          return queue.enqueue(async () => {
+            const entries = s.inspect(p.handles, { full: p.full });
+            return textContent(formatInspectResult(entries));
           });
         }
         default:
@@ -24191,7 +24419,7 @@ program2.command("index").description("Index one or more repositories. Increment
     if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
   }
 });
-program2.command("search").description("Graph-assembled search: the symbols that match, expanded over the call graph into one connected subgraph ranked by convergence. Top hits carry source; the rest carry anchors. Add --full for source everywhere.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "retrieval seeds to grow the subgraph from", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-d, --depth <n>", "call-graph hops expanded from each seed (0 = pure retrieval)", (v) => parseInt(v, 10)).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--full", "attach verbatim source to every block in the subgraph and lift the caller/callee/definition caps (default: source on the top-ranked few, anchors and call graph on the rest; bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses traversal)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
+program2.command("search").description("Graph-assembled search: the symbols that match, expanded over the call graph into one connected subgraph ranked by convergence. Top hits carry source; the rest carry anchors. Add --full for source everywhere.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "retrieval seeds to grow the subgraph from", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-d, --depth <n>", "call-graph hops expanded from each seed (0 = pure retrieval)", (v) => parseInt(v, 10)).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--full", "attach verbatim source to every block in the subgraph and lift the caller/callee/definition caps (default: source on the top-ranked few, anchors and call graph on the rest; bodies truncate at the configured cap with a continuation hint)").option("--preview", "no source, no call-graph refs \u2014 location, distinctiveness band, evidence, a signature/short span, and a handle per match. Follow up on specific ones with `codeseekr inspect <handles...>`").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses traversal)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
     const mode = opts.mode;
@@ -24218,14 +24446,27 @@ program2.command("search").description("Graph-assembled search: the symbols that
       console.log(JSON.stringify(results, null, 2));
       return;
     }
+    if (opts.full && opts.preview) fail("--full and --preview are mutually exclusive");
     const fused = await seekr.searchFused(primaryQuery, {
       limit: opts.limit,
       repos: opts.repo,
       mode,
       ...opts.depth !== void 0 && Number.isFinite(opts.depth) ? { depth: opts.depth } : {},
-      ...opts.full ? { full: true } : {}
+      ...opts.full ? { full: true } : {},
+      ...opts.preview ? { detail: "preview" } : {}
     });
     console.log(formatFused(fused, { color: supportsColor(process.stdout) }));
+  } catch (err) {
+    fail(err.message);
+  } finally {
+    seekr.close();
+  }
+});
+program2.command("inspect").description("Batched follow-up on handles from `search --preview` (or any full block's own handle): resolves each independently and returns the full block (source + 1-hop graph) that `search` would have shown for it. A handle that no longer resolves doesn't fail the batch \u2014 it just comes back as its own status (moved/changed/gone).").argument("<handles...>", "handle strings, as printed by search --preview").option("--full", "lift the caller/callee/definition caps on every returned block").action(async (handles, opts) => {
+  const seekr = makeCodeseekr();
+  try {
+    const entries = seekr.inspect(handles, { full: opts.full });
+    console.log(formatInspect(entries, { color: supportsColor(process.stdout) }));
   } catch (err) {
     fail(err.message);
   } finally {

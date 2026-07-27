@@ -14,11 +14,13 @@ import {
   STATUS_TOOL,
   DOCTOR_TOOL,
   SYMBOLS_TOOL,
+  INSPECT_TOOL,
   formatStatusReport,
   formatDiagnostic,
   formatSymbols,
   formatIndexResults,
   formatSearchResult,
+  formatInspectResult,
   normalizeExts,
   clampLimit,
   REMOVED_SEARCH_PARAMS,
@@ -26,6 +28,7 @@ import {
   type IndexParams,
   type DoctorParams,
   type SymbolsParams,
+  type InspectParams,
 } from "./tools.js";
 
 // Debounce window for search-triggered auto-refresh. 0 disables the debounce
@@ -153,6 +156,7 @@ export function createServer(seekr?: Codeseekr): McpServerState {
               full: p.full,
               ...(p.repos && p.repos.length > 0 ? { repos: p.repos } : {}),
               ...(typeof p.depth === "number" ? { depth: p.depth } : {}),
+              ...(p.detail === "preview" ? { detail: "preview" as const } : {}),
             });
 
             return textContent(formatSearchResult(result));
@@ -212,6 +216,15 @@ export function createServer(seekr?: Codeseekr): McpServerState {
               limit: p.limit ?? 50,
             });
             return textContent(formatSymbols(symbols));
+          });
+        }
+
+        case INSPECT_TOOL: {
+          const p = args as unknown as InspectParams;
+          if (!p.handles || p.handles.length === 0) return errorContent("handles is required and must be non-empty");
+          return queue.enqueue(async () => {
+            const entries = s.inspect(p.handles, { full: p.full });
+            return textContent(formatInspectResult(entries));
           });
         }
 

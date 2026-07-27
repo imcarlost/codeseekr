@@ -9,7 +9,7 @@ import { Codeseekr, loadConfig, dbPath } from "./index.js";
 import type { IndexResult, IndexProgress, SearchMode } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
-import { formatFused } from "./format.js";
+import { formatFused, formatInspect } from "./format.js";
 import { formatSymbols } from "./mcp/tools.js";
 import { purgeTelemetry } from "./telemetry.js";
 import {
@@ -186,9 +186,10 @@ program
   .option("-d, --depth <n>", "call-graph hops expanded from each seed (0 = pure retrieval)", (v) => parseInt(v, 10))
   .option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid")
   .option("--full", "attach verbatim source to every block in the subgraph and lift the caller/callee/definition caps (default: source on the top-ranked few, anchors and call graph on the rest; bodies truncate at the configured cap with a continuation hint)")
+  .option("--preview", "no source, no call-graph refs — location, distinctiveness band, evidence, a signature/short span, and a handle per match. Follow up on specific ones with `codeseekr inspect <handles...>`")
   .option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses traversal)")
   .option("--no-refresh", "skip the automatic incremental index refresh before searching")
-  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; depth?: number; mode: string; full?: boolean; debug?: boolean; refresh?: boolean }) => {
+  .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; depth?: number; mode: string; full?: boolean; preview?: boolean; debug?: boolean; refresh?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
       const mode = opts.mode as SearchMode;
@@ -234,18 +235,37 @@ program
         return;
       }
 
+      if (opts.full && opts.preview) fail("--full and --preview are mutually exclusive");
       const fused = await seekr.searchFused(primaryQuery, {
         limit: opts.limit,
         repos: opts.repo,
         mode,
         ...(opts.depth !== undefined && Number.isFinite(opts.depth) ? { depth: opts.depth } : {}),
         ...(opts.full ? { full: true } : {}),
+        ...(opts.preview ? { detail: "preview" as const } : {}),
       });
       // Single output: pretty on a TTY, stable Markdown contract when piped.
       // The Markdown itself is the agent/script contract (a body-bearing block
       // is a verbatim on-disk Read, with its 1-hop graph), so there is no
       // separate JSON mode to parse.
       console.log(formatFused(fused, { color: supportsColor(process.stdout) }));
+    } catch (err) {
+      fail((err as Error).message);
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
+  .command("inspect")
+  .description("Batched follow-up on handles from `search --preview` (or any full block's own handle): resolves each independently and returns the full block (source + 1-hop graph) that `search` would have shown for it. A handle that no longer resolves doesn't fail the batch — it just comes back as its own status (moved/changed/gone).")
+  .argument("<handles...>", "handle strings, as printed by search --preview")
+  .option("--full", "lift the caller/callee/definition caps on every returned block")
+  .action(async (handles: string[], opts: { full?: boolean }) => {
+    const seekr = makeCodeseekr();
+    try {
+      const entries = seekr.inspect(handles, { full: opts.full });
+      console.log(formatInspect(entries, { color: supportsColor(process.stdout) }));
     } catch (err) {
       fail((err as Error).message);
     } finally {

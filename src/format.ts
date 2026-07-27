@@ -1,5 +1,5 @@
 import type { SearchResult, RepoResults } from "./index.js";
-import type { FusedResult, FusedBlock, FusedFileGroup } from "./search/fused.js";
+import type { FusedResult, FusedBlock, FusedFileGroup, InspectEntry } from "./search/fused.js";
 import { style, plain, GLYPH, type Styler } from "./ui/style.js";
 
 export interface FormatOptions {
@@ -83,6 +83,45 @@ export function formatFused(res: FusedResult, opts: { color?: boolean } = {}): s
   return opts.color ? formatFusedPretty(res) : formatFusedPlain(res);
 }
 
+/**
+ * Render a batched `inspect` result: one entry per requested handle, in the
+ * order given. A resolved handle renders its full block (source + 1-hop
+ * graph, same shape as a default `search` block); an unresolved one is just
+ * its status line — partial resolution is not an error, so nothing here
+ * treats it as one.
+ */
+export function formatInspect(entries: InspectEntry[], opts: { color?: boolean } = {}): string {
+  if (entries.length === 0) return "No handles given.";
+  const pretty = Boolean(opts.color);
+  const c = pretty ? style : plain;
+  const sections = entries.map((e) => {
+    const statusLine = pretty
+      ? `${c.dim(GLYPH.arrow)} ${c.bold(e.handle)}${c.dim(` · ${e.status}`)}`
+      : c.dim(`${e.handle} — ${e.status}`);
+    if (!e.block || !e.repo || !e.relPath) return statusLine;
+    const b = e.block;
+    const f: FusedFileGroup = { repo: e.repo, relPath: e.relPath, absPath: e.absPath ?? "", blocks: [b] };
+    const lines = [statusLine, c.dim(`${anchor(f, b)} · ${b.language} ${b.kind} · ${span(b)}`)];
+    lines.push(...formatVia(b, f, c, pretty));
+    if (b.body !== undefined) {
+      lines.push(pretty ? numberedBody(b.body, b.startLine, c) : numberedFence(b.body, b.language, b.startLine, c));
+    }
+    if (b.truncated) {
+      lines.push(pretty ? `  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}` : c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
+    }
+    lines.push(...formatBlockRefs(b, f, c, pretty));
+    return lines.join("\n");
+  });
+  return [c.dim(inspectSummary(entries)), ...sections].join("\n\n");
+}
+
+function inspectSummary(entries: InspectEntry[]): string {
+  const counts = new Map<string, number>();
+  for (const e of entries) counts.set(e.status, (counts.get(e.status) ?? 0) + 1);
+  const parts = [...counts.entries()].map(([status, n]) => `${n} ${status}`);
+  return `${entries.length} ${plural(entries.length, "handle")}: ${parts.join(", ")}`;
+}
+
 /** Agent/pipe rendering: stable Markdown, the treat-as-Read output contract. */
 function formatFusedPlain(res: FusedResult): string {
   const c = plain;
@@ -98,6 +137,7 @@ function formatFusedPlain(res: FusedResult): string {
       lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
       lines.push(c.dim(`${anchor(f, b)} · ${b.language} ${b.kind} · ${span(b)} · ${tier(b)}`));
       lines.push(...formatVia(b, f, c, false));
+      lines.push(...formatPreviewFields(b, c, false));
       if (b.body !== undefined) lines.push(numberedFence(b.body, b.language, b.startLine, c));
       if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
       lines.push(...formatBlockRefs(b, f, c, false));
@@ -207,6 +247,7 @@ function formatFusedPretty(res: FusedResult): string {
           `${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`,
       );
       lines.push(...formatVia(b, f, c, true));
+      lines.push(...formatPreviewFields(b, c, true));
       if (b.body !== undefined) lines.push(numberedBody(b.body, b.startLine, c));
       if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
       lines.push(...formatBlockRefs(b, f, c, true));
@@ -214,6 +255,16 @@ function formatFusedPretty(res: FusedResult): string {
     return lines.join("\n");
   });
   return [head.join("\n"), ...sections].join("\n\n");
+}
+
+/** Preview-mode-only fields: which retriever(s) surfaced a seed, its short span/signature, and its follow-up handle. */
+function formatPreviewFields(b: FusedBlock, c: Styler, pretty: boolean): string[] {
+  const lines: string[] = [];
+  const pad = pretty ? "  " : "";
+  if (b.evidence && b.evidence.length > 0) lines.push(c.dim(`${pad}evidence: ${b.evidence.join(", ")}`));
+  if (b.preview !== undefined) lines.push(c.dim(`${pad}${b.preview}`));
+  if (b.handle) lines.push(c.dim(`${pad}handle: ${b.handle}`));
+  return lines;
 }
 
 /**
