@@ -3299,6 +3299,22 @@ var init_store = __esm({
       CREATE INDEX IF NOT EXISTS idx_calls_loc ON call_edges(repo_id, rel_path, line);
       CREATE INDEX IF NOT EXISTS idx_calls_file ON call_edges(file_id);
 
+      CREATE TABLE IF NOT EXISTS contract_edges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+        file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        line INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        raw_token TEXT NOT NULL,
+        normalized_token TEXT NOT NULL,
+        confidence REAL NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_contract_edges_token ON contract_edges(normalized_token);
+      CREATE INDEX IF NOT EXISTS idx_contract_edges_repo ON contract_edges(repo_id);
+      CREATE INDEX IF NOT EXISTS idx_contract_edges_file ON contract_edges(file_id);
+
       CREATE TABLE IF NOT EXISTS embed_cache (
         model        TEXT NOT NULL,
         text_hash    TEXT NOT NULL,
@@ -3471,7 +3487,10 @@ var init_store = __esm({
        * insertEmbeddings. Runs in a single transaction. Stamps the current
        * structural_version so the file is not re-parsed until the version bumps.
        */
-      replaceFileChunks(repoId, relPath, hash, mtime, chunks, structural = { symbols: [], callEdges: [] }) {
+      replaceFileChunks(repoId, relPath, hash, mtime, chunks, structural = {
+        symbols: [],
+        callEdges: []
+      }) {
         const tx = this.db.transaction(() => {
           this.deleteFileRows(repoId, relPath);
           const fileInfo = this.db.prepare(
@@ -3515,6 +3534,15 @@ var init_store = __esm({
           );
           for (const e of structural.callEdges) {
             insEdge.run(repoId, fileId, e.relPath, e.calleeName, e.callerNamePath ?? null, e.line);
+          }
+          if (structural.contractEdges?.length) {
+            const insContract = this.db.prepare(
+              `INSERT INTO contract_edges(repo_id, file_id, rel_path, line, kind, direction, raw_token, normalized_token, confidence)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            );
+            for (const c of structural.contractEdges) {
+              insContract.run(repoId, fileId, relPath, c.line, c.kind, c.direction, c.rawToken, c.normalizedToken, c.confidence);
+            }
           }
         });
         tx();
@@ -3838,6 +3866,62 @@ var init_store = __esm({
           return Boolean(row);
         }
         return Boolean(this.db.prepare("SELECT 1 FROM symbols LIMIT 1").get());
+      }
+      // ---- contract edges (Phase 5) --------------------------------------------
+      /** Whether any contract edges exist for the given repos. */
+      hasContractEdges(repoIds) {
+        if (repoIds && repoIds.length) {
+          const row = this.db.prepare(`SELECT 1 FROM contract_edges WHERE repo_id IN (${repoIds.map(() => "?").join(",")}) LIMIT 1`).get(...repoIds);
+          return Boolean(row);
+        }
+        return Boolean(this.db.prepare("SELECT 1 FROM contract_edges LIMIT 1").get());
+      }
+      /**
+       * Distinct normalized tokens touched by more than one repo — the candidate
+       * cross-repo bridges flow assembly groups on. A token only one repo
+       * touches (e.g. purely internal routes) can never be a cross-repo flow, so
+       * excluding it here keeps flow assembly from scanning the whole table.
+       */
+      getCrossRepoContractTokens(repoIds) {
+        const where = repoIds && repoIds.length ? `WHERE repo_id IN (${repoIds.map(() => "?").join(",")})` : "";
+        const rows = this.db.prepare(
+          `SELECT normalized_token AS token, COUNT(DISTINCT repo_id) AS repos
+         FROM contract_edges ${where}
+         GROUP BY normalized_token
+         HAVING repos > 1`
+        ).all(...repoIds ?? []);
+        return rows.map((r) => r.token);
+      }
+      /** Every contract edge sharing a normalized token, across repos unless scoped. */
+      getContractEdgesByToken(normalizedToken, repoIds) {
+        const where = ["c.normalized_token = ?"];
+        const params = [normalizedToken];
+        if (repoIds && repoIds.length) {
+          where.push(`c.repo_id IN (${repoIds.map(() => "?").join(",")})`);
+          params.push(...repoIds);
+        }
+        const rows = this.db.prepare(
+          `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM contract_edges c
+         JOIN repos r ON r.id = c.repo_id
+         WHERE ${where.join(" AND ")}
+         ORDER BY c.repo_id, c.rel_path, c.line`
+        ).all(...params);
+        return rows.map((row) => this.rowToStoredContractEdge(row));
+      }
+      rowToStoredContractEdge(row) {
+        return {
+          id: row.id,
+          repoId: row.repo_id,
+          repoName: row.repo_name,
+          relPath: row.rel_path,
+          absPath: path2.join(row.repo_path, row.rel_path),
+          line: row.line,
+          kind: row.kind,
+          direction: row.direction,
+          rawToken: row.raw_token,
+          normalizedToken: row.normalized_token,
+          confidence: row.confidence
+        };
       }
       rowToStoredSymbol(row) {
         return {
@@ -4854,16 +4938,313 @@ var init_languages = __esm({
       ".bash",
       ".html",
       ".css",
-      ".scss"
+      ".scss",
+      // Contract sources: line-window chunked like any other plaintext file for
+      // search, but ALSO structurally scanned for typed edges — see
+      // chunking/contracts.ts and indexer.ts's contract-extraction step.
+      ".proto",
+      ".graphql",
+      ".gql"
     ]);
+  }
+});
+
+// src/chunking/openapi.ts
+import Parser from "web-tree-sitter";
+import { createRequire } from "node:module";
+function looksLikeOpenApiJson(source) {
+  return /"(?:openapi|swagger)"\s*:\s*"\d/.test(source.slice(0, 500));
+}
+function looksLikeOpenApiYaml(source) {
+  return /^(?:openapi|swagger):\s*['"]?\d/m.test(source);
+}
+function loadJsonLang() {
+  if (!jsonLangPromise) {
+    jsonLangPromise = (async () => {
+      try {
+        const wasmPath = require2.resolve("web-tree-sitter/tree-sitter.wasm");
+        await Parser.init({ locateFile: (name) => name.endsWith(".wasm") ? wasmPath : name });
+        const wasm = require2.resolve("tree-sitter-wasms/out/tree-sitter-json.wasm");
+        return await Parser.Language.load(wasm);
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return jsonLangPromise;
+}
+function stringNodeValue(node) {
+  try {
+    return JSON.parse(node.text);
+  } catch {
+    return void 0;
+  }
+}
+function objectPairs(objectNode) {
+  return objectNode.namedChildren.filter((c) => c.type === "pair");
+}
+function findPair(objectNode, key) {
+  return objectPairs(objectNode).find((p) => {
+    const k = p.childForFieldName("key");
+    return k ? stringNodeValue(k) === key : false;
+  });
+}
+async function extractOpenApiJsonEdges(source) {
+  if (!looksLikeOpenApiJson(source)) return [];
+  const lang = await loadJsonLang();
+  if (!lang) return [];
+  const parser = new Parser();
+  parser.setLanguage(lang);
+  let tree;
+  try {
+    tree = parser.parse(source);
+  } catch {
+    parser.delete();
+    return [];
+  }
+  if (!tree) {
+    parser.delete();
+    return [];
+  }
+  const edges = [];
+  const root = tree.rootNode;
+  const topObject = root.namedChildren.find((c) => c.type === "object") ?? (root.type === "object" ? root : void 0);
+  const pathsPair = topObject ? findPair(topObject, "paths") : void 0;
+  const pathsObject = pathsPair?.childForFieldName("value");
+  if (pathsObject?.type === "object") {
+    for (const pathPair of objectPairs(pathsObject)) {
+      const keyNode = pathPair.childForFieldName("key");
+      const pathKey = keyNode ? stringNodeValue(keyNode) : void 0;
+      if (!pathKey) continue;
+      const pathValue = pathPair.childForFieldName("value");
+      let any = false;
+      if (pathValue?.type === "object") {
+        for (const methodPair of objectPairs(pathValue)) {
+          const mKeyNode = methodPair.childForFieldName("key");
+          const method = mKeyNode ? stringNodeValue(mKeyNode)?.toLowerCase() : void 0;
+          if (method && HTTP_METHODS.has(method)) {
+            any = true;
+            edges.push({
+              line: methodPair.startPosition.row + 1,
+              kind: "http_route",
+              direction: "declares",
+              token: `${method.toUpperCase()} ${pathKey}`,
+              confidence: 1
+            });
+          }
+        }
+      }
+      if (!any) {
+        edges.push({ line: pathPair.startPosition.row + 1, kind: "http_route", direction: "declares", token: pathKey, confidence: 1 });
+      }
+    }
+  }
+  parser.delete();
+  return edges;
+}
+function firstIndent(lines, from, to) {
+  for (let i = from; i < to; i++) {
+    const l = lines[i];
+    if (l.trim() === "" || /^\s*#/.test(l)) continue;
+    return l.length - l.trimStart().length;
+  }
+  return null;
+}
+function stripYamlKeyQuotes(key) {
+  if (key.length >= 2 && (key[0] === '"' && key.endsWith('"') || key[0] === "'" && key.endsWith("'"))) {
+    return key.slice(1, -1);
+  }
+  return key;
+}
+function yamlChildren(lines, from, to, indent) {
+  const entries = [];
+  const keyRe = new RegExp(`^ {${indent}}(\\S[^:]*):\\s*(?:#.*)?$`);
+  let i = from;
+  while (i < to) {
+    const line = lines[i];
+    if (line.trim() === "" || /^\s*#/.test(line)) {
+      i++;
+      continue;
+    }
+    const m = keyRe.exec(line);
+    if (!m) {
+      i++;
+      continue;
+    }
+    const start = i;
+    let end = i + 1;
+    while (end < to) {
+      const l = lines[end];
+      if (l.trim() === "" || /^\s*#/.test(l)) {
+        end++;
+        continue;
+      }
+      const lineIndent = l.length - l.trimStart().length;
+      if (lineIndent <= indent) break;
+      end++;
+    }
+    entries.push({ key: stripYamlKeyQuotes(m[1].trim()), line: start + 1, bodyStart: start + 1, bodyEnd: end });
+    i = end;
+  }
+  return entries;
+}
+function extractOpenApiYamlEdges(source) {
+  if (!looksLikeOpenApiYaml(source)) return [];
+  const lines = source.split("\n");
+  const top = yamlChildren(lines, 0, lines.length, 0);
+  const pathsEntry = top.find((e) => e.key === "paths");
+  if (!pathsEntry) return [];
+  const childIndent = firstIndent(lines, pathsEntry.bodyStart, pathsEntry.bodyEnd);
+  if (childIndent === null || childIndent === 0) return [];
+  const pathEntries = yamlChildren(lines, pathsEntry.bodyStart, pathsEntry.bodyEnd, childIndent);
+  const edges = [];
+  for (const pe of pathEntries) {
+    if (!pe.key.startsWith("/")) continue;
+    const methodIndent = firstIndent(lines, pe.bodyStart, pe.bodyEnd);
+    let any = false;
+    if (methodIndent !== null && methodIndent > childIndent) {
+      for (const me of yamlChildren(lines, pe.bodyStart, pe.bodyEnd, methodIndent)) {
+        const method = me.key.toLowerCase();
+        if (HTTP_METHODS.has(method)) {
+          any = true;
+          edges.push({ line: me.line, kind: "http_route", direction: "declares", token: `${method.toUpperCase()} ${pe.key}`, confidence: 1 });
+        }
+      }
+    }
+    if (!any) {
+      edges.push({ line: pe.line, kind: "http_route", direction: "declares", token: pe.key, confidence: 1 });
+    }
+  }
+  return edges;
+}
+var require2, HTTP_METHODS, jsonLangPromise;
+var init_openapi = __esm({
+  "src/chunking/openapi.ts"() {
+    "use strict";
+    require2 = createRequire(import.meta.url);
+    HTTP_METHODS = /* @__PURE__ */ new Set(["get", "put", "post", "delete", "options", "head", "patch", "trace"]);
+    jsonLangPromise = null;
+  }
+});
+
+// src/chunking/contracts.ts
+function extractProtoEdges(source) {
+  const edges = [];
+  const lines = source.split("\n");
+  let serviceName = null;
+  let serviceDepth = 0;
+  let depth = 0;
+  const SERVICE_RE = /^\s*service\s+(\w+)\s*\{/;
+  const RPC_RE = /^\s*rpc\s+(\w+)\s*\(/;
+  const MESSAGE_RE = /^\s*message\s+(\w+)\s*\{/;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNo = i + 1;
+    if (serviceName === null) {
+      const svc = SERVICE_RE.exec(line);
+      if (svc) {
+        serviceName = svc[1];
+        serviceDepth = depth + 1;
+      } else {
+        const msg = MESSAGE_RE.exec(line);
+        if (msg) {
+          edges.push({ line: lineNo, kind: "schema_ref", direction: "declares", token: msg[1], confidence: DECLARED_CONFIDENCE });
+        }
+      }
+    } else {
+      const rpc = RPC_RE.exec(line);
+      if (rpc) {
+        edges.push({
+          line: lineNo,
+          kind: "rpc_method",
+          direction: "declares",
+          token: `${serviceName}.${rpc[1]}`,
+          confidence: DECLARED_CONFIDENCE
+        });
+      }
+    }
+    depth += countChar(line, "{") - countChar(line, "}");
+    if (serviceName !== null && depth < serviceDepth) serviceName = null;
+  }
+  return edges;
+}
+function extractGraphQLEdges(source) {
+  const edges = [];
+  const lines = source.split("\n");
+  let typeName = null;
+  let typeDepth = 0;
+  let depth = 0;
+  const TYPE_RE = /^\s*(?:type|input|interface)\s+(\w+)\b[^{]*\{/;
+  const FIELD_RE = /^\s*(\w+)\s*(?:\([^)]*\))?\s*:\s*\S/;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNo = i + 1;
+    if (typeName === null) {
+      const t = TYPE_RE.exec(line);
+      if (t) {
+        typeName = t[1];
+        typeDepth = depth + 1;
+        if (!ROOT_OPERATION_TYPES.has(typeName)) {
+          edges.push({ line: lineNo, kind: "schema_ref", direction: "declares", token: typeName, confidence: DECLARED_CONFIDENCE });
+        }
+      }
+    } else if (ROOT_OPERATION_TYPES.has(typeName)) {
+      const f = FIELD_RE.exec(line);
+      if (f) {
+        edges.push({
+          line: lineNo,
+          kind: "graphql_op",
+          direction: "declares",
+          token: `${typeName}.${f[1]}`,
+          confidence: DECLARED_CONFIDENCE
+        });
+      }
+    }
+    depth += countChar(line, "{") - countChar(line, "}");
+    if (typeName !== null && depth < typeDepth) typeName = null;
+  }
+  return edges;
+}
+function countChar(line, ch) {
+  let n = 0;
+  for (const c of line) if (c === ch) n++;
+  return n;
+}
+async function extractContractEdges(ext, source) {
+  try {
+    switch (ext.toLowerCase()) {
+      case ".proto":
+        return extractProtoEdges(source);
+      case ".graphql":
+      case ".gql":
+        return extractGraphQLEdges(source);
+      case ".yaml":
+      case ".yml":
+        return extractOpenApiYamlEdges(source);
+      case ".json":
+        return extractOpenApiJsonEdges(source);
+      default:
+        return [];
+    }
+  } catch {
+    return [];
+  }
+}
+var DECLARED_CONFIDENCE, ROOT_OPERATION_TYPES;
+var init_contracts = __esm({
+  "src/chunking/contracts.ts"() {
+    "use strict";
+    init_openapi();
+    DECLARED_CONFIDENCE = 1;
+    ROOT_OPERATION_TYPES = /* @__PURE__ */ new Set(["Query", "Mutation", "Subscription"]);
   }
 });
 
 // src/chunking/chunker.ts
 import path5 from "node:path";
 import v8 from "node:v8";
-import { createRequire } from "node:module";
-import Parser from "web-tree-sitter";
+import { createRequire as createRequire2 } from "node:module";
+import Parser2 from "web-tree-sitter";
 async function chunkFile(absPath, relPath, source, opts) {
   const ext = path5.extname(absPath);
   const spec = specForExt(ext);
@@ -4877,13 +5258,15 @@ async function chunkFile(absPath, relPath, source, opts) {
     }
   }
   const langTag = spec?.name ?? plaintextLang(ext) ?? "text";
+  const contractEdges = await extractContractEdges(ext, source);
   return {
     chunks: lineChunks(source, relPath, absPath, langTag, 0, countLines(source), opts),
-    ...EMPTY_STRUCTURE
+    ...EMPTY_STRUCTURE,
+    ...contractEdges.length > 0 ? { contractEdges } : {}
   };
 }
 function astChunks(source, relPath, absPath, spec, lang, opts) {
-  const parser = new Parser();
+  const parser = new Parser2();
   parser.setLanguage(lang);
   parser.setTimeoutMicros(PARSE_TIMEOUT_MICROS);
   const tree = parser.parse(source);
@@ -5151,20 +5534,21 @@ function countLines(s) {
   for (let i = 0; i < s.length; i++) if (s[i] === "\n") n++;
   return n;
 }
-var require2, ParserPool, pool, PARSE_TIMEOUT_MICROS, SIGNATURE_MAX, EMPTY_STRUCTURE, TRANSPARENT_WRAPPERS, IDENTIFIER_TYPES;
+var require3, ParserPool, pool, PARSE_TIMEOUT_MICROS, SIGNATURE_MAX, EMPTY_STRUCTURE, TRANSPARENT_WRAPPERS, IDENTIFIER_TYPES;
 var init_chunker = __esm({
   "src/chunking/chunker.ts"() {
     "use strict";
     init_languages();
-    require2 = createRequire(import.meta.url);
+    init_contracts();
+    require3 = createRequire2(import.meta.url);
     ParserPool = class {
       initialized = false;
       cache = /* @__PURE__ */ new Map();
       async init() {
         if (this.initialized) return;
         v8.setFlagsFromString("--liftoff-only");
-        const wasmPath = require2.resolve("web-tree-sitter/tree-sitter.wasm");
-        await Parser.init({
+        const wasmPath = require3.resolve("web-tree-sitter/tree-sitter.wasm");
+        await Parser2.init({
           locateFile: (name) => name.endsWith(".wasm") ? wasmPath : name
         });
         this.initialized = true;
@@ -5175,8 +5559,8 @@ var init_chunker = __esm({
         if (this.cache.has(grammar)) return this.cache.get(grammar);
         let lang = null;
         try {
-          const wasm = require2.resolve(`tree-sitter-wasms/out/${grammar}.wasm`);
-          lang = await Parser.Language.load(wasm);
+          const wasm = require3.resolve(`tree-sitter-wasms/out/${grammar}.wasm`);
+          lang = await Parser2.Language.load(wasm);
         } catch {
           lang = null;
         }
@@ -5196,7 +5580,7 @@ var init_chunker = __esm({
 // src/indexer/walk.ts
 import fs4 from "node:fs";
 import path6 from "node:path";
-import { createRequire as createRequire2 } from "node:module";
+import { createRequire as createRequire3 } from "node:module";
 function walkRepo(root, opts = {}) {
   const useGitignore = !opts.ignoreGitignore;
   const ig = ignore();
@@ -5281,7 +5665,7 @@ var init_walk = __esm({
   "src/indexer/walk.ts"() {
     "use strict";
     init_languages();
-    ignore = createRequire2(import.meta.url)("ignore");
+    ignore = createRequire3(import.meta.url)("ignore");
     ALWAYS_SKIP = /* @__PURE__ */ new Set([
       ".git",
       "node_modules",
@@ -5321,6 +5705,8 @@ var init_walk = __esm({
 // src/search/pathClass.ts
 function pathClass(relPath) {
   if (DOC_RE.test(relPath)) return "doc";
+  if (VENDOR_RE.test(relPath)) return "vendor";
+  if (GENERATED_RE.test(relPath)) return "generated";
   if (TEST_RE.test(relPath)) return "test";
   return "src";
 }
@@ -5342,14 +5728,58 @@ function classRank(relPath) {
       return 1;
     case "doc":
       return 2;
+    case "vendor":
+    case "generated":
+      return 3;
   }
 }
-var DOC_RE, TEST_RE;
+var DOC_RE, TEST_RE, VENDOR_RE, GENERATED_RE;
 var init_pathClass = __esm({
   "src/search/pathClass.ts"() {
     "use strict";
     DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
     TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|[._/](tests?|spec)\.[a-z]+$/i;
+    VENDOR_RE = /(^|\/)(vendor|third_party|thirdparty)(\/|$)/i;
+    GENERATED_RE = /(^|\/)(generated|gen|__generated__)(\/|$)|(\.|_)(pb|pb2|pb2_grpc|generated)\.[a-z]+$|\.g\.dart$/i;
+  }
+});
+
+// src/search/normalize.ts
+function normalizeToken(kind, rawToken) {
+  if (kind !== "http_route") return rawToken.trim();
+  return normalizeRoute(rawToken.trim());
+}
+function isParamSegment(segment) {
+  return PARAM_SEGMENT_RES.some((re) => re.test(segment));
+}
+function normalizeRoute(token) {
+  const spaceIdx = token.indexOf(" ");
+  const hasMethod = spaceIdx > 0 && /^[A-Za-z]+$/.test(token.slice(0, spaceIdx));
+  const method = hasMethod ? token.slice(0, spaceIdx).toUpperCase() : void 0;
+  const path13 = hasMethod ? token.slice(spaceIdx + 1) : token;
+  const segments = path13.split("/").map((seg) => isParamSegment(seg) ? "{}" : seg);
+  let normalizedPath = segments.join("/");
+  if (normalizedPath.length > 1 && normalizedPath.endsWith("/")) {
+    normalizedPath = normalizedPath.slice(0, -1);
+  }
+  return method ? `${method} ${normalizedPath}` : normalizedPath;
+}
+var PARAM_SEGMENT_RES;
+var init_normalize = __esm({
+  "src/search/normalize.ts"() {
+    "use strict";
+    PARAM_SEGMENT_RES = [
+      /^\{.+\}$/,
+      // OpenAPI / Spring: {id}
+      /^:[A-Za-z_][\w]*$/,
+      // Express / Rails: :id
+      /^\[(?:\.{3})?[A-Za-z_][\w]*\]$/,
+      // Next.js: [id], [...slug]
+      /^<[A-Za-z_][\w:]*>$/,
+      // Flask / Django: <id>, <int:id>
+      /^\$[A-Za-z_][\w]*$/
+      // some Go routers: $id
+    ];
   }
 });
 
@@ -5435,6 +5865,7 @@ var init_indexer = __esm({
     init_chunker();
     init_walk();
     init_pathClass();
+    init_normalize();
     init_promptStyle();
     EMBED_WINDOW = 512;
     RACY_MTIME_MS = 2e3;
@@ -5512,7 +5943,7 @@ var init_indexer = __esm({
                 if (source === null) {
                   skipped++;
                 } else {
-                  const { chunks, symbols, callEdges } = await chunkFile(
+                  const { chunks, symbols, callEdges, contractEdges } = await chunkFile(
                     file.absPath,
                     file.relPath,
                     source,
@@ -5521,6 +5952,14 @@ var init_indexer = __esm({
                   this.store.replaceFileChunks(repo.id, file.relPath, hash, file.mtime, chunks, {
                     symbols,
                     callEdges,
+                    contractEdges: contractEdges?.map((e) => ({
+                      line: e.line,
+                      kind: e.kind,
+                      direction: e.direction,
+                      rawToken: e.token,
+                      normalizedToken: normalizeToken(e.kind, e.token),
+                      confidence: e.confidence
+                    })),
                     size: file.size
                   });
                   filesChanged++;

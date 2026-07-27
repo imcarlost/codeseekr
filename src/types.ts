@@ -73,11 +73,34 @@ export interface CallSite {
   line: number;
 }
 
+/**
+ * Kind of a contract edge extracted from a schema/IDL source (Phase 5):
+ * `http_route` (OpenAPI), `graphql_op` (GraphQL SDL), `rpc_method` (protobuf
+ * service), `schema_ref` (a named message/type), `event_topic` (reserved —
+ * no extractor produces this yet).
+ */
+export type ContractEdgeKind = "http_route" | "event_topic" | "graphql_op" | "rpc_method" | "schema_ref";
+/** Whether a contract edge declares a contract (the schema source) or uses one (referenced from application code). */
+export type ContractEdgeDirection = "declares" | "uses";
+
+/** A contract edge as extracted from a schema/IDL file, pre-normalization. Carries no repo/file id — assigned at insert time. */
+export interface ContractEdge {
+  line: number;
+  kind: ContractEdgeKind;
+  direction: ContractEdgeDirection;
+  /** Raw token as it appears in the source (e.g. "UserService.GetUser", "GET /users/{id}"). */
+  token: string;
+  /** 0-1; contract-source declarations are as confident as extraction gets. */
+  confidence: number;
+}
+
 /** Everything the chunker extracts from one file in a single AST pass. */
 export interface ChunkResult {
   chunks: Chunk[];
   symbols: SymbolDef[];
   callEdges: CallSite[];
+  /** Typed edges from a contract source (Phase 5) — absent for ordinary code files. */
+  contractEdges?: ContractEdge[];
 }
 
 /** A symbol row as persisted, joined with its repo (for the `symbols` verb). */
@@ -94,6 +117,23 @@ export interface StoredChunk extends Chunk {
   id: number;
   repoId: number;
   repoName: string;
+}
+
+/** A contract edge as persisted, joined with its repo (Phase 5). */
+export interface StoredContractEdge {
+  id: number;
+  repoId: number;
+  repoName: string;
+  relPath: string;
+  absPath: string;
+  line: number;
+  kind: ContractEdgeKind;
+  direction: ContractEdgeDirection;
+  /** Raw token as it appeared in the source. */
+  rawToken: string;
+  /** Normalized token flow assembly groups on (Phase 5, route/token normalization). */
+  normalizedToken: string;
+  confidence: number;
 }
 
 /** A search hit with fused ranking metadata. */

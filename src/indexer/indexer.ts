@@ -6,6 +6,7 @@ import { STRUCTURAL_VERSION, type Store, type EmbeddingRow, type FileState } fro
 import { chunkFile } from "../chunking/chunker.js";
 import { walkRepo } from "./walk.js";
 import { classRank } from "../search/pathClass.js";
+import { normalizeToken } from "../search/normalize.js";
 import { resolvePromptStyle, formatDocText, type PromptStyle } from "../embedding/promptStyle.js";
 
 export interface IndexProgress {
@@ -224,7 +225,7 @@ export class Indexer {
             if (source === null) {
               skipped++; // binary (NUL bytes in the probe window)
             } else {
-              const { chunks, symbols, callEdges } = await chunkFile(
+              const { chunks, symbols, callEdges, contractEdges } = await chunkFile(
                 file.absPath,
                 file.relPath,
                 source,
@@ -233,6 +234,14 @@ export class Indexer {
               this.store.replaceFileChunks(repo.id, file.relPath, hash, file.mtime, chunks, {
                 symbols,
                 callEdges,
+                contractEdges: contractEdges?.map((e) => ({
+                  line: e.line,
+                  kind: e.kind,
+                  direction: e.direction,
+                  rawToken: e.token,
+                  normalizedToken: normalizeToken(e.kind, e.token),
+                  confidence: e.confidence,
+                })),
                 size: file.size,
               });
               filesChanged++;

@@ -3,7 +3,27 @@ import path from "node:path";
 import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
-import type { Chunk, Repo, StoredChunk, StoredSymbol, SymbolDef, CallSite } from "../types.js";
+import type {
+  Chunk,
+  Repo,
+  StoredChunk,
+  StoredSymbol,
+  SymbolDef,
+  CallSite,
+  StoredContractEdge,
+  ContractEdgeKind,
+  ContractEdgeDirection,
+} from "../types.js";
+
+/** A contract edge ready to persist: raw + normalized token both computed by the caller (indexer.ts owns normalization). */
+export interface ContractEdgeRow {
+  line: number;
+  kind: ContractEdgeKind;
+  direction: ContractEdgeDirection;
+  rawToken: string;
+  normalizedToken: string;
+  confidence: number;
+}
 
 /** Serialize a vector to the float32 BLOB layout sqlite-vec expects. */
 function vecToBlob(v: number[]): Buffer {
@@ -167,6 +187,22 @@ export class Store {
       CREATE INDEX IF NOT EXISTS idx_calls_callee ON call_edges(repo_id, callee_name);
       CREATE INDEX IF NOT EXISTS idx_calls_loc ON call_edges(repo_id, rel_path, line);
       CREATE INDEX IF NOT EXISTS idx_calls_file ON call_edges(file_id);
+
+      CREATE TABLE IF NOT EXISTS contract_edges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+        file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        line INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        raw_token TEXT NOT NULL,
+        normalized_token TEXT NOT NULL,
+        confidence REAL NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_contract_edges_token ON contract_edges(normalized_token);
+      CREATE INDEX IF NOT EXISTS idx_contract_edges_repo ON contract_edges(repo_id);
+      CREATE INDEX IF NOT EXISTS idx_contract_edges_file ON contract_edges(file_id);
 
       CREATE TABLE IF NOT EXISTS embed_cache (
         model        TEXT NOT NULL,
@@ -407,7 +443,10 @@ export class Store {
     hash: string,
     mtime: number,
     chunks: Chunk[],
-    structural: { symbols: SymbolDef[]; callEdges: CallSite[]; size?: number } = { symbols: [], callEdges: [] },
+    structural: { symbols: SymbolDef[]; callEdges: CallSite[]; contractEdges?: ContractEdgeRow[]; size?: number } = {
+      symbols: [],
+      callEdges: [],
+    },
   ): void {
     const tx = this.db.transaction(() => {
       this.deleteFileRows(repoId, relPath);
@@ -458,6 +497,16 @@ export class Store {
       );
       for (const e of structural.callEdges) {
         insEdge.run(repoId, fileId, e.relPath, e.calleeName, e.callerNamePath ?? null, e.line);
+      }
+
+      if (structural.contractEdges?.length) {
+        const insContract = this.db.prepare(
+          `INSERT INTO contract_edges(repo_id, file_id, rel_path, line, kind, direction, raw_token, normalized_token, confidence)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const c of structural.contractEdges) {
+          insContract.run(repoId, fileId, relPath, c.line, c.kind, c.direction, c.rawToken, c.normalizedToken, c.confidence);
+        }
       }
     });
     tx();
@@ -906,6 +955,73 @@ export class Store {
       return Boolean(row);
     }
     return Boolean(this.db.prepare("SELECT 1 FROM symbols LIMIT 1").get());
+  }
+
+  // ---- contract edges (Phase 5) --------------------------------------------
+
+  /** Whether any contract edges exist for the given repos. */
+  hasContractEdges(repoIds?: number[]): boolean {
+    if (repoIds && repoIds.length) {
+      const row = this.db
+        .prepare(`SELECT 1 FROM contract_edges WHERE repo_id IN (${repoIds.map(() => "?").join(",")}) LIMIT 1`)
+        .get(...repoIds);
+      return Boolean(row);
+    }
+    return Boolean(this.db.prepare("SELECT 1 FROM contract_edges LIMIT 1").get());
+  }
+
+  /**
+   * Distinct normalized tokens touched by more than one repo — the candidate
+   * cross-repo bridges flow assembly groups on. A token only one repo
+   * touches (e.g. purely internal routes) can never be a cross-repo flow, so
+   * excluding it here keeps flow assembly from scanning the whole table.
+   */
+  getCrossRepoContractTokens(repoIds?: number[]): string[] {
+    const where = repoIds && repoIds.length ? `WHERE repo_id IN (${repoIds.map(() => "?").join(",")})` : "";
+    const rows = this.db
+      .prepare(
+        `SELECT normalized_token AS token, COUNT(DISTINCT repo_id) AS repos
+         FROM contract_edges ${where}
+         GROUP BY normalized_token
+         HAVING repos > 1`,
+      )
+      .all(...(repoIds ?? [])) as { token: string; repos: number }[];
+    return rows.map((r) => r.token);
+  }
+
+  /** Every contract edge sharing a normalized token, across repos unless scoped. */
+  getContractEdgesByToken(normalizedToken: string, repoIds?: number[]): StoredContractEdge[] {
+    const where = ["c.normalized_token = ?"];
+    const params: any[] = [normalizedToken];
+    if (repoIds && repoIds.length) {
+      where.push(`c.repo_id IN (${repoIds.map(() => "?").join(",")})`);
+      params.push(...repoIds);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM contract_edges c
+         JOIN repos r ON r.id = c.repo_id
+         WHERE ${where.join(" AND ")}
+         ORDER BY c.repo_id, c.rel_path, c.line`,
+      )
+      .all(...params) as any[];
+    return rows.map((row) => this.rowToStoredContractEdge(row));
+  }
+
+  private rowToStoredContractEdge(row: any): StoredContractEdge {
+    return {
+      id: row.id,
+      repoId: row.repo_id,
+      repoName: row.repo_name,
+      relPath: row.rel_path,
+      absPath: path.join(row.repo_path, row.rel_path),
+      line: row.line,
+      kind: row.kind,
+      direction: row.direction,
+      rawToken: row.raw_token,
+      normalizedToken: row.normalized_token,
+      confidence: row.confidence,
+    };
   }
 
   private rowToStoredSymbol(row: any): StoredSymbol {
