@@ -971,10 +971,35 @@ export class Store {
   }
 
   /**
-   * Distinct normalized tokens touched by more than one repo — the candidate
-   * cross-repo bridges flow assembly groups on. A token only one repo
-   * touches (e.g. purely internal routes) can never be a cross-repo flow, so
-   * excluding it here keeps flow assembly from scanning the whole table.
+   * Distinct normalized tokens with at least one DECLARES edge — the
+   * candidates flow assembly lazily checks for cross-repo usage. Uses that
+   * bare "at least one declaration" bar rather than requiring multiple repos
+   * IN THIS TABLE, because the "uses" side is never persisted here (flows.ts
+   * computes it fresh, per candidate, via a lexical scan) — only the
+   * "declares" side ever lands in `contract_edges`, so most real flows would
+   * never surface if this required multi-repo overlap within the table
+   * itself. See `getCrossRepoContractTokens` for that narrower query, still
+   * correct for the rarer case of a spec literally declared in more than
+   * one repo.
+   */
+  getDeclaredContractTokens(repoIds?: number[]): string[] {
+    const where: string[] = ["direction = 'declares'"];
+    const params: any[] = [];
+    if (repoIds && repoIds.length) {
+      where.push(`repo_id IN (${repoIds.map(() => "?").join(",")})`);
+      params.push(...repoIds);
+    }
+    const rows = this.db
+      .prepare(`SELECT DISTINCT normalized_token AS token FROM contract_edges WHERE ${where.join(" AND ")}`)
+      .all(...params) as { token: string }[];
+    return rows.map((r) => r.token);
+  }
+
+  /**
+   * Distinct normalized tokens touched by more than one repo, counting ONLY
+   * rows actually present in `contract_edges` (declares — the pipeline never
+   * writes "uses" rows here). Rarely what flow assembly wants; see
+   * `getDeclaredContractTokens`.
    */
   getCrossRepoContractTokens(repoIds?: number[]): string[] {
     const where = repoIds && repoIds.length ? `WHERE repo_id IN (${repoIds.map(() => "?").join(",")})` : "";
@@ -1131,6 +1156,51 @@ export class Store {
       kind: row.kind,
       content: row.content,
     };
+  }
+
+  /**
+   * Chunks whose content contains every string in `needles` as a literal,
+   * case-sensitive substring. Backs the lexical "uses" side of contract-edge
+   * flow assembly (Phase 5): a chunk mentioning a declared route's static
+   * segments (or an rpc/graphql leaf name) is a PROPOSED reference, not a
+   * proven one — the caller decides how much to trust it (see flows.ts's
+   * confidence tagging).
+   *
+   * FTS-prefiltered on the single longest alnum token per needle (cheap,
+   * over-broad on purpose) before the exact substring check, so this stays
+   * fast on a large index instead of scanning every chunk's content — the
+   * same two-stage shape `bm25Search` already uses, just with a literal
+   * verify pass instead of a relevance rank.
+   */
+  findChunksContainingAll(needles: string[], opts: { repoIds?: number[]; limit: number }): StoredChunk[] {
+    if (needles.length === 0) return [];
+    const tokens = needles
+      .map((n) => {
+        const matches = n.match(/[\p{L}\p{N}_]{2,}/gu) ?? [];
+        return matches.sort((a, b) => b.length - a.length)[0];
+      })
+      .filter((t): t is string => Boolean(t));
+    if (tokens.length === 0) return [];
+
+    const match = tokens.map((t) => `"${t}"*`).join(" AND ");
+    const scopeClause = opts.repoIds && opts.repoIds.length ? ` AND c.repo_id IN (${opts.repoIds.map(() => "?").join(",")})` : "";
+    let rows: any[];
+    try {
+      rows = this.db
+        .prepare(
+          `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM fts_chunks f
+           JOIN chunks c ON c.id = f.rowid JOIN repos r ON r.id = c.repo_id
+           WHERE fts_chunks MATCH ?${scopeClause}
+           LIMIT ?`,
+        )
+        .all(match, ...(opts.repoIds ?? []), Math.max(opts.limit * 5, 100)) as any[];
+    } catch {
+      return []; // malformed FTS expression after sanitization — treat as no matches
+    }
+    return rows
+      .filter((r) => needles.every((n) => (r.content as string).includes(n)))
+      .slice(0, opts.limit)
+      .map((row) => this.rowToStoredChunk(row));
   }
 
   stats(): {

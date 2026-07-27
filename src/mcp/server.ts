@@ -15,12 +15,14 @@ import {
   DOCTOR_TOOL,
   SYMBOLS_TOOL,
   INSPECT_TOOL,
+  FLOWS_TOOL,
   formatStatusReport,
   formatDiagnostic,
   formatSymbols,
   formatIndexResults,
   formatSearchResult,
   formatInspectResult,
+  formatFlowsResult,
   normalizeExts,
   clampLimit,
   REMOVED_SEARCH_PARAMS,
@@ -29,6 +31,7 @@ import {
   type DoctorParams,
   type SymbolsParams,
   type InspectParams,
+  type FlowsParams,
 } from "./tools.js";
 
 // Debounce window for search-triggered auto-refresh. 0 disables the debounce
@@ -225,6 +228,14 @@ export function createServer(seekr?: Codeseekr): McpServerState {
           return queue.enqueue(async () => {
             const entries = s.inspect(p.handles, { full: p.full });
             return textContent(formatInspectResult(entries));
+          });
+        }
+
+        case FLOWS_TOOL: {
+          const p = args as unknown as FlowsParams;
+          return queue.enqueue(async () => {
+            const flows = s.flows({ repos: p.repos, limit: p.limit });
+            return textContent(formatFlowsResult(flows));
           });
         }
 

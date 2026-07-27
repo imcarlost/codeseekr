@@ -9,7 +9,7 @@ import { Codeseekr, loadConfig, dbPath } from "./index.js";
 import type { IndexResult, IndexProgress, SearchMode } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
-import { formatFused, formatInspect } from "./format.js";
+import { formatFused, formatInspect, formatFlows } from "./format.js";
 import { formatSymbols } from "./mcp/tools.js";
 import { purgeTelemetry } from "./telemetry.js";
 import {
@@ -266,6 +266,23 @@ program
     try {
       const entries = seekr.inspect(handles, { full: opts.full });
       console.log(formatInspect(entries, { color: supportsColor(process.stdout) }));
+    } catch (err) {
+      fail((err as Error).message);
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
+  .command("flows")
+  .description("Cross-repo contract flows: routes/RPCs/GraphQL ops/schema types declared in one repo (an OpenAPI spec, a .proto service, a GraphQL schema) and lexically referenced in another, ranked by how many repos a token spans. `uses` locations are a proposal (a literal match on the route's static segments or an rpc/graphql leaf name), not a proven call site.")
+  .option("-r, --repo <names...>", "restrict to these repo names")
+  .option("-k, --limit <n>", "max flows returned, highest-scoring first", (v) => parseInt(v, 10), 20)
+  .action(async (opts: { repo?: string[]; limit: number }) => {
+    const seekr = makeCodeseekr();
+    try {
+      const flows = seekr.flows({ repos: opts.repo, limit: opts.limit });
+      console.log(formatFlows(flows, { color: supportsColor(process.stdout) }));
     } catch (err) {
       fail((err as Error).message);
     } finally {

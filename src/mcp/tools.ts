@@ -1,7 +1,7 @@
-import type { FusedResult, StatusReport, Diagnostic, InspectEntry } from "../index.js";
+import type { FusedResult, StatusReport, Diagnostic, InspectEntry, Flow } from "../index.js";
 import type { StoredSymbol } from "../types.js";
 import type { IndexResult } from "../indexer/indexer.js";
-import { formatFused, formatInspect } from "../format.js";
+import { formatFused, formatInspect, formatFlows } from "../format.js";
 
 export const SEARCH_TOOL = "search";
 export const INDEX_TOOL = "index";
@@ -9,6 +9,7 @@ export const STATUS_TOOL = "status";
 export const DOCTOR_TOOL = "doctor";
 export const SYMBOLS_TOOL = "symbols";
 export const INSPECT_TOOL = "inspect";
+export const FLOWS_TOOL = "flows";
 
 export interface SearchParams {
   query: string;
@@ -79,6 +80,11 @@ export interface InspectParams {
   full?: boolean;
 }
 
+export interface FlowsParams {
+  repos?: string[];
+  limit?: number;
+}
+
 interface AnySchema {
   type: "object";
   properties: Record<string, unknown>;
@@ -144,6 +150,14 @@ const INSPECT_SCHEMA: AnySchema = {
   required: ["handles"],
 };
 
+const FLOWS_SCHEMA: AnySchema = {
+  type: "object",
+  properties: {
+    repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to scope. Omit to search all indexed repos." },
+    limit: { type: "number", description: "Max flows returned, highest-scoring first (default 20)." },
+  },
+};
+
 export interface ToolDef {
   name: string;
   description: string;
@@ -188,6 +202,12 @@ export const TOOLS: ToolDef[] = [
     inputSchema: INSPECT_SCHEMA,
     annotations: { title: "Batched handle inspect", readOnlyHint: true },
   },
+  {
+    name: FLOWS_TOOL,
+    description: "Cross-repo contract flows: routes (OpenAPI), RPC methods (.proto), GraphQL operations, and schema types declared in one repo and lexically referenced in another, ranked by how many repos a token spans. Use for 'where else is this route/RPC used' or 'what depends on this API' questions across a fleet. `declares` locations are the schema source; `uses` locations are a lexical proposal (a literal match on the route's static segments or an rpc/graphql leaf name in application code) — verify before treating one as a proven call site. Requires indexed .proto/.graphql/OpenAPI files; returns nothing otherwise.",
+    inputSchema: FLOWS_SCHEMA,
+    annotations: { title: "Cross-repo contract flows", readOnlyHint: true },
+  },
 ];
 
 export const INSTRUCTIONS = `Pick by question shape. Conceptual or cross-file: search. A symbol you can already name: symbols (no model load, cheapest). Exact literal string: grep. A known file: Read.
@@ -229,6 +249,10 @@ export function formatSearchResult(result: FusedResult): string {
 
 export function formatInspectResult(entries: InspectEntry[]): string {
   return formatInspect(entries);
+}
+
+export function formatFlowsResult(flows: Flow[]): string {
+  return formatFlows(flows);
 }
 
 export function formatStatusReport(r: StatusReport): string {

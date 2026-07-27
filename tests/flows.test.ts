@@ -1,0 +1,134 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Store } from "../src/storage/store.js";
+import { loadConfig } from "../src/config.js";
+import { Indexer } from "../src/indexer/indexer.js";
+import { assembleFlows, needlesFor } from "../src/search/flows.js";
+
+test("needlesFor splits a multi-param route into every static segment", () => {
+  assert.deepEqual(needlesFor("http_route", "GET /orgs/{}/repos/{}"), ["/orgs/", "/repos/"]);
+});
+
+test("needlesFor on a single-param route", () => {
+  assert.deepEqual(needlesFor("http_route", "GET /users/{}"), ["/users/"]);
+});
+
+test("needlesFor on a route with no method prefix", () => {
+  assert.deepEqual(needlesFor("http_route", "/users/{}"), ["/users/"]);
+});
+
+test("needlesFor on rpc/graphql tokens uses the leaf identifier", () => {
+  assert.deepEqual(needlesFor("rpc_method", "UserService.GetUser"), ["GetUser"]);
+  assert.deepEqual(needlesFor("graphql_op", "Query.user"), ["user"]);
+  assert.deepEqual(needlesFor("schema_ref", "User"), ["User"]);
+});
+
+// ---- end-to-end: real Store + Indexer, a genuine cross-repo scenario ------
+
+function tmpRepo(files: Record<string, string>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cs-flows-repo-"));
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content);
+  }
+  return dir;
+}
+
+function harness() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs-flows-data-"));
+  const cfg = loadConfig({ dataDir });
+  const store = new Store(path.join(dataDir, "seekr.db"));
+  const embedder = {
+    name: "stub",
+    model: "stub",
+    dimensions: async () => 4,
+    embed: async (texts: string[]) => texts.map(() => [0, 0, 0, 0]),
+  };
+  return { store, indexer: new Indexer(store, embedder, cfg) };
+}
+
+test("a route declared in one repo and referenced in another assembles into a cross-repo flow", async () => {
+  const server = tmpRepo({
+    "openapi.yaml": `openapi: 3.0.0\npaths:\n  /users/{id}:\n    get:\n      summary: get a user\n`,
+  });
+  const client = tmpRepo({
+    "api.ts": `export function getUser(id: string) {\n  return fetch("/users/" + id);\n}\n`,
+  });
+  const { store, indexer } = harness();
+  try {
+    await indexer.indexRepo(server, "server", undefined, { embed: false });
+    await indexer.indexRepo(client, "client", undefined, { embed: false });
+
+    const flows = assembleFlows(store);
+    assert.equal(flows.length, 1);
+    const flow = flows[0];
+    assert.equal(flow.handle, "GET /users/{}");
+    assert.equal(flow.kind, "http_route");
+    assert.deepEqual(flow.repos, ["client", "server"]);
+    assert.equal(flow.declares.length, 1);
+    assert.equal(flow.declares[0].repo, "server");
+    assert.equal(flow.declares[0].direction, "declares");
+    assert.equal(flow.uses.length, 1);
+    assert.equal(flow.uses[0].repo, "client");
+    assert.equal(flow.uses[0].relPath, "api.ts");
+    assert.equal(flow.uses[0].direction, "uses");
+    assert.ok(flow.uses[0].confidence < flow.declares[0].confidence, "an inferred use is less confident than a declaration");
+  } finally {
+    store.close();
+  }
+});
+
+test("a route declared but never referenced anywhere else produces no flow (single-repo)", async () => {
+  const server = tmpRepo({
+    "openapi.yaml": `openapi: 3.0.0\npaths:\n  /internal/health:\n    get:\n      summary: health check\n`,
+  });
+  const { store, indexer } = harness();
+  try {
+    await indexer.indexRepo(server, "server", undefined, { embed: false });
+    assert.deepEqual(assembleFlows(store), []);
+  } finally {
+    store.close();
+  }
+});
+
+test("assembleFlows scopes to the given repo names", async () => {
+  const server = tmpRepo({ "openapi.yaml": `openapi: 3.0.0\npaths:\n  /users/{id}:\n    get:\n      summary: get\n` });
+  const client = tmpRepo({ "api.ts": `export function getUser(id: string) {\n  return fetch("/users/" + id);\n}\n` });
+  const other = tmpRepo({ "unrelated.ts": `export const x = 1;\n` });
+  const { store, indexer } = harness();
+  try {
+    await indexer.indexRepo(server, "server", undefined, { embed: false });
+    await indexer.indexRepo(client, "client", undefined, { embed: false });
+    await indexer.indexRepo(other, "other", undefined, { embed: false });
+
+    assert.equal(assembleFlows(store, { repos: ["server", "client"] }).length, 1);
+    assert.equal(assembleFlows(store, { repos: ["other"] }).length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test("ranking: a route referenced from two client repos outranks one referenced from only one", async () => {
+  const server = tmpRepo({
+    "openapi.yaml": `openapi: 3.0.0\npaths:\n  /users/{id}:\n    get:\n      summary: get\n  /orders/{id}:\n    get:\n      summary: get\n`,
+  });
+  const clientA = tmpRepo({ "a.ts": `export function getUserA(id: string) {\n  return fetch("/users/" + id);\n}\n` });
+  const clientB = tmpRepo({ "b.ts": `export function getUserB(id: string) {\n  return fetch("/users/" + id);\n}\n` });
+  const { store, indexer } = harness();
+  try {
+    await indexer.indexRepo(server, "server", undefined, { embed: false });
+    await indexer.indexRepo(clientA, "clientA", undefined, { embed: false });
+    await indexer.indexRepo(clientB, "clientB", undefined, { embed: false });
+
+    const flows = assembleFlows(store);
+    assert.equal(flows.length, 1); // /orders/{id} has no referencing repo, stays single-repo
+    assert.equal(flows[0].handle, "GET /users/{}");
+    assert.deepEqual(flows[0].repos, ["clientA", "clientB", "server"]);
+  } finally {
+    store.close();
+  }
+});

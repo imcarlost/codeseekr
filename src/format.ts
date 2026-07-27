@@ -1,5 +1,6 @@
 import type { SearchResult, RepoResults } from "./index.js";
 import type { FusedResult, FusedBlock, FusedFileGroup, InspectEntry } from "./search/fused.js";
+import type { Flow, FlowMember } from "./search/flows.js";
 import { style, plain, GLYPH, type Styler } from "./ui/style.js";
 
 export interface FormatOptions {
@@ -120,6 +121,36 @@ function inspectSummary(entries: InspectEntry[]): string {
   for (const e of entries) counts.set(e.status, (counts.get(e.status) ?? 0) + 1);
   const parts = [...counts.entries()].map(([status, n]) => `${n} ${status}`);
   return `${entries.length} ${plural(entries.length, "handle")}: ${parts.join(", ")}`;
+}
+
+export const FLOWS_CONTRACT =
+  "Cross-repo flows: contract tokens (routes/RPCs/GraphQL ops/schema types) declared in one repo and referenced in another. `declares` locations are the schema source itself; `uses` locations are a LEXICAL match — application code containing the token's static segments, not a proven call site. distinctiveness-style caution applies: a use entry is a proposal to verify, not an established fact.";
+
+/** Render the ranked flow list: one section per flow, declares before uses, both sorted by repo then path. */
+export function formatFlows(flows: Flow[], opts: { color?: boolean } = {}): string {
+  if (flows.length === 0) return "No cross-repo flows found.";
+  const c = opts.color ? style : plain;
+  const head = [c.dim(FLOWS_CONTRACT), c.dim(`${flows.length} ${plural(flows.length, "flow")} found`)];
+  const sections = flows.map((f) => {
+    const lines = [
+      `${c.bold(f.handle)} ${c.dim(`[${f.kind}]`)}`,
+      c.dim(`spans: ${f.repos.join(", ")} · score ${f.score.toFixed(1)}`),
+    ];
+    if (f.declares.length > 0) {
+      lines.push(c.dim("declares:"));
+      for (const m of f.declares) lines.push(c.dim(`  ${GLYPH.arrow} ${memberLoc(m)}`));
+    }
+    if (f.uses.length > 0) {
+      lines.push(c.dim("uses (proposed):"));
+      for (const m of f.uses) lines.push(c.dim(`  ${GLYPH.arrow} ${memberLoc(m)}`));
+    }
+    return lines.join("\n");
+  });
+  return [head.join("\n"), ...sections].join("\n\n");
+}
+
+function memberLoc(m: FlowMember): string {
+  return `${m.repo}/${m.relPath}:${m.line}`;
 }
 
 /** Agent/pipe rendering: stable Markdown, the treat-as-Read output contract. */

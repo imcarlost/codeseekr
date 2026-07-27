@@ -3877,10 +3877,32 @@ var init_store = __esm({
         return Boolean(this.db.prepare("SELECT 1 FROM contract_edges LIMIT 1").get());
       }
       /**
-       * Distinct normalized tokens touched by more than one repo — the candidate
-       * cross-repo bridges flow assembly groups on. A token only one repo
-       * touches (e.g. purely internal routes) can never be a cross-repo flow, so
-       * excluding it here keeps flow assembly from scanning the whole table.
+       * Distinct normalized tokens with at least one DECLARES edge — the
+       * candidates flow assembly lazily checks for cross-repo usage. Uses that
+       * bare "at least one declaration" bar rather than requiring multiple repos
+       * IN THIS TABLE, because the "uses" side is never persisted here (flows.ts
+       * computes it fresh, per candidate, via a lexical scan) — only the
+       * "declares" side ever lands in `contract_edges`, so most real flows would
+       * never surface if this required multi-repo overlap within the table
+       * itself. See `getCrossRepoContractTokens` for that narrower query, still
+       * correct for the rarer case of a spec literally declared in more than
+       * one repo.
+       */
+      getDeclaredContractTokens(repoIds) {
+        const where = ["direction = 'declares'"];
+        const params = [];
+        if (repoIds && repoIds.length) {
+          where.push(`repo_id IN (${repoIds.map(() => "?").join(",")})`);
+          params.push(...repoIds);
+        }
+        const rows = this.db.prepare(`SELECT DISTINCT normalized_token AS token FROM contract_edges WHERE ${where.join(" AND ")}`).all(...params);
+        return rows.map((r) => r.token);
+      }
+      /**
+       * Distinct normalized tokens touched by more than one repo, counting ONLY
+       * rows actually present in `contract_edges` (declares — the pipeline never
+       * writes "uses" rows here). Rarely what flow assembly wants; see
+       * `getDeclaredContractTokens`.
        */
       getCrossRepoContractTokens(repoIds) {
         const where = repoIds && repoIds.length ? `WHERE repo_id IN (${repoIds.map(() => "?").join(",")})` : "";
@@ -4015,6 +4037,42 @@ var init_store = __esm({
           kind: row.kind,
           content: row.content
         };
+      }
+      /**
+       * Chunks whose content contains every string in `needles` as a literal,
+       * case-sensitive substring. Backs the lexical "uses" side of contract-edge
+       * flow assembly (Phase 5): a chunk mentioning a declared route's static
+       * segments (or an rpc/graphql leaf name) is a PROPOSED reference, not a
+       * proven one — the caller decides how much to trust it (see flows.ts's
+       * confidence tagging).
+       *
+       * FTS-prefiltered on the single longest alnum token per needle (cheap,
+       * over-broad on purpose) before the exact substring check, so this stays
+       * fast on a large index instead of scanning every chunk's content — the
+       * same two-stage shape `bm25Search` already uses, just with a literal
+       * verify pass instead of a relevance rank.
+       */
+      findChunksContainingAll(needles, opts) {
+        if (needles.length === 0) return [];
+        const tokens = needles.map((n) => {
+          const matches = n.match(/[\p{L}\p{N}_]{2,}/gu) ?? [];
+          return matches.sort((a, b) => b.length - a.length)[0];
+        }).filter((t) => Boolean(t));
+        if (tokens.length === 0) return [];
+        const match = tokens.map((t) => `"${t}"*`).join(" AND ");
+        const scopeClause = opts.repoIds && opts.repoIds.length ? ` AND c.repo_id IN (${opts.repoIds.map(() => "?").join(",")})` : "";
+        let rows;
+        try {
+          rows = this.db.prepare(
+            `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM fts_chunks f
+           JOIN chunks c ON c.id = f.rowid JOIN repos r ON r.id = c.repo_id
+           WHERE fts_chunks MATCH ?${scopeClause}
+           LIMIT ?`
+          ).all(match, ...opts.repoIds ?? [], Math.max(opts.limit * 5, 100));
+        } catch {
+          return [];
+        }
+        return rows.filter((r) => needles.every((n) => r.content.includes(n))).slice(0, opts.limit).map((row) => this.rowToStoredChunk(row));
       }
       stats() {
         const count = (t) => this.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n;
@@ -7041,6 +7099,88 @@ var init_fused = __esm({
   }
 });
 
+// src/search/flows.ts
+function needlesFor(kind, normalizedToken) {
+  if (kind === "http_route") {
+    const spaceIdx = normalizedToken.indexOf(" ");
+    const hasMethod = spaceIdx > 0 && /^[A-Z]+$/.test(normalizedToken.slice(0, spaceIdx));
+    const routePath = hasMethod ? normalizedToken.slice(spaceIdx + 1) : normalizedToken;
+    return routePath.split("{}").map((s) => s.trim()).filter((s) => s.length > 1 && s !== "/");
+  }
+  const leaf = normalizedToken.split(".").pop() ?? normalizedToken;
+  return [leaf];
+}
+function scoreFlow(repos2, declares, uses) {
+  const declareStrength = declares.reduce((s, d) => s + d.confidence, 0) * 2;
+  const useStrength = uses.reduce((s, u) => s + u.confidence, 0);
+  return repos2.size * 10 + declareStrength + useStrength;
+}
+function assembleFlows(store, opts = {}) {
+  const repoIds = resolveRepoIds(store, opts.repos);
+  if (repoIds && repoIds.length === 0) return [];
+  const tokens = store.getDeclaredContractTokens(repoIds).slice(0, DEFAULT_TOKEN_BUDGET);
+  const flows = [];
+  for (const token of tokens) {
+    const edges = store.getContractEdgesByToken(token, repoIds);
+    const declared = edges.filter((e) => e.direction === "declares");
+    if (declared.length === 0) continue;
+    const kind = declared[0].kind;
+    const declares = declared.map((d) => ({
+      repo: d.repoName,
+      relPath: d.relPath,
+      absPath: d.absPath,
+      line: d.line,
+      kind: d.kind,
+      direction: d.direction,
+      rawToken: d.rawToken,
+      confidence: d.confidence
+    }));
+    const declaredLocations = new Set(declared.map((d) => `${d.repoId}:${d.relPath}`));
+    const needles = needlesFor(kind, token);
+    const candidates = needles.length > 0 ? store.findChunksContainingAll(needles, { repoIds, limit: USES_FETCH_LIMIT }) : [];
+    const uses = candidates.filter((c) => !declaredLocations.has(`${c.repoId}:${c.relPath}`)).map((c) => ({
+      repo: c.repoName,
+      relPath: c.relPath,
+      absPath: c.absPath,
+      line: c.startLine,
+      kind,
+      direction: "uses",
+      rawToken: token,
+      confidence: USES_CONFIDENCE
+    }));
+    const repos2 = /* @__PURE__ */ new Set([...declares.map((d) => d.repo), ...uses.map((u) => u.repo)]);
+    if (repos2.size < 2) continue;
+    flows.push({
+      handle: token,
+      kind,
+      repos: [...repos2].sort(),
+      declares,
+      uses,
+      score: scoreFlow(repos2, declares, uses)
+    });
+  }
+  flows.sort((a, b) => b.score - a.score || a.handle.localeCompare(b.handle));
+  return flows.slice(0, opts.limit ?? 20);
+}
+function resolveRepoIds(store, names) {
+  if (!names || names.length === 0) return void 0;
+  const repos2 = [];
+  for (const name of names) {
+    const repo = store.getRepoByName(name) ?? store.getRepoByPath(name);
+    if (repo) repos2.push(repo);
+  }
+  return repos2.map((r) => r.id);
+}
+var USES_CONFIDENCE, USES_FETCH_LIMIT, DEFAULT_TOKEN_BUDGET;
+var init_flows = __esm({
+  "src/search/flows.ts"() {
+    "use strict";
+    USES_CONFIDENCE = 0.4;
+    USES_FETCH_LIMIT = 20;
+    DEFAULT_TOKEN_BUDGET = 50;
+  }
+});
+
 // src/types.ts
 var init_types = __esm({
   "src/types.ts"() {
@@ -7063,6 +7203,7 @@ var init_src = __esm({
     init_indexer();
     init_hybrid();
     init_fused();
+    init_flows();
     init_warmSocket();
     init_types();
     init_config();
@@ -7161,6 +7302,14 @@ var init_src = __esm({
       /** Batched follow-up on handles minted by a `preview` search (or any full block's own handle). */
       inspect(handles, options) {
         return inspectHandles(this.store, this.config, handles, options);
+      }
+      /**
+       * Cross-repo contract flows (Phase 5): routes/RPCs/GraphQL ops/schema types
+       * declared in one repo and lexically referenced in another, ranked by repo
+       * breadth. Read-only, no model load.
+       */
+      flows(options) {
+        return assembleFlows(this.store, options);
       }
       /** Structural symbol listing (no model load). Pattern: exact leaf/namePath; contains % = SQL LIKE. */
       symbols(pattern, opts = {}) {
@@ -7492,6 +7641,30 @@ function inspectSummary(entries) {
   const parts = [...counts.entries()].map(([status, n]) => `${n} ${status}`);
   return `${entries.length} ${plural(entries.length, "handle")}: ${parts.join(", ")}`;
 }
+function formatFlows(flows, opts = {}) {
+  if (flows.length === 0) return "No cross-repo flows found.";
+  const c = opts.color ? style : plain;
+  const head = [c.dim(FLOWS_CONTRACT), c.dim(`${flows.length} ${plural(flows.length, "flow")} found`)];
+  const sections = flows.map((f) => {
+    const lines = [
+      `${c.bold(f.handle)} ${c.dim(`[${f.kind}]`)}`,
+      c.dim(`spans: ${f.repos.join(", ")} \xB7 score ${f.score.toFixed(1)}`)
+    ];
+    if (f.declares.length > 0) {
+      lines.push(c.dim("declares:"));
+      for (const m of f.declares) lines.push(c.dim(`  ${GLYPH.arrow} ${memberLoc(m)}`));
+    }
+    if (f.uses.length > 0) {
+      lines.push(c.dim("uses (proposed):"));
+      for (const m of f.uses) lines.push(c.dim(`  ${GLYPH.arrow} ${memberLoc(m)}`));
+    }
+    return lines.join("\n");
+  });
+  return [head.join("\n"), ...sections].join("\n\n");
+}
+function memberLoc(m) {
+  return `${m.repo}/${m.relPath}:${m.line}`;
+}
 function formatFusedPlain(res) {
   const c = plain;
   const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
@@ -7643,10 +7816,12 @@ function numberedBody(body, startLine, c) {
 function plural(n, word) {
   return n === 1 ? word : `${word}s`;
 }
+var FLOWS_CONTRACT;
 var init_format = __esm({
   "src/format.ts"() {
     "use strict";
     init_style();
+    FLOWS_CONTRACT = "Cross-repo flows: contract tokens (routes/RPCs/GraphQL ops/schema types) declared in one repo and referenced in another. `declares` locations are the schema source itself; `uses` locations are a LEXICAL match \u2014 application code containing the token's static segments, not a proven call site. distinctiveness-style caution applies: a use entry is a proposal to verify, not an established fact.";
   }
 });
 
@@ -7668,6 +7843,9 @@ function formatSearchResult(result) {
 }
 function formatInspectResult(entries) {
   return formatInspect(entries);
+}
+function formatFlowsResult(flows) {
+  return formatFlows(flows);
 }
 function formatStatusReport(r) {
   const lines = [];
@@ -7720,7 +7898,7 @@ function normalizeExts(raw) {
   }
   return exts.size > 0 ? exts : void 0;
 }
-var SEARCH_TOOL, INDEX_TOOL, STATUS_TOOL, DOCTOR_TOOL, SYMBOLS_TOOL, INSPECT_TOOL, MAX_LIMIT, REMOVED_SEARCH_PARAMS, SEARCH_SCHEMA, INDEX_SCHEMA, STATUS_SCHEMA, DOCTOR_SCHEMA, SYMBOLS_SCHEMA, INSPECT_SCHEMA, TOOLS, INSTRUCTIONS;
+var SEARCH_TOOL, INDEX_TOOL, STATUS_TOOL, DOCTOR_TOOL, SYMBOLS_TOOL, INSPECT_TOOL, FLOWS_TOOL, MAX_LIMIT, REMOVED_SEARCH_PARAMS, SEARCH_SCHEMA, INDEX_SCHEMA, STATUS_SCHEMA, DOCTOR_SCHEMA, SYMBOLS_SCHEMA, INSPECT_SCHEMA, FLOWS_SCHEMA, TOOLS, INSTRUCTIONS;
 var init_tools = __esm({
   "src/mcp/tools.ts"() {
     "use strict";
@@ -7731,6 +7909,7 @@ var init_tools = __esm({
     DOCTOR_TOOL = "doctor";
     SYMBOLS_TOOL = "symbols";
     INSPECT_TOOL = "inspect";
+    FLOWS_TOOL = "flows";
     MAX_LIMIT = 25;
     REMOVED_SEARCH_PARAMS = {
       queries: "queries[] was removed in 0.13.0. It fused every phrasing into one ranked pool, so a multi-facet call spent most of its budget on dilution. Ask ONE question per search instead: the answer is assembled by walking the call graph out from the match, so the related machinery comes back on its own. Unrelated topics are separate calls; to widen a single question raise depth (default 2, 3 for blast radius)."
@@ -7788,6 +7967,13 @@ var init_tools = __esm({
       },
       required: ["handles"]
     };
+    FLOWS_SCHEMA = {
+      type: "object",
+      properties: {
+        repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to scope. Omit to search all indexed repos." },
+        limit: { type: "number", description: "Max flows returned, highest-scoring first (default 20)." }
+      }
+    };
     TOOLS = [
       {
         name: SEARCH_TOOL,
@@ -7824,6 +8010,12 @@ var init_tools = __esm({
         description: "Batched follow-up on handles from search(detail=preview): resolves each independently and returns the full block (source + 1-hop graph) search would have shown for it, in one round trip instead of one call per handle. A handle that no longer resolves doesn't fail the batch \u2014 its entry reports moved/changed/gone instead of a block.",
         inputSchema: INSPECT_SCHEMA,
         annotations: { title: "Batched handle inspect", readOnlyHint: true }
+      },
+      {
+        name: FLOWS_TOOL,
+        description: "Cross-repo contract flows: routes (OpenAPI), RPC methods (.proto), GraphQL operations, and schema types declared in one repo and lexically referenced in another, ranked by how many repos a token spans. Use for 'where else is this route/RPC used' or 'what depends on this API' questions across a fleet. `declares` locations are the schema source; `uses` locations are a lexical proposal (a literal match on the route's static segments or an rpc/graphql leaf name in application code) \u2014 verify before treating one as a proven call site. Requires indexed .proto/.graphql/OpenAPI files; returns nothing otherwise.",
+        inputSchema: FLOWS_SCHEMA,
+        annotations: { title: "Cross-repo contract flows", readOnlyHint: true }
       }
     ];
     INSTRUCTIONS = `Pick by question shape. Conceptual or cross-file: search. A symbol you can already name: symbols (no model load, cheapest). Exact literal string: grep. A known file: Read.
@@ -24439,6 +24631,13 @@ function createServer2(seekr) {
             return textContent(formatInspectResult(entries));
           });
         }
+        case FLOWS_TOOL: {
+          const p = args;
+          return queue.enqueue(async () => {
+            const flows = s.flows({ repos: p.repos, limit: p.limit });
+            return textContent(formatFlowsResult(flows));
+          });
+        }
         default:
           return errorContent(`Unknown tool: ${name}`);
       }
@@ -24906,6 +25105,17 @@ program2.command("inspect").description("Batched follow-up on handles from `sear
   try {
     const entries = seekr.inspect(handles, { full: opts.full });
     console.log(formatInspect(entries, { color: supportsColor(process.stdout) }));
+  } catch (err) {
+    fail(err.message);
+  } finally {
+    seekr.close();
+  }
+});
+program2.command("flows").description("Cross-repo contract flows: routes/RPCs/GraphQL ops/schema types declared in one repo (an OpenAPI spec, a .proto service, a GraphQL schema) and lexically referenced in another, ranked by how many repos a token spans. `uses` locations are a proposal (a literal match on the route's static segments or an rpc/graphql leaf name), not a proven call site.").option("-r, --repo <names...>", "restrict to these repo names").option("-k, --limit <n>", "max flows returned, highest-scoring first", (v) => parseInt(v, 10), 20).action(async (opts) => {
+  const seekr = makeCodeseekr();
+  try {
+    const flows = seekr.flows({ repos: opts.repo, limit: opts.limit });
+    console.log(formatFlows(flows, { color: supportsColor(process.stdout) }));
   } catch (err) {
     fail(err.message);
   } finally {
