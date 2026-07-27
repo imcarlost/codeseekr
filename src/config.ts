@@ -45,6 +45,14 @@ const DEFAULTS: CodeseekrConfig = {
     docPenalty: 0.55,
     testPenalty: 0.4,
     maxBlockLines: 80,
+    distinctiveness: {
+      estimator: "sample-tail",
+      sampleSize: 512,
+      // Percentile-space cutoffs: top 5% of the null distribution reads
+      // "high", top 30% "medium", the rest "low".
+      thresholds: { high: 0.95, medium: 0.7 },
+      fullScanLimit: 50_000,
+    },
     telemetry: {
       enabled: false,
       interleaveProb: 0.1,

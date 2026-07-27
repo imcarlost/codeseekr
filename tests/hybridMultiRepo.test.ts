@@ -60,6 +60,7 @@ function makeSearcher(): HybridSearch {
         .map((chunkId) => ({ chunkId, distance: 0.1 })),
     bm25Search: () => [], // dense-only keeps ranking deterministic
     getChunks: (ids: number[]) => new Map(ids.map((id) => [id, CATALOG.get(id)!]).filter(([, c]) => c)),
+    getVectorSampleIds: () => undefined, // no null sample — distinctiveness stays unset
     listRepos: () => REPOS,
     getRepoByName: (name: string) => REPOS.find((r) => r.name === name),
     getRepoByPath: (path: string) => REPOS.find((r) => r.path === path),
@@ -145,6 +146,7 @@ function makeModeSearcher() {
       return IOS_IDS.slice(0, k).map((chunkId) => ({ chunkId, score: 1 }));
     },
     getChunks: (ids: number[]) => new Map(ids.map((id) => [id, CATALOG.get(id)!]).filter(([, c]) => c)),
+    getVectorSampleIds: () => undefined, // no null sample — distinctiveness stays unset
     listRepos: () => REPOS,
     getRepoByName: (name: string) => REPOS.find((r) => r.name === name),
     getRepoByPath: (path: string) => REPOS.find((r) => r.path === path),

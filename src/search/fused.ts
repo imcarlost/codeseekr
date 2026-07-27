@@ -5,6 +5,7 @@ import type { HybridSearch, SearchMode } from "./hybrid.js";
 import { resolveCallee } from "./resolve.js";
 import { pathClass } from "./pathClass.js";
 import { traverse, type GraphNode, type Provenance, type Seed } from "./traverse.js";
+import { bandFor, type Band, type BandThresholds } from "./calibrate.js";
 
 export type { Provenance } from "./traverse.js";
 
@@ -97,6 +98,14 @@ export interface FusedBlock {
   score: number;
   /** Call-graph distance from the nearest retrieval seed. 0 = the seed itself. */
   hop: number;
+  /**
+   * How unusual this seed's dense-arm similarity is against the background
+   * null (0-1). Not a probability of relevance — see search/calibrate.ts.
+   * Only ever present on hop-0 blocks (retrieval seeds); traversed symbols
+   * were never scored against a query, so there is nothing to band.
+   */
+  distinctiveness?: number;
+  band?: Band;
   /** Distinct seeds that route through this symbol (the convergence signal). */
   reachedBy: number;
   /** The edges that pulled this symbol in. Empty on seeds. */
@@ -257,7 +266,7 @@ export async function fusedSearch(
 
   const groups = new Map<string, FusedFileGroup>();
   for (const node of nodes) {
-    const block = buildBlock(store, node, caps, withBody.has(node.key));
+    const block = buildBlock(store, node, caps, withBody.has(node.key), cfg.search.distinctiveness.thresholds);
     const gk = `${node.repoId} ${node.relPath}`;
     let group = groups.get(gk);
     if (!group) {
@@ -326,6 +335,7 @@ function buildBlock(
   node: GraphNode,
   caps: BlockCaps,
   sourced: boolean,
+  distinctivenessThresholds: BandThresholds,
 ): FusedBlock {
   const { startLine, endLine: symbolEndLine, relPath, repoId } = node;
   const symbolPath = node.symbol?.namePath ?? node.seedHit?.symbol;
@@ -355,6 +365,11 @@ function buildBlock(
   };
   if (read) block.body = read.body;
   if (read?.truncated) block.truncated = read.truncated;
+
+  if (node.hop === 0 && node.seedHit?.distinctiveness !== undefined) {
+    block.distinctiveness = node.seedHit.distinctiveness;
+    block.band = bandFor(node.seedHit.distinctiveness, distinctivenessThresholds);
+  }
 
   const leaf = symbolPath?.split(".").pop();
   if (!leaf) return block; // gap/plaintext block — no graph to attach

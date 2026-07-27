@@ -225,6 +225,30 @@ export interface CodeseekrConfig {
      */
     maxBlockLines: number;
     /**
+     * The per-result distinctiveness signal (how unusual a hit's similarity is
+     * against a per-query null, banded high/medium/low). Not a probability of
+     * relevance — see search/calibrate.ts. Suppressed automatically wherever
+     * there's no null to compute against: keyword-only search, or before the
+     * background vector sample exists.
+     */
+    distinctiveness: {
+      /**
+       * "sample-tail": percentile rank against the fixed background sample
+       * (cheap, always available, resolution-limited by the sample size).
+       * "local-fdr": Efron's two-groups posterior over the full in-scope
+       * corpus (higher resolution, costs a corpus scan, falls back to
+       * sample-tail automatically when its own estimate is unstable or the
+       * corpus exceeds fullScanLimit).
+       */
+      estimator: "sample-tail" | "local-fdr";
+      /** Background null-sample size (Store.ensureVectorSample). */
+      sampleSize: number;
+      /** Band cutoffs on the [0,1] distinctiveness score. */
+      thresholds: { high: number; medium: number };
+      /** Corpus points local-fdr will score before falling back to sample-tail. */
+      fullScanLimit: number;
+    };
+    /**
      * Local, opt-in search telemetry (off by default). When enabled, every
      * search/inspect call appends one JSONL record under `<dataDir>/telemetry.jsonl`
      * (query text, mode, repos, per-result features and displayed rank). Exists

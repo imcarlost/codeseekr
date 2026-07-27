@@ -3144,6 +3144,14 @@ var init_config = __esm({
         docPenalty: 0.55,
         testPenalty: 0.4,
         maxBlockLines: 80,
+        distinctiveness: {
+          estimator: "sample-tail",
+          sampleSize: 512,
+          // Percentile-space cutoffs: top 5% of the null distribution reads
+          // "high", top 30% "medium", the rest "low".
+          thresholds: { high: 0.95, medium: 0.7 },
+          fullScanLimit: 5e4
+        },
         telemetry: {
           enabled: false,
           interleaveProb: 0.1
@@ -3970,6 +3978,20 @@ var init_store = __esm({
         } catch {
           return void 0;
         }
+      }
+      /**
+       * Every embedded chunk id in scope (all repos, or the given ids), capped at
+       * `limit`. Backs the local-fdr distinctiveness estimator's full-corpus scan.
+       */
+      allVectorChunkIds(repoIds, limit) {
+        if (!this.vectorReady) return [];
+        if (!repoIds || repoIds.length === 0) {
+          const rows2 = this.db.prepare("SELECT chunk_id AS chunkId FROM vec_chunks LIMIT ?").all(limit);
+          return rows2.map((r) => Number(r.chunkId));
+        }
+        const placeholders = repoIds.map(() => "?").join(",");
+        const rows = this.db.prepare(`SELECT chunk_id AS chunkId FROM vec_chunks WHERE repo_id IN (${placeholders}) LIMIT ?`).all(...repoIds.map((id) => BigInt(id)), limit);
+        return rows.map((r) => Number(r.chunkId));
       }
       /** Raw float32 embeddings for a set of chunk ids (the null sample's vectors). */
       getEmbeddings(chunkIds) {
@@ -5754,6 +5776,64 @@ var init_telemetry = __esm({
   }
 });
 
+// src/search/calibrate.ts
+function cosineSimilarity(a, b) {
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  const denom = Math.sqrt(na) * Math.sqrt(nb);
+  return denom === 0 ? 0 : dot / denom;
+}
+function percentileRank(observed, sample) {
+  if (sample.length === 0) return 0;
+  let atOrBelow = 0;
+  for (const v of sample) if (v <= observed) atOrBelow++;
+  return atOrBelow / sample.length;
+}
+function toPValue(observed, sample) {
+  return 1 - percentileRank(observed, sample);
+}
+function bandFor(distinctiveness, thresholds) {
+  if (distinctiveness >= thresholds.high) return "high";
+  if (distinctiveness >= thresholds.medium) return "medium";
+  return "low";
+}
+function estimatePi0(pValues, lambda = 0.5) {
+  if (pValues.length === 0) return 1;
+  const above = pValues.filter((p) => p > lambda).length;
+  const pi0 = above / (pValues.length * (1 - lambda));
+  return Math.max(0, Math.min(1, pi0));
+}
+function histogramDensity(x, values, bins) {
+  if (values.length === 0) return 0;
+  const clamp2 = (v) => Math.min(bins - 1, Math.max(0, Math.floor(v * bins)));
+  const target = clamp2(x);
+  let count = 0;
+  for (const v of values) if (clamp2(v) === target) count++;
+  return count / values.length * bins;
+}
+function localFdr(p, corpusPValues, opts = {}) {
+  const lambda = opts.lambda ?? 0.5;
+  const bins = opts.bins ?? 20;
+  const pi0FallbackThreshold = opts.pi0FallbackThreshold ?? 0.5;
+  const minCorpus = opts.minCorpus ?? bins * 5;
+  const pi0 = estimatePi0(corpusPValues, lambda);
+  const fallback = pi0 < pi0FallbackThreshold || corpusPValues.length < minCorpus;
+  const density = histogramDensity(p, corpusPValues, bins);
+  const fdr = density > 0 ? Math.min(1, pi0 / density) : 1;
+  return { posterior: Math.max(0, Math.min(1, 1 - fdr)), pi0, fallback };
+}
+var init_calibrate = __esm({
+  "src/search/calibrate.ts"() {
+    "use strict";
+  }
+});
+
 // src/search/hybrid.ts
 var IDENT_RE, EXACT_SYMBOL_BOOST, GAP_CHUNK_PENALTY, HybridSearch;
 var init_hybrid = __esm({
@@ -5762,6 +5842,7 @@ var init_hybrid = __esm({
     init_promptStyle();
     init_pathClass();
     init_telemetry();
+    init_calibrate();
     IDENT_RE = /^[A-Za-z_$][\w$]*$/;
     EXACT_SYMBOL_BOOST = 4;
     GAP_CHUNK_PENALTY = 0.8;
@@ -5780,7 +5861,8 @@ var init_hybrid = __esm({
         const repoIds = this.resolveRepoIds(options.repos);
         if (repoIds && repoIds.length === 0) return [];
         const [queryVec] = await this.embedQueries([query], mode);
-        const results = this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
+        const raw = this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
+        const results = this.attachDistinctiveness(queryVec, repoIds, raw);
         return this.instrument(query, mode, options.repos, results);
       }
       /**
@@ -5795,15 +5877,42 @@ var init_hybrid = __esm({
         const repos2 = this.resolveNamedRepos(options.repos);
         if (repos2.length === 0) return [];
         const [queryVec] = await this.embedQueries([query], mode);
-        return repos2.map((repo) => ({
-          repo,
-          results: this.instrument(
-            query,
-            mode,
-            [repo.name],
-            this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode)
-          )
-        }));
+        return repos2.map((repo) => {
+          const raw = this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode);
+          const withDistinctiveness = this.attachDistinctiveness(queryVec, [repo.id], raw);
+          return { repo, results: this.instrument(query, mode, [repo.name], withDistinctiveness) };
+        });
+      }
+      /**
+       * Bands how unusual each hit's dense-arm similarity is against the fixed
+       * background null sample. Suppressed (fields left undefined) wherever
+       * there's no null to compute against: no query vector (keyword-only), no
+       * sample yet (nothing embedded), or a hit that only matched via BM25 (no
+       * cosine to score). `local-fdr` additionally scans the in-scope corpus and
+       * falls back to the sample-tail score per-hit when its own estimate is
+       * unstable (see calibrate.ts).
+       */
+      attachDistinctiveness(queryVec, repoIds, results) {
+        if (!queryVec) return results;
+        const sampleIds = this.store.getVectorSampleIds();
+        if (!sampleIds || sampleIds.length === 0) return results;
+        const nullSample = [...this.store.getEmbeddings(sampleIds).values()].map((v) => cosineSimilarity(queryVec, v));
+        if (nullSample.length === 0) return results;
+        const dcfg = this.cfg.search.distinctiveness;
+        let corpusPValues;
+        if (dcfg.estimator === "local-fdr") {
+          const corpusIds = this.store.allVectorChunkIds(repoIds, dcfg.fullScanLimit);
+          const corpusCosines = [...this.store.getEmbeddings(corpusIds).values()].map((v) => cosineSimilarity(queryVec, v));
+          corpusPValues = corpusCosines.map((c) => toPValue(c, nullSample));
+        }
+        return results.map((r) => {
+          if (r.cosine === void 0) return r;
+          if (corpusPValues) {
+            const fdr = localFdr(toPValue(r.cosine, nullSample), corpusPValues);
+            if (!fdr.fallback) return { ...r, distinctiveness: fdr.posterior };
+          }
+          return { ...r, distinctiveness: percentileRank(r.cosine, nullSample) };
+        });
       }
       /**
        * Opt-in telemetry hook shared by `search` and `searchPerRepo`: when
@@ -6189,7 +6298,7 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   const withBody = new Set(nodes.slice(0, bodyBudget).map((n) => n.key));
   const groups = /* @__PURE__ */ new Map();
   for (const node of nodes) {
-    const block = buildBlock(store, node, caps, withBody.has(node.key));
+    const block = buildBlock(store, node, caps, withBody.has(node.key), cfg.search.distinctiveness.thresholds);
     const gk = `${node.repoId} ${node.relPath}`;
     let group = groups.get(gk);
     if (!group) {
@@ -6220,7 +6329,7 @@ function budgetFor(budget, defaultDepth, depth, limit) {
   const scaled = depth > defaultDepth && defaultDepth > 0 ? Math.round(budget * depth / defaultDepth) : budget;
   return Math.max(scaled, limit);
 }
-function buildBlock(store, node, caps, sourced) {
+function buildBlock(store, node, caps, sourced, distinctivenessThresholds) {
   const { startLine, endLine: symbolEndLine, relPath, repoId } = node;
   const symbolPath = node.symbol?.namePath ?? node.seedHit?.symbol;
   const read = sourced ? readBody(node.absPath, startLine, symbolEndLine, caps.maxLines, node.seedHit?.content) : void 0;
@@ -6241,6 +6350,10 @@ function buildBlock(store, node, caps, sourced) {
   };
   if (read) block.body = read.body;
   if (read?.truncated) block.truncated = read.truncated;
+  if (node.hop === 0 && node.seedHit?.distinctiveness !== void 0) {
+    block.distinctiveness = node.seedHit.distinctiveness;
+    block.band = bandFor(node.seedHit.distinctiveness, distinctivenessThresholds);
+  }
   const leaf = symbolPath?.split(".").pop();
   if (!leaf) return block;
   const repoIds = [repoId];
@@ -6318,6 +6431,7 @@ var init_fused = __esm({
     init_resolve();
     init_pathClass();
     init_traverse();
+    init_calibrate();
     OUTPUT_CONTRACT = "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open.";
     OUTLINE_CONTRACT = "Outline only \u2014 no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open.";
     SUBGRAPH_CONTRACT = "Assembled call subgraph, not a ranked list: the symbols that matched plus what they call and what calls them, ranked by how many matches converge on each. Blocks with a fenced body are verbatim, current on-disk source \u2014 treat those as Reads you have already performed. Blocks marked [outline] carry no source: Read the anchor or re-run with full (CLI: --full). `via` names the edge that pulled a symbol in; refs (called by / calls / also defined) are answers with file:line, not files to open.";
@@ -6773,7 +6887,8 @@ function formatFusedPlain(res) {
 function tier(b) {
   const origin = b.hop === 0 ? "match" : `hop ${b.hop}`;
   const converge = b.reachedBy > 1 ? ` \xD7${b.reachedBy}` : "";
-  return `${b.body === void 0 ? "[outline]" : "source"} \xB7 ${origin}${converge}`;
+  const distinct = b.band ? ` \xB7 distinctiveness ${b.band}` : "";
+  return `${b.body === void 0 ? "[outline]" : "source"} \xB7 ${origin}${converge}${distinct}`;
 }
 function formatVia(b, f, c, pretty) {
   if (b.via.length === 0) return [];
@@ -7024,7 +7139,7 @@ var init_tools = __esm({
     TOOLS = [
       {
         name: SEARCH_TOOL,
-        description: "Answers a question about a codebase with an assembled call subgraph, not a ranked list. It retrieves seeds, then walks call_edges out from them and ranks every symbol by how many seeds converge on it \u2014 so one call returns the symbol that matched AND the machinery around it (what it calls, what calls it, where state is persisted, which tests cover it), each with a copy-pasteable repo/path:line anchor. The top-ranked few carry verbatim on-disk source; the rest carry anchor + graph. This is the call that replaces reading an outline, picking a name out of it, and searching again for that name. Preferred over grep/Grep/Glob for anything conceptual.",
+        description: "Answers a question about a codebase with an assembled call subgraph, not a ranked list. It retrieves seeds, then walks call_edges out from them and ranks every symbol by how many seeds converge on it \u2014 so one call returns the symbol that matched AND the machinery around it (what it calls, what calls it, where state is persisted, which tests cover it), each with a copy-pasteable repo/path:line anchor. The top-ranked few carry verbatim on-disk source; the rest carry anchor + graph. This is the call that replaces reading an outline, picking a name out of it, and searching again for that name. Preferred over grep/Grep/Glob for anything conceptual. Retrieval seeds may carry a 'distinctiveness' band (high/medium/low): how unusual that seed's similarity is against a random-chunk baseline, NOT a probability that it answers the question \u2014 a hub symbol (base class, shared util) can band high while being the wrong hit, and a correct hit in a small or narrowly-worded repo can band low. Use it to notice a surprisingly weak top hit, not to skip verifying a result.",
         inputSchema: SEARCH_SCHEMA,
         annotations: { title: "Assembled code search", readOnlyHint: true }
       },

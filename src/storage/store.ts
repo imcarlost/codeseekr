@@ -1072,6 +1072,25 @@ export class Store {
     }
   }
 
+  /**
+   * Every embedded chunk id in scope (all repos, or the given ids), capped at
+   * `limit`. Backs the local-fdr distinctiveness estimator's full-corpus scan.
+   */
+  allVectorChunkIds(repoIds: number[] | undefined, limit: number): number[] {
+    if (!this.vectorReady) return [];
+    if (!repoIds || repoIds.length === 0) {
+      const rows = this.db.prepare("SELECT chunk_id AS chunkId FROM vec_chunks LIMIT ?").all(limit) as {
+        chunkId: bigint | number;
+      }[];
+      return rows.map((r) => Number(r.chunkId));
+    }
+    const placeholders = repoIds.map(() => "?").join(",");
+    const rows = this.db
+      .prepare(`SELECT chunk_id AS chunkId FROM vec_chunks WHERE repo_id IN (${placeholders}) LIMIT ?`)
+      .all(...repoIds.map((id) => BigInt(id)), limit) as { chunkId: bigint | number }[];
+    return rows.map((r) => Number(r.chunkId));
+  }
+
   /** Raw float32 embeddings for a set of chunk ids (the null sample's vectors). */
   getEmbeddings(chunkIds: number[]): Map<number, number[]> {
     const out = new Map<number, number[]>();

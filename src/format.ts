@@ -117,7 +117,11 @@ function formatFusedPlain(res: FusedResult): string {
 function tier(b: FusedBlock): string {
   const origin = b.hop === 0 ? "match" : `hop ${b.hop}`;
   const converge = b.reachedBy > 1 ? ` ×${b.reachedBy}` : "";
-  return `${b.body === undefined ? "[outline]" : "source"} · ${origin}${converge}`;
+  // distinctiveness bands how unusual this seed's similarity is against a
+  // random-chunk baseline — not a probability of relevance, so it's labeled
+  // "distinctiveness", never "confidence" or "%".
+  const distinct = b.band ? ` · distinctiveness ${b.band}` : "";
+  return `${b.body === undefined ? "[outline]" : "source"} · ${origin}${converge}${distinct}`;
 }
 
 /**

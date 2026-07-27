@@ -3,6 +3,7 @@ import type { Store } from "../storage/store.js";
 import { resolvePromptStyle, formatQueryText } from "../embedding/promptStyle.js";
 import { pathWeight } from "./pathClass.js";
 import { logSearch, interleave } from "../telemetry.js";
+import { cosineSimilarity, percentileRank, toPValue, localFdr } from "./calibrate.js";
 
 /**
  * Which retrievers to run. `hybrid` (default) fuses both arms via RRF;
@@ -55,7 +56,8 @@ export class HybridSearch {
     if (repoIds && repoIds.length === 0) return [];
 
     const [queryVec] = await this.embedQueries([query], mode);
-    const results = this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
+    const raw = this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
+    const results = this.attachDistinctiveness(queryVec, repoIds, raw);
     return this.instrument(query, mode, options.repos, results);
   }
 
@@ -72,15 +74,49 @@ export class HybridSearch {
     if (repos.length === 0) return [];
 
     const [queryVec] = await this.embedQueries([query], mode);
-    return repos.map((repo) => ({
-      repo,
-      results: this.instrument(
-        query,
-        mode,
-        [repo.name],
-        this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode),
-      ),
-    }));
+    return repos.map((repo) => {
+      const raw = this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode);
+      const withDistinctiveness = this.attachDistinctiveness(queryVec, [repo.id], raw);
+      return { repo, results: this.instrument(query, mode, [repo.name], withDistinctiveness) };
+    });
+  }
+
+  /**
+   * Bands how unusual each hit's dense-arm similarity is against the fixed
+   * background null sample. Suppressed (fields left undefined) wherever
+   * there's no null to compute against: no query vector (keyword-only), no
+   * sample yet (nothing embedded), or a hit that only matched via BM25 (no
+   * cosine to score). `local-fdr` additionally scans the in-scope corpus and
+   * falls back to the sample-tail score per-hit when its own estimate is
+   * unstable (see calibrate.ts).
+   */
+  private attachDistinctiveness(
+    queryVec: number[] | undefined,
+    repoIds: number[] | undefined,
+    results: SearchResult[],
+  ): SearchResult[] {
+    if (!queryVec) return results;
+    const sampleIds = this.store.getVectorSampleIds();
+    if (!sampleIds || sampleIds.length === 0) return results;
+    const nullSample = [...this.store.getEmbeddings(sampleIds).values()].map((v) => cosineSimilarity(queryVec, v));
+    if (nullSample.length === 0) return results;
+
+    const dcfg = this.cfg.search.distinctiveness;
+    let corpusPValues: number[] | undefined;
+    if (dcfg.estimator === "local-fdr") {
+      const corpusIds = this.store.allVectorChunkIds(repoIds, dcfg.fullScanLimit);
+      const corpusCosines = [...this.store.getEmbeddings(corpusIds).values()].map((v) => cosineSimilarity(queryVec, v));
+      corpusPValues = corpusCosines.map((c) => toPValue(c, nullSample));
+    }
+
+    return results.map((r) => {
+      if (r.cosine === undefined) return r;
+      if (corpusPValues) {
+        const fdr = localFdr(toPValue(r.cosine, nullSample), corpusPValues);
+        if (!fdr.fallback) return { ...r, distinctiveness: fdr.posterior };
+      }
+      return { ...r, distinctiveness: percentileRank(r.cosine, nullSample) };
+    });
   }
 
   /**
