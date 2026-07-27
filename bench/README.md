@@ -154,6 +154,61 @@ Abstention runs in full mode only: the signal is the highest `distinctiveness`
 among the bundle's retrieval seeds, and `--no-embed` has no dense arm to score
 one from.
 
+## What the first labeled run found
+
+Numbers below are the committed `full` baseline (click 8.4.2 + gin v1.9.1,
+Qwen3-Embedding-0.6B-8bit). Retrieval itself is at ceiling on this set —
+recall@k 1.000, MRR 0.853 — which is exactly why the two new dimensions were
+needed: `expected` has no headroom left to measure anything with.
+
+**Most of a bundle is not worth reading.** Judged precision@k is 0.500 and
+precision over the whole bundle is 0.357, over 132 labeled candidates at 97%
+label coverage. The split by category is sharp and one-directional:
+
+| category | bundle precision (mean of the 4 labeled queries) |
+|---|---|
+| semantic | 0.54 |
+| structural-adjacent | 0.38 |
+| exact | 0.15 |
+
+An `exact` query is the worst case by a wide margin — `gin-10`
+(`longestCommonPrefix`) and `gin-09` (`CustomRecoveryWithWriter`) each return
+one relevant candidate out of twelve. That is the signature of graph traversal
+on a query that did not need it: retrieval lands the definition at rank 1 and
+then two hops of call graph pull in eleven neighbours nobody asked about. It is
+not a ranking failure — recall@k and MRR are both 1.000 for those queries —
+which is precisely the kind of thing `expected` alone could never have shown.
+
+**The distinctiveness band is currently degenerate.** Of 132 judged candidates,
+51 carried a band and **every one of them was `high`**; `medium` and `low` never
+fired. The configured cutoff is 0.95 in percentile space, and every seed that
+survives into a bundle scores above it. So today the band is a restatement of
+"this is a retrieval seed" rather than a gradation, and it should not be read as
+one. It does still separate something real: seeds are 51% relevant against 21%
+for traversed symbols. That 51/21 split, not the band label, is the usable
+signal in this data — phase 6's problem.
+
+**A suppression threshold is derivable here, and is still too thin to ship.**
+`pickAbstentionThreshold` selects **0.995**, at which false abstention is 0.000,
+true abstention is 0.600, and precision under abstention rises from 0.750 to
+0.882. Record it as a candidate, not a default, because:
+
+- n is 30 answerable and 10 no-answer. At n=30 the 5% cap resolves to a single
+  query, so "under the cap" means "missed at most one".
+- Three runs of the identical bench put that row at (0.033, 0.700), (0.000,
+  0.600) and (0.000, 0.500). The chosen threshold is stable; what it buys is
+  not — true abstention swings across a 20-point range run to run.
+- The null sample is 512 chunks, so percentile resolution is ~0.2pp: 0.995 sits
+  about two and a half sample points below 1.0. The useful range of the signal
+  is its top half-percent, which is not much room.
+- Both repos are ~1.6k chunks. Nothing here says the same cutoff means anything
+  on a corpus two orders of magnitude larger.
+
+At every threshold below 0.995 the false-answer rate stays at or above 0.6 —
+the system answers confidently about websocket handshakes in a CLI framework.
+The separation is real but shallow, and widening the no-answer set is the
+cheapest way to make the threshold trustworthy.
+
 ## Manual CodeGraph comparison
 
 There is deliberately **no in-harness CodeGraph adapter**: graph queries and
