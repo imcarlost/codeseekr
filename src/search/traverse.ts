@@ -1,4 +1,4 @@
-import type { SearchResult, StoredSymbol, CodeseekrConfig } from "../types.js";
+import type { SearchResult, StoredSymbol } from "../types.js";
 import type { Store } from "../storage/store.js";
 import { resolveCallee } from "./resolve.js";
 import { pathWeight } from "./pathClass.js";

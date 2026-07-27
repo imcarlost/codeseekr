@@ -1006,6 +1006,88 @@ export class Store {
     }));
   }
 
+  /**
+   * Language composition of the indexed code, optionally scoped to a set of
+   * repos. Measured over `chunks` rather than `files` because that is where the
+   * language tag lives, and summed by line span rather than counted by chunk so
+   * one 400-line class doesn't weigh the same as a 3-line helper.
+   *
+   * The chunker marks every emitted range `covered` before moving on, so chunk
+   * line spans within a file do not overlap and the sum is a real line count —
+   * of *indexed* lines, which is slightly under the file's total: sub-`minChars`
+   * gaps are never emitted. That shortfall is uniform enough across languages to
+   * leave the proportions honest, which is all this is used for.
+   */
+  languageStats(repoIds?: number[]): { language: string; files: number; lines: number }[] {
+    if (repoIds && repoIds.length === 0) return [];
+    const where = repoIds ? `WHERE repo_id IN (${repoIds.map(() => "?").join(",")})` : "";
+    return this.db
+      .prepare(
+        `SELECT language,
+                COUNT(DISTINCT file_id) AS files,
+                SUM(end_line - start_line + 1) AS lines
+           FROM chunks ${where}
+          GROUP BY language
+          ORDER BY lines DESC`,
+      )
+      .all(...(repoIds ?? [])) as { language: string; files: number; lines: number }[];
+  }
+
+  // ---- distinctiveness null sample -----------------------------------------
+
+  /** Default sample size, sized against the resolution the plan documents (~0.2pp at 512). */
+  static readonly DEFAULT_SAMPLE_SIZE = 512;
+
+  /**
+   * (Re)draw the fixed random sample of chunk ids the distinctiveness signal's
+   * null distribution is computed against, unless a sample already exists for
+   * the current embedding model. A no-op without vectors. Invalidated
+   * implicitly on a model swap (the stored `vector_sample_model` tag stops
+   * matching), same trigger as the existing dims-mismatch check.
+   */
+  ensureVectorSample(sampleSize: number = Store.DEFAULT_SAMPLE_SIZE): void {
+    if (!this.vectorReady) return;
+    const model = this.getMeta("embedding_model");
+    if (!model) return;
+    if (this.getMeta("vector_sample_model") === model && this.getMeta("vector_sample_ids")) return;
+    const rows = this.db
+      .prepare("SELECT chunk_id AS chunkId FROM vec_chunks ORDER BY RANDOM() LIMIT ?")
+      .all(sampleSize) as { chunkId: bigint | number }[];
+    if (rows.length === 0) return;
+    this.setMeta("vector_sample_ids", JSON.stringify(rows.map((r) => Number(r.chunkId))));
+    this.setMeta("vector_sample_model", model);
+  }
+
+  /** The stored null-sample chunk ids for the current model, or undefined if not ready. */
+  getVectorSampleIds(): number[] | undefined {
+    const model = this.getMeta("embedding_model");
+    if (!model || this.getMeta("vector_sample_model") !== model) return undefined;
+    const raw = this.getMeta("vector_sample_ids");
+    if (!raw) return undefined;
+    try {
+      const ids = JSON.parse(raw);
+      return Array.isArray(ids) ? (ids as number[]) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Raw float32 embeddings for a set of chunk ids (the null sample's vectors). */
+  getEmbeddings(chunkIds: number[]): Map<number, number[]> {
+    const out = new Map<number, number[]>();
+    if (chunkIds.length === 0 || !this.vectorReady) return out;
+    for (const batch of chunked(chunkIds, 500)) {
+      const placeholders = batch.map(() => "?").join(",");
+      const rows = this.db
+        .prepare(`SELECT chunk_id AS chunkId, embedding FROM vec_chunks WHERE chunk_id IN (${placeholders})`)
+        .all(...batch.map((id) => BigInt(id))) as { chunkId: bigint; embedding: Buffer }[];
+      for (const r of rows) {
+        out.set(Number(r.chunkId), Array.from(new Float32Array(r.embedding.buffer, r.embedding.byteOffset, r.embedding.byteLength / 4)));
+      }
+    }
+    return out;
+  }
+
   vacuum(): void {
     this.db.exec("VACUUM");
   }

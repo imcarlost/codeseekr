@@ -12,8 +12,10 @@ fi
 # Keep the committed CLI (bin/) in sync with src/ so the plugin — which is served
 # straight from this repo (marketplace "source": ".") — never ships a stale
 # bundle. Only rebuilds when bundle-affecting files are staged (or bin/ is
-# missing), so doc-only commits stay instant. Bypass with `git commit --no-verify`.
-if git diff --cached --name-only | grep -qE '^(src/|scripts/sync-bin\.mjs|package\.json)' || [ ! -f bin/codeseekr.js ]; then
+# missing), so doc-only commits stay instant. web/ counts: `codeseekr serve`
+# ships the built GUI at bin/web, so a UI change that skipped this would leave
+# users on the previously committed bundle. Bypass with `git commit --no-verify`.
+if git diff --cached --name-only | grep -qE '^(src/|web/|scripts/sync-bin\.mjs|package\.json)' || [ ! -f bin/codeseekr.js ] || [ ! -f bin/web/index.html ]; then
   echo "pre-commit: rebuilding bin/ from src/ …"
   if ! node scripts/sync-bin.mjs; then
     echo "pre-commit: bin/ rebuild failed — aborting commit" >&2

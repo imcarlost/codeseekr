@@ -11,6 +11,7 @@ import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
 import { formatFused } from "./format.js";
 import { formatSymbols } from "./mcp/tools.js";
+import { purgeTelemetry } from "./telemetry.js";
 import {
   supportsColor,
   style,
@@ -364,15 +365,22 @@ repos
 
 program
   .command("purge")
-  .description("Remove a repository and its data, or prune/clear the embed cache; reclaims disk space either way.")
-  .argument("[nameOrPath]", "repo name or path (omit with --cache)")
+  .description("Remove a repository and its data, prune/clear the embed cache, or erase local search telemetry; reclaims disk space either way.")
+  .argument("[nameOrPath]", "repo name or path (omit with --cache/--telemetry)")
   .option("--cache", "prune the embed cache with the configured limits instead of purging a repo")
+  .option("--telemetry", "delete the local search telemetry log instead of purging a repo")
   .option("--all", "with --cache: clear the cache entirely instead of pruning")
   .option("-y, --yes", "skip confirmation prompt")
-  .action(async (nameOrPath: string | undefined, opts: { cache?: boolean; all?: boolean; yes?: boolean }) => {
+  .action(async (nameOrPath: string | undefined, opts: { cache?: boolean; telemetry?: boolean; all?: boolean; yes?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
       if (opts.all && !opts.cache) fail("--all requires --cache");
+      if (opts.telemetry) {
+        if (nameOrPath) fail("--telemetry does not take a repo argument");
+        const removed = purgeTelemetry(seekr.config.dataDir);
+        console.log(okLine(removed ? "removed telemetry log" : "no telemetry log to remove"));
+        return;
+      }
       if (opts.cache) {
         if (nameOrPath) fail("--cache does not take a repo argument");
         if (opts.all) {
@@ -584,6 +592,72 @@ program
   });
 
 program
+  .command("serve")
+  .description("Host the local web GUI over the existing index: search the call graph, browse symbols, read files. Read-only.")
+  .option("-p, --port <n>", "port to bind (walks forward if taken)", (v) => parseInt(v, 10))
+  .option("-H, --host <host>", "interface to bind (default 127.0.0.1; anything else exposes your source)")
+  .option("--open", "open the URL in your browser once it is listening")
+  .option(
+    "--refresh",
+    "refresh the index before each search, like the CLI does. Off by default because it writes to the index and this surface is otherwise read-only.",
+  )
+  .action(async (opts: { port?: number; host?: string; open?: boolean; refresh?: boolean }) => {
+    const seekr = makeCodeseekr();
+    const { createServer, listen, hasWebAssets } = await import("./serve/server.js");
+
+    if (!hasWebAssets()) {
+      fail("UI assets are missing. Run `npm run build` (which builds web/) and try again.");
+    }
+
+    const settings = {
+      host: opts.host ?? seekr.config.serve.host,
+      port: opts.port ?? seekr.config.serve.port,
+      refresh: opts.refresh ?? false,
+    };
+
+    const readiness = seekr.searchReadiness();
+    const server = createServer(seekr, settings);
+    const { host, port } = await listen(server, settings);
+    const url = `http://${host === "0.0.0.0" || host === "::" ? "localhost" : host}:${port}`;
+
+    console.log(heading("codeseekr serve"));
+    console.log(okLine(`listening on ${style.bold(url)}`));
+    const stopHint = process.stdin.isTTY ? "q, Esc, or Ctrl-C to stop" : "Ctrl-C to stop";
+    console.log(noteLine(`read-only${settings.refresh ? " (index refresh enabled)" : ""} · ${stopHint}`));
+    // Serving is useful on a not-quite-ready index (keyword-only still works),
+    // so this informs rather than blocks — same call the CLI makes.
+    if (readiness.code !== 0) {
+      console.log(hintLine(`${readiness.status}${readiness.next ? ` — run \`${readiness.next}\`` : ""}`));
+    }
+    if (settings.host !== "127.0.0.1" && settings.host !== "localhost") {
+      console.log(
+        hintLine(`bound to ${settings.host}: anyone who can reach this host can read your indexed source`),
+      );
+    }
+
+    if (opts.open) {
+      const { spawn } = await import("node:child_process");
+      spawn("open", [url], { stdio: "ignore", detached: true }).unref();
+    }
+
+    // Assigned below, once `shutdown` exists to hand to the key listener.
+    let restoreTty = () => {};
+    const shutdown = () => {
+      restoreTty();
+      server.close(() => process.exit(0));
+      // Keep-alive connections would otherwise hold the process open past the
+      // user's Ctrl-C.
+      server.closeAllConnections?.();
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+    restoreTty = onQuitKey(shutdown);
+    // Raw mode outlives a crash, and a terminal left in it has no echo and no
+    // line editing. Cheap insurance on every exit path, not just the clean one.
+    process.on("exit", () => restoreTty());
+  });
+
+program
   .command("mcp")
   .description("Start codeseekr as an MCP stdio server. Launched by a host; not intended for direct terminal use.")
   .action(async () => {
@@ -592,6 +666,43 @@ program
   });
 
 program.parseAsync(process.argv);
+
+/**
+ * Quit a long-running foreground command on `q` or Esc, not just Ctrl-C.
+ *
+ * Raw mode is what makes a single keypress readable without Enter, but it also
+ * disables the terminal's signal processing: Ctrl-C stops being translated into
+ * SIGINT and arrives as a plain 0x03 byte instead. Handling that byte here is
+ * therefore not an extra — it is what keeps Ctrl-C working at all once raw mode
+ * is on.
+ *
+ * Returns the function that puts the terminal back; the caller must run it on
+ * every exit path.
+ */
+function onQuitKey(quit: () => void): () => void {
+  const stdin = process.stdin;
+  // Piped, backgrounded, or run under a supervisor: no TTY to put into raw mode
+  // and no keypresses to read. SIGINT/SIGTERM still apply.
+  if (!stdin.isTTY) return () => {};
+
+  stdin.setRawMode(true);
+  stdin.resume();
+
+  const onData = (data: Buffer) => {
+    // Esc is also the first byte of every arrow and function key sequence, so
+    // only a lone 0x1b is the user pressing Escape — `\x1b[A` is Up.
+    const escape = data.length === 1 && data[0] === 0x1b;
+    const key = data.toString();
+    if (escape || data[0] === 0x03 || key === "q" || key === "Q") quit();
+  };
+  stdin.on("data", onData);
+
+  return () => {
+    stdin.off("data", onData);
+    stdin.setRawMode(false);
+    stdin.pause();
+  };
+}
 
 // ---- output helpers -------------------------------------------------------
 

@@ -39,4 +39,8 @@ if (distMtime === 0) {
   process.exit(0);
 }
 
-execSync("npm run build", { cwd: root, stdio: "inherit" });
+// The web GUI is built too, but it must not be able to fail this install: a
+// user who only wants the CLI and MCP server should not be blocked by web/
+// dependencies. scripts/build-web.mjs downgrades its failure to a warning when
+// this is set, and `codeseekr serve` reports the missing assets on its own.
+execSync("npm run build", { cwd: root, stdio: "inherit", env: { ...process.env, CODESEEKR_WEB_OPTIONAL: "1" } });

@@ -42,6 +42,10 @@ Merging is deep, so a config file can override a single nested key (e.g. just `s
     "maxPerFile": 2,              // max gap chunks any one file may contribute (symbol chunks: 2×)
     "docPenalty": 0.55,           // score multiplier for docs (.md/.txt/etc.)
     "testPenalty": 0.7            // score multiplier for test/spec files
+  },
+  "serve": {
+    "port": 7337,                 // walks forward if the port is taken
+    "host": "127.0.0.1"           // anything else exposes your indexed source
   }
 }
 ```
@@ -52,6 +56,7 @@ Merging is deep, so a config file can override a single nested key (e.g. just `s
 - **`embedding`**: the model, the Python interpreter and auto-setup behavior, batching, the warm-server controls, and the embed cache. See [Embeddings & MLX](../architecture/embeddings-and-mlx.md). `queryInstruction` is prepended to queries (not documents) in Qwen3-Embedding's `Instruct: … \nQuery: …` format; set it to `""` to disable. `cache` is keyed by the exact embed text under the current model and pruned after each index run; `codeseekr purge --cache` prunes on demand and `purge --cache --all` clears it. `--no-cache` on `index`/`reindex` skips lookups for one run (fresh embeds overwrite suspect entries).
 - **`chunking`**: chunk size bounds. See [Chunking](../architecture/chunking.md).
 - **`search`**: candidate counts, RRF damping, per-file cap, and the doc/test penalties. See [Retrieval](../architecture/retrieval.md).
+- **`serve`**: the port and interface `codeseekr serve` binds by default. See the [CLI reference](cli-reference.md#web-gui).
 
 ## Environment variables
 
@@ -65,5 +70,7 @@ Handy for CI and scripted launches; they override config files.
 | `CODESEEKR_AUTO_SETUP` | `0`/`false`/`no` to skip provisioning the managed venv |
 | `CODESEEKR_WARM_SERVER` | `0`/`false`/`no` to disable the warm embedding daemon |
 | `CODESEEKR_EMBED_IDLE_MS` | idle ms before the warm daemon unloads the model |
+| `CODESEEKR_SERVE_PORT` | port `codeseekr serve` binds (default `7337`) |
+| `CODESEEKR_SERVE_HOST` | interface `codeseekr serve` binds (default `127.0.0.1`) |
 
 > **Changing the model invalidates the index.** A different model produces vectors of a different size. If a command reports a dimension mismatch, delete the data dir (`rm -rf ~/.codeseekr`) and re-index.

@@ -76,7 +76,7 @@ function makeSearcher(): HybridSearch {
   };
 
   const cfg = {
-    search: { candidates: 50, rrfK: 60, docPenalty: 0.55, testPenalty: 0.7, maxPerFile: 2 },
+    search: { candidates: 50, rrfK: 60, docPenalty: 0.55, testPenalty: 0.7, maxPerFile: 2, telemetry: { enabled: false, interleaveProb: 0 } },
     embedding: { promptStyle: "plain", queryInstruction: "" },
   } as unknown as CodeseekrConfig;
 
@@ -161,7 +161,7 @@ function makeModeSearcher() {
   };
 
   const cfg = {
-    search: { candidates: 50, rrfK: 60, docPenalty: 0.55, testPenalty: 0.7, maxPerFile: 2 },
+    search: { candidates: 50, rrfK: 60, docPenalty: 0.55, testPenalty: 0.7, maxPerFile: 2, telemetry: { enabled: false, interleaveProb: 0 } },
     embedding: { promptStyle: "plain", queryInstruction: "" },
   } as unknown as CodeseekrConfig;
 

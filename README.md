@@ -19,6 +19,7 @@ codeseekr search "where do we validate JWTs?"
 - 📦 **Zero setup.** No `npm install`, no build, no native compiling. Install and go.
 - 🤖 **Built for agents.** Ships as a Claude Code plugin with an MCP server — the single agent interface. Typed tool schemas, structured readiness, and a warm persistent process. One `search` returns an assembled subgraph, so an agent never has to read a name off one result and spend another call asking about it.
 - ⚡ **Fast.** A warm model daemon keeps searches sub-second.
+- 🖥️ **Readable by humans too.** `codeseekr serve` hosts a local, read-only web GUI over the same index: the call subgraph drawn as a graph, a symbol browser, index health, and a file viewer.
 
 ## Get started
 
@@ -52,6 +53,25 @@ Re-running `index` is always safe; only changed files are re-embedded, and chang
 codeseekr index ~/work/ios-app --skip-ext .swift .m .h   # skip ObjC/Swift entirely
 codeseekr reindex --skip-ext .swift .m                    # prune them if already indexed
 ```
+
+### As a web GUI
+
+```bash
+codeseekr serve            # http://127.0.0.1:7337
+codeseekr serve --open     # …and open it in your browser
+```
+
+It runs in the foreground; press `q`, `Esc`, or `Ctrl-C` to stop it.
+
+Codeseekr is built for agents, but the index it produces is worth reading by hand, and a terminal is a poor surface for a graph. `serve` hosts a local GUI over the index you already have:
+
+- **A sidebar scopes everything to the repos you pick**, and shows the language breakdown of whatever is in scope — share of indexed lines per language, so you can see what a fleet is actually made of before you search it.
+- **Search** renders the assembled subgraph as a graph — symbols in columns by hop distance from a match, sized by how many seeds converge on them, with source on the top-ranked few and anchors on the rest. Blocks that carry no source say so rather than pretending to.
+- **Symbols** is a filterable table over the structural index (kind, language, path glob). No model load, so it responds as you type.
+- **Index** shows what `status` and `doctor` report: per-repo counts, drift, pending embeds, cache size, and which checks are failing.
+- Every `file:line` anywhere in the UI opens the file with that span marked.
+
+The server is **read-only and loopback-only**. There is no write path: it refuses non-GET requests, refuses requests carrying a foreign `Host`, and will not read a file outside a registered repository. It also skips the pre-search index refresh the CLI does (that writes) — pass `--refresh` if you want it, or reindex from a terminal. Nothing starts implicitly: the MCP server never opens a port.
 
 ## How it works
 

@@ -340,6 +340,9 @@ export class Indexer {
       if (cacheCfg.enabled) {
         this.store.pruneEmbedCache({ maxAgeDays: cacheCfg.maxAgeDays, maxBytes: cacheCfg.maxBytes });
       }
+      // Cheap no-op once a sample exists for the current model; (re)draws it
+      // the first time this model has vectors, or after a model swap.
+      this.store.ensureVectorSample();
       return result;
     };
 

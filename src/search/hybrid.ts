@@ -2,6 +2,7 @@ import type { EmbeddingProvider, CodeseekrConfig, SearchResult, Repo, RepoResult
 import type { Store } from "../storage/store.js";
 import { resolvePromptStyle, formatQueryText } from "../embedding/promptStyle.js";
 import { pathWeight } from "./pathClass.js";
+import { logSearch, interleave } from "../telemetry.js";
 
 /**
  * Which retrievers to run. `hybrid` (default) fuses both arms via RRF;
@@ -54,7 +55,8 @@ export class HybridSearch {
     if (repoIds && repoIds.length === 0) return [];
 
     const [queryVec] = await this.embedQueries([query], mode);
-    return this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
+    const results = this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
+    return this.instrument(query, mode, options.repos, results);
   }
 
   /**
@@ -72,8 +74,33 @@ export class HybridSearch {
     const [queryVec] = await this.embedQueries([query], mode);
     return repos.map((repo) => ({
       repo,
-      results: this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode),
+      results: this.instrument(
+        query,
+        mode,
+        [repo.name],
+        this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode),
+      ),
     }));
+  }
+
+  /**
+   * Opt-in telemetry hook shared by `search` and `searchPerRepo`: when
+   * enabled, randomly interleaves adjacent results (de-biasing future
+   * inspect-derived relevance judgments from position bias) and appends one
+   * JSONL record with the displayed order. A no-op, zero-cost pass-through
+   * otherwise.
+   */
+  private instrument(
+    query: string,
+    mode: SearchMode,
+    repos: string[] | undefined,
+    results: SearchResult[],
+  ): SearchResult[] {
+    const tcfg = this.cfg.search.telemetry;
+    if (!tcfg.enabled) return results;
+    const { items, swaps } = interleave(results, tcfg.interleaveProb);
+    logSearch(this.cfg.dataDir, query, mode, repos ?? [], items, swaps);
+    return items;
   }
 
   /**
@@ -109,7 +136,10 @@ export class HybridSearch {
     const scope = repoIds ?? this.store.listRepos().map((r) => r.id);
     const pools: (number[] | undefined)[] = scope.length > 1 ? scope.map((id) => [id]) : [repoIds];
 
-    const fused = new Map<number, { score: number; denseRank?: number; bm25Rank?: number }>();
+    const fused = new Map<
+      number,
+      { score: number; denseRank?: number; bm25Rank?: number; cosine?: number; bm25Score?: number }
+    >();
 
     for (const { text, vec } of queries) {
       for (const pool of pools) {
@@ -121,6 +151,10 @@ export class HybridSearch {
           const e = fused.get(hit.chunkId) ?? { score: 0 };
           e.score += 1 / (rrfK + rank);
           e.denseRank = e.denseRank === undefined ? rank : Math.min(e.denseRank, rank);
+          // vec0's cosine distance is 1 - cosine similarity; keep the best
+          // (highest-similarity) sighting across pools/queries.
+          const cosine = 1 - hit.distance;
+          e.cosine = e.cosine === undefined ? cosine : Math.max(e.cosine, cosine);
           fused.set(hit.chunkId, e);
         });
         sparse.forEach((hit, i) => {
@@ -128,6 +162,8 @@ export class HybridSearch {
           const e = fused.get(hit.chunkId) ?? { score: 0 };
           e.score += 1 / (rrfK + rank);
           e.bm25Rank = e.bm25Rank === undefined ? rank : Math.min(e.bm25Rank, rank);
+          // bm25() is more negative = better; keep the best (most negative) sighting.
+          e.bm25Score = e.bm25Score === undefined ? hit.score : Math.min(e.bm25Score, hit.score);
           fused.set(hit.chunkId, e);
         });
       }
@@ -180,7 +216,14 @@ export class HybridSearch {
         counts.gap += 1;
       }
       perFile.set(chunk.relPath, counts);
-      results.push({ ...chunk, score: adjusted, denseRank: meta.denseRank, bm25Rank: meta.bm25Rank });
+      results.push({
+        ...chunk,
+        score: adjusted,
+        denseRank: meta.denseRank,
+        bm25Rank: meta.bm25Rank,
+        cosine: meta.cosine,
+        bm25Score: meta.bm25Score,
+      });
       if (results.length >= limit) break;
     }
     return results;

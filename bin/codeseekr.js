@@ -982,8 +982,8 @@ var require_command = __commonJS({
   "node_modules/commander/lib/command.js"(exports) {
     var EventEmitter = __require("node:events").EventEmitter;
     var childProcess = __require("node:child_process");
-    var path10 = __require("node:path");
-    var fs9 = __require("node:fs");
+    var path13 = __require("node:path");
+    var fs12 = __require("node:fs");
     var process4 = __require("node:process");
     var { Argument: Argument2, humanReadableArgName } = require_argument();
     var { CommanderError: CommanderError2 } = require_error();
@@ -1915,11 +1915,11 @@ Expecting one of '${allowedValues.join("', '")}'`);
         let launchWithNode = false;
         const sourceExt = [".js", ".ts", ".tsx", ".mjs", ".cjs"];
         function findFile(baseDir, baseName) {
-          const localBin = path10.resolve(baseDir, baseName);
-          if (fs9.existsSync(localBin)) return localBin;
-          if (sourceExt.includes(path10.extname(baseName))) return void 0;
+          const localBin = path13.resolve(baseDir, baseName);
+          if (fs12.existsSync(localBin)) return localBin;
+          if (sourceExt.includes(path13.extname(baseName))) return void 0;
           const foundExt = sourceExt.find(
-            (ext) => fs9.existsSync(`${localBin}${ext}`)
+            (ext) => fs12.existsSync(`${localBin}${ext}`)
           );
           if (foundExt) return `${localBin}${foundExt}`;
           return void 0;
@@ -1931,21 +1931,21 @@ Expecting one of '${allowedValues.join("', '")}'`);
         if (this._scriptPath) {
           let resolvedScriptPath;
           try {
-            resolvedScriptPath = fs9.realpathSync(this._scriptPath);
+            resolvedScriptPath = fs12.realpathSync(this._scriptPath);
           } catch (err) {
             resolvedScriptPath = this._scriptPath;
           }
-          executableDir = path10.resolve(
-            path10.dirname(resolvedScriptPath),
+          executableDir = path13.resolve(
+            path13.dirname(resolvedScriptPath),
             executableDir
           );
         }
         if (executableDir) {
           let localFile = findFile(executableDir, executableFile);
           if (!localFile && !subcommand._executableFile && this._scriptPath) {
-            const legacyName = path10.basename(
+            const legacyName = path13.basename(
               this._scriptPath,
-              path10.extname(this._scriptPath)
+              path13.extname(this._scriptPath)
             );
             if (legacyName !== this._name) {
               localFile = findFile(
@@ -1956,7 +1956,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
           }
           executableFile = localFile || executableFile;
         }
-        launchWithNode = sourceExt.includes(path10.extname(executableFile));
+        launchWithNode = sourceExt.includes(path13.extname(executableFile));
         let proc;
         if (process4.platform !== "win32") {
           if (launchWithNode) {
@@ -2796,7 +2796,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
        * @return {Command}
        */
       nameFromFilename(filename) {
-        this._name = path10.basename(filename, path10.extname(filename));
+        this._name = path13.basename(filename, path13.extname(filename));
         return this;
       }
       /**
@@ -2810,9 +2810,9 @@ Expecting one of '${allowedValues.join("', '")}'`);
        * @param {string} [path]
        * @return {(string|null|Command)}
        */
-      executableDir(path11) {
-        if (path11 === void 0) return this._executableDir;
-        this._executableDir = path11;
+      executableDir(path14) {
+        if (path14 === void 0) return this._executableDir;
+        this._executableDir = path14;
         return this;
       }
       /**
@@ -3070,6 +3070,12 @@ function loadConfig(overrides = {}) {
   if (env.CODESEEKR_AUTO_SETUP) cfg.embedding.autoSetup = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_SETUP);
   if (env.CODESEEKR_WARM_SERVER) cfg.embedding.warmServer = !/^(0|false|no)$/i.test(env.CODESEEKR_WARM_SERVER);
   if (env.CODESEEKR_AUTO_REFRESH) cfg.search.autoRefresh = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_REFRESH);
+  if (env.CODESEEKR_TELEMETRY) cfg.search.telemetry.enabled = !/^(0|false|no)$/i.test(env.CODESEEKR_TELEMETRY);
+  if (env.CODESEEKR_SERVE_PORT) {
+    const port = Number(env.CODESEEKR_SERVE_PORT);
+    if (Number.isInteger(port) && port > 0 && port < 65536) cfg.serve.port = port;
+  }
+  if (env.CODESEEKR_SERVE_HOST) cfg.serve.host = env.CODESEEKR_SERVE_HOST;
   if (env.CODESEEKR_EMBED_IDLE_MS) {
     const ms = Number(env.CODESEEKR_EMBED_IDLE_MS);
     if (Number.isFinite(ms) && ms >= 0) cfg.embedding.idleTimeoutMs = ms;
@@ -3138,6 +3144,10 @@ var init_config = __esm({
         docPenalty: 0.55,
         testPenalty: 0.4,
         maxBlockLines: 80,
+        telemetry: {
+          enabled: false,
+          interleaveProb: 0.1
+        },
         // Depth 2 is the shape of the question agents kept asking by hand: the
         // symbol that matched, what it calls, and what calls that. Depth 3 is
         // reachable per-call for blast-radius questions but is not the default —
@@ -3154,6 +3164,10 @@ var init_config = __esm({
           budget: 12,
           bodies: 3
         }
+      },
+      serve: {
+        port: 7337,
+        host: "127.0.0.1"
       }
     };
   }
@@ -3189,7 +3203,7 @@ var init_store = __esm({
   "src/storage/store.ts"() {
     "use strict";
     STRUCTURAL_VERSION = 3;
-    Store = class {
+    Store = class _Store {
       db;
       vectorReady = false;
       dims = 0;
@@ -3899,6 +3913,76 @@ var init_store = __esm({
           chunks: chunkAgg.get(repo.id) ?? 0,
           lastIndexedAt: fileAgg.get(repo.id)?.last ?? null
         }));
+      }
+      /**
+       * Language composition of the indexed code, optionally scoped to a set of
+       * repos. Measured over `chunks` rather than `files` because that is where the
+       * language tag lives, and summed by line span rather than counted by chunk so
+       * one 400-line class doesn't weigh the same as a 3-line helper.
+       *
+       * The chunker marks every emitted range `covered` before moving on, so chunk
+       * line spans within a file do not overlap and the sum is a real line count —
+       * of *indexed* lines, which is slightly under the file's total: sub-`minChars`
+       * gaps are never emitted. That shortfall is uniform enough across languages to
+       * leave the proportions honest, which is all this is used for.
+       */
+      languageStats(repoIds) {
+        if (repoIds && repoIds.length === 0) return [];
+        const where = repoIds ? `WHERE repo_id IN (${repoIds.map(() => "?").join(",")})` : "";
+        return this.db.prepare(
+          `SELECT language,
+                COUNT(DISTINCT file_id) AS files,
+                SUM(end_line - start_line + 1) AS lines
+           FROM chunks ${where}
+          GROUP BY language
+          ORDER BY lines DESC`
+        ).all(...repoIds ?? []);
+      }
+      // ---- distinctiveness null sample -----------------------------------------
+      /** Default sample size, sized against the resolution the plan documents (~0.2pp at 512). */
+      static DEFAULT_SAMPLE_SIZE = 512;
+      /**
+       * (Re)draw the fixed random sample of chunk ids the distinctiveness signal's
+       * null distribution is computed against, unless a sample already exists for
+       * the current embedding model. A no-op without vectors. Invalidated
+       * implicitly on a model swap (the stored `vector_sample_model` tag stops
+       * matching), same trigger as the existing dims-mismatch check.
+       */
+      ensureVectorSample(sampleSize = _Store.DEFAULT_SAMPLE_SIZE) {
+        if (!this.vectorReady) return;
+        const model = this.getMeta("embedding_model");
+        if (!model) return;
+        if (this.getMeta("vector_sample_model") === model && this.getMeta("vector_sample_ids")) return;
+        const rows = this.db.prepare("SELECT chunk_id AS chunkId FROM vec_chunks ORDER BY RANDOM() LIMIT ?").all(sampleSize);
+        if (rows.length === 0) return;
+        this.setMeta("vector_sample_ids", JSON.stringify(rows.map((r) => Number(r.chunkId))));
+        this.setMeta("vector_sample_model", model);
+      }
+      /** The stored null-sample chunk ids for the current model, or undefined if not ready. */
+      getVectorSampleIds() {
+        const model = this.getMeta("embedding_model");
+        if (!model || this.getMeta("vector_sample_model") !== model) return void 0;
+        const raw = this.getMeta("vector_sample_ids");
+        if (!raw) return void 0;
+        try {
+          const ids = JSON.parse(raw);
+          return Array.isArray(ids) ? ids : void 0;
+        } catch {
+          return void 0;
+        }
+      }
+      /** Raw float32 embeddings for a set of chunk ids (the null sample's vectors). */
+      getEmbeddings(chunkIds) {
+        const out = /* @__PURE__ */ new Map();
+        if (chunkIds.length === 0 || !this.vectorReady) return out;
+        for (const batch of chunked(chunkIds, 500)) {
+          const placeholders = batch.map(() => "?").join(",");
+          const rows = this.db.prepare(`SELECT chunk_id AS chunkId, embedding FROM vec_chunks WHERE chunk_id IN (${placeholders})`).all(...batch.map((id) => BigInt(id)));
+          for (const r of rows) {
+            out.set(Number(r.chunkId), Array.from(new Float32Array(r.embedding.buffer, r.embedding.byteOffset, r.embedding.byteLength / 4)));
+          }
+        }
+        return out;
       }
       vacuum() {
         this.db.exec("VACUUM");
@@ -5455,6 +5539,7 @@ var init_indexer = __esm({
           if (cacheCfg.enabled) {
             this.store.pruneEmbedCache({ maxAgeDays: cacheCfg.maxAgeDays, maxBytes: cacheCfg.maxBytes });
           }
+          this.store.ensureVectorSample();
           return result;
         };
         const knownDims = this.store.getMeta("embedding_dims");
@@ -5601,6 +5686,74 @@ var init_indexer = __esm({
   }
 });
 
+// src/telemetry.ts
+import fs6 from "node:fs";
+import path8 from "node:path";
+import crypto3 from "node:crypto";
+function telemetryPath(dataDir) {
+  return path8.join(dataDir, FILE_NAME);
+}
+function appendRecord(dataDir, record2) {
+  try {
+    fs6.mkdirSync(dataDir, { recursive: true });
+    fs6.appendFileSync(telemetryPath(dataDir), JSON.stringify(record2) + "\n");
+  } catch {
+  }
+}
+function logSearch(dataDir, query, mode, repos2, results, swaps) {
+  const id = crypto3.randomUUID();
+  appendRecord(dataDir, {
+    type: "search",
+    ts: Date.now(),
+    id,
+    query,
+    mode,
+    repos: repos2,
+    results: results.map((r, i) => ({
+      chunkId: r.id,
+      repo: r.repoName,
+      relPath: r.relPath,
+      symbol: r.symbol,
+      rank: i + 1,
+      denseRank: r.denseRank,
+      bm25Rank: r.bm25Rank,
+      cosine: r.cosine,
+      bm25Score: r.bm25Score,
+      distinctiveness: r.distinctiveness
+    })),
+    swaps
+  });
+  return id;
+}
+function purgeTelemetry(dataDir) {
+  try {
+    fs6.unlinkSync(telemetryPath(dataDir));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function interleave(items, prob, rng = Math.random) {
+  if (prob <= 0 || items.length < 2) return { items, swaps: [] };
+  const out = items.slice();
+  const swaps = [];
+  for (let i = 0; i < out.length - 1; i++) {
+    if (rng() < prob) {
+      [out[i], out[i + 1]] = [out[i + 1], out[i]];
+      swaps.push([i, i + 1]);
+      i++;
+    }
+  }
+  return { items: out, swaps };
+}
+var FILE_NAME;
+var init_telemetry = __esm({
+  "src/telemetry.ts"() {
+    "use strict";
+    FILE_NAME = "telemetry.jsonl";
+  }
+});
+
 // src/search/hybrid.ts
 var IDENT_RE, EXACT_SYMBOL_BOOST, GAP_CHUNK_PENALTY, HybridSearch;
 var init_hybrid = __esm({
@@ -5608,6 +5761,7 @@ var init_hybrid = __esm({
     "use strict";
     init_promptStyle();
     init_pathClass();
+    init_telemetry();
     IDENT_RE = /^[A-Za-z_$][\w$]*$/;
     EXACT_SYMBOL_BOOST = 4;
     GAP_CHUNK_PENALTY = 0.8;
@@ -5626,7 +5780,8 @@ var init_hybrid = __esm({
         const repoIds = this.resolveRepoIds(options.repos);
         if (repoIds && repoIds.length === 0) return [];
         const [queryVec] = await this.embedQueries([query], mode);
-        return this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
+        const results = this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
+        return this.instrument(query, mode, options.repos, results);
       }
       /**
        * Run a separate RRF pass per repo and return one ranked list per repo.
@@ -5642,8 +5797,27 @@ var init_hybrid = __esm({
         const [queryVec] = await this.embedQueries([query], mode);
         return repos2.map((repo) => ({
           repo,
-          results: this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode)
+          results: this.instrument(
+            query,
+            mode,
+            [repo.name],
+            this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode)
+          )
         }));
+      }
+      /**
+       * Opt-in telemetry hook shared by `search` and `searchPerRepo`: when
+       * enabled, randomly interleaves adjacent results (de-biasing future
+       * inspect-derived relevance judgments from position bias) and appends one
+       * JSONL record with the displayed order. A no-op, zero-cost pass-through
+       * otherwise.
+       */
+      instrument(query, mode, repos2, results) {
+        const tcfg = this.cfg.search.telemetry;
+        if (!tcfg.enabled) return results;
+        const { items, swaps } = interleave(results, tcfg.interleaveProb);
+        logSearch(this.cfg.dataDir, query, mode, repos2 ?? [], items, swaps);
+        return items;
       }
       /**
        * Core RRF pipeline: accepts one or more (text, vec) pairs and fuses all their
@@ -5676,6 +5850,8 @@ var init_hybrid = __esm({
               const e = fused.get(hit.chunkId) ?? { score: 0 };
               e.score += 1 / (rrfK + rank);
               e.denseRank = e.denseRank === void 0 ? rank : Math.min(e.denseRank, rank);
+              const cosine = 1 - hit.distance;
+              e.cosine = e.cosine === void 0 ? cosine : Math.max(e.cosine, cosine);
               fused.set(hit.chunkId, e);
             });
             sparse.forEach((hit, i) => {
@@ -5683,6 +5859,7 @@ var init_hybrid = __esm({
               const e = fused.get(hit.chunkId) ?? { score: 0 };
               e.score += 1 / (rrfK + rank);
               e.bm25Rank = e.bm25Rank === void 0 ? rank : Math.min(e.bm25Rank, rank);
+              e.bm25Score = e.bm25Score === void 0 ? hit.score : Math.min(e.bm25Score, hit.score);
               fused.set(hit.chunkId, e);
             });
           }
@@ -5716,7 +5893,14 @@ var init_hybrid = __esm({
             counts.gap += 1;
           }
           perFile.set(chunk.relPath, counts);
-          results.push({ ...chunk, score: adjusted, denseRank: meta2.denseRank, bm25Rank: meta2.bm25Rank });
+          results.push({
+            ...chunk,
+            score: adjusted,
+            denseRank: meta2.denseRank,
+            bm25Rank: meta2.bm25Rank,
+            cosine: meta2.cosine,
+            bm25Score: meta2.bm25Score
+          });
           if (results.length >= limit) break;
         }
         return results;
@@ -5968,7 +6152,7 @@ var init_traverse = __esm({
 });
 
 // src/search/fused.ts
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   const limit = opts.limit ?? DEFAULT_LIMIT;
   const mode = opts.mode ?? "hybrid";
@@ -6093,7 +6277,7 @@ function readBody(absPath, startLine, endLine, maxLines, fallback) {
   const bail = () => fallback === void 0 ? void 0 : { body: fallback, endLine };
   let lines;
   try {
-    lines = fs6.readFileSync(absPath, "utf8").split("\n");
+    lines = fs7.readFileSync(absPath, "utf8").split("\n");
   } catch {
     return bail();
   }
@@ -6154,8 +6338,8 @@ var init_types = __esm({
 });
 
 // src/index.ts
-import fs7 from "node:fs";
-import path8 from "node:path";
+import fs8 from "node:fs";
+import path9 from "node:path";
 import { spawnSync as spawnSync3 } from "node:child_process";
 var Codeseekr;
 var init_src = __esm({
@@ -6348,9 +6532,9 @@ var init_src = __esm({
         return {
           runtimeReady: this.runtimeReady(),
           isIndexed: s.chunks > 0,
-          repos: this.store.repoStats().map(({ name, path: path10, files, chunks, lastIndexedAt }) => ({
+          repos: this.store.repoStats().map(({ name, path: path13, files, chunks, lastIndexedAt }) => ({
             name,
-            path: path10,
+            path: path13,
             files,
             chunks,
             lastIndexedAt
@@ -6371,7 +6555,7 @@ var init_src = __esm({
       staleDaemonSockets() {
         const expected = socketPathFor(this.config.dataDir, this.config.embedding.model);
         try {
-          return fs7.readdirSync(this.config.dataDir).filter((f) => /^embed-[0-9a-f]{8}\.sock$/.test(f)).map((f) => path8.join(this.config.dataDir, f)).filter((p) => p !== expected);
+          return fs8.readdirSync(this.config.dataDir).filter((f) => /^embed-[0-9a-f]{8}\.sock$/.test(f)).map((f) => path9.join(this.config.dataDir, f)).filter((p) => p !== expected);
         } catch {
           return [];
         }
@@ -6394,7 +6578,7 @@ var init_src = __esm({
             }
           }
           try {
-            fs7.unlinkSync(sock);
+            fs8.unlinkSync(sock);
           } catch {
           }
           cleaned++;
@@ -6890,6 +7074,358 @@ Match effort to the question. "How does X work", "where is X": one call. "What w
   }
 });
 
+// src/serve/files.ts
+import fs9 from "node:fs";
+import path10 from "node:path";
+function readRepoFile(repos2, repoName, relPath) {
+  const repo = repos2.find((r) => r.name === repoName);
+  if (!repo) throw new FileAccessError(404, `unknown repo: ${repoName}`);
+  if (typeof relPath !== "string" || relPath.length === 0) {
+    throw new FileAccessError(400, "path is required");
+  }
+  if (relPath.includes("\0")) throw new FileAccessError(400, "invalid path");
+  let root;
+  try {
+    root = fs9.realpathSync(repo.path);
+  } catch {
+    throw new FileAccessError(404, `repo path is gone: ${repo.path}`);
+  }
+  const requested = path10.resolve(root, relPath);
+  let absPath;
+  try {
+    absPath = fs9.realpathSync(requested);
+  } catch {
+    throw new FileAccessError(404, `no such file: ${relPath}`);
+  }
+  if (absPath !== root && !absPath.startsWith(root + path10.sep)) {
+    throw new FileAccessError(403, "path escapes the repository root");
+  }
+  const stat = fs9.statSync(absPath);
+  if (!stat.isFile()) throw new FileAccessError(400, "not a regular file");
+  const fd = fs9.openSync(absPath, "r");
+  try {
+    const head = Buffer.alloc(Math.min(SNIFF_BYTES, stat.size));
+    if (head.length > 0) fs9.readSync(fd, head, 0, head.length, 0);
+    if (head.includes(0)) throw new FileAccessError(415, "binary file");
+    const readable = Math.min(stat.size, MAX_BYTES);
+    const buf = Buffer.alloc(readable);
+    if (readable > 0) fs9.readSync(fd, buf, 0, readable, 0);
+    const text = buf.toString("utf8");
+    return {
+      repo: repo.name,
+      relPath: path10.relative(root, absPath),
+      absPath,
+      language: languageOf(absPath),
+      lines: text.split("\n"),
+      bytes: stat.size,
+      truncated: stat.size > MAX_BYTES
+    };
+  } finally {
+    fs9.closeSync(fd);
+  }
+}
+function languageOf(absPath) {
+  const ext = path10.extname(absPath);
+  return specForExt(ext)?.name ?? plaintextLang(ext) ?? "text";
+}
+var MAX_BYTES, SNIFF_BYTES, FileAccessError;
+var init_files = __esm({
+  "src/serve/files.ts"() {
+    "use strict";
+    init_languages();
+    MAX_BYTES = 2e6;
+    SNIFF_BYTES = 4096;
+    FileAccessError = class extends Error {
+      constructor(status, message) {
+        super(message);
+        this.status = status;
+        this.name = "FileAccessError";
+      }
+      status;
+    };
+  }
+});
+
+// src/serve/api.ts
+function listParam(params, key) {
+  const values = params.getAll(key).filter(Boolean);
+  return values.length > 0 ? values : void 0;
+}
+function intParam(params, key, fallback, min, max) {
+  const raw = params.get(key);
+  if (raw === null || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new ApiError(400, `${key} must be an integer in [${min}, ${max}]`);
+  }
+  return n;
+}
+var ApiError, Api;
+var init_api = __esm({
+  "src/serve/api.ts"() {
+    "use strict";
+    init_files();
+    ApiError = class extends Error {
+      constructor(status, message) {
+        super(message);
+        this.status = status;
+        this.name = "ApiError";
+      }
+      status;
+    };
+    Api = class {
+      constructor(seekr, opts) {
+        this.seekr = seekr;
+        this.opts = opts;
+      }
+      seekr;
+      opts;
+      /**
+       * Search is serialized. `better-sqlite3` is synchronous and an embed call is
+       * a blocking round-trip to one MLX worker, so overlapping searches would
+       * queue on the model anyway — chaining them keeps that explicit and stops a
+       * browser firing several requests from stacking work on the socket.
+       */
+      searchQueue = Promise.resolve();
+      /** Route a GET path + query to its handler. Returns the JSON body. */
+      async handle(pathname, params) {
+        switch (pathname) {
+          case "/api/status":
+            return this.status();
+          case "/api/doctor":
+            return this.seekr.doctor();
+          case "/api/repos":
+            return this.repos();
+          case "/api/languages":
+            return this.languages(params);
+          case "/api/symbols":
+            return this.symbols(params);
+          case "/api/search":
+            return this.search(params);
+          case "/api/file":
+            return this.file(params);
+          default:
+            throw new ApiError(404, `no such endpoint: ${pathname}`);
+        }
+      }
+      /**
+       * Status plus the readiness code, so the UI can render the same "run
+       * `codeseekr setup`" guidance the CLI gives instead of an empty dashboard.
+       */
+      status() {
+        return {
+          ...this.seekr.statusReport(),
+          readiness: this.seekr.searchReadiness(),
+          autoRefresh: this.opts.refresh
+        };
+      }
+      /** Registered repos joined with their file/chunk counts and drift state. */
+      repos() {
+        const stale = new Map(this.seekr.checkStale().map((d) => [d.repo.name, d]));
+        return this.seekr.store.repoStats().map((r) => {
+          const drift = stale.get(r.name);
+          return {
+            ...r,
+            changed: drift?.changed ?? 0,
+            deleted: drift?.deleted ?? 0,
+            stale: Boolean(drift && drift.changed + drift.deleted > 0)
+          };
+        });
+      }
+      /**
+       * Language composition, scoped by `?repo=`. The share is computed here rather
+       * than in the browser so every caller divides by the same total — including
+       * the languages trimmed off a "top N" display, which would otherwise make the
+       * visible percentages add up to more than they should.
+       */
+      languages(params) {
+        const names = listParam(params, "repo");
+        let repoIds;
+        if (names) {
+          const known = new Map(this.seekr.listRepos().map((r) => [r.name, r.id]));
+          for (const name of names) {
+            if (!known.has(name)) throw new ApiError(404, `unknown repo: ${name}`);
+          }
+          repoIds = names.map((n) => known.get(n));
+        }
+        const rows = this.seekr.store.languageStats(repoIds);
+        const lines = rows.reduce((n, r) => n + r.lines, 0);
+        return {
+          totalLines: lines,
+          languages: rows.map((r) => ({ ...r, share: lines > 0 ? r.lines / lines : 0 }))
+        };
+      }
+      symbols(params) {
+        const limit = intParam(params, "limit", 100, 1, 1e3);
+        const rows = this.seekr.symbols(params.get("q") || void 0, {
+          repos: listParam(params, "repo"),
+          kind: params.get("kind") || void 0,
+          language: params.get("language") || void 0,
+          pathGlob: params.get("pathGlob") || void 0,
+          limit
+        });
+        return { symbols: rows, limit, truncated: rows.length === limit };
+      }
+      async search(params) {
+        const query = (params.get("q") ?? "").trim();
+        if (!query) throw new ApiError(400, "q is required");
+        const mode = params.get("mode") ?? "hybrid";
+        if (mode !== "hybrid" && mode !== "semantic" && mode !== "keyword") {
+          throw new ApiError(400, `invalid mode: ${mode}`);
+        }
+        const run2 = async () => {
+          if (this.opts.refresh) await this.seekr.refreshIndex({ embed: mode !== "keyword" });
+          return this.seekr.searchFused(query, {
+            limit: intParam(params, "limit", 5, 1, 50),
+            depth: params.has("depth") ? intParam(params, "depth", 2, 0, 5) : void 0,
+            repos: listParam(params, "repo"),
+            mode,
+            full: params.get("full") === "true"
+          });
+        };
+        const queued = this.searchQueue.then(run2, run2);
+        this.searchQueue = queued.catch(() => void 0);
+        return queued;
+      }
+      file(params) {
+        const repo = params.get("repo");
+        const relPath = params.get("path");
+        if (!repo) throw new ApiError(400, "repo is required");
+        if (!relPath) throw new ApiError(400, "path is required");
+        try {
+          return readRepoFile(this.seekr.listRepos(), repo, relPath);
+        } catch (err) {
+          if (err instanceof FileAccessError) throw new ApiError(err.status, err.message);
+          throw err;
+        }
+      }
+    };
+  }
+});
+
+// src/serve/server.ts
+var server_exports = {};
+__export(server_exports, {
+  createServer: () => createServer,
+  hasWebAssets: () => hasWebAssets,
+  listen: () => listen
+});
+import http from "node:http";
+import fs10 from "node:fs";
+import path11 from "node:path";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
+function createServer(seekr, opts) {
+  const api = new Api(seekr, { refresh: opts.refresh });
+  return http.createServer(async (req, res) => {
+    if (!isAllowedHost(req.headers.host, opts)) {
+      send(res, 403, { error: "host not allowed" });
+      return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.setHeader("Allow", "GET, HEAD");
+      send(res, 405, { error: "this server is read-only" });
+      return;
+    }
+    let url;
+    try {
+      url = new URL(req.url ?? "/", "http://localhost");
+    } catch {
+      send(res, 400, { error: "malformed url" });
+      return;
+    }
+    if (url.pathname.startsWith("/api/")) {
+      try {
+        send(res, 200, await api.handle(url.pathname, url.searchParams));
+      } catch (err) {
+        const status = err instanceof ApiError ? err.status : 500;
+        if (status >= 500) console.error(`serve: ${url.pathname} failed:`, err);
+        send(res, status, { error: err.message });
+      }
+      return;
+    }
+    serveStatic(url.pathname, res);
+  });
+}
+function listen(server, opts, attempts = 10) {
+  return new Promise((resolve, reject) => {
+    let port = opts.port;
+    let left = attempts;
+    const onError = (err) => {
+      if (err.code === "EADDRINUSE" && left-- > 0) {
+        port++;
+        server.listen(port, opts.host);
+        return;
+      }
+      server.off("error", onError);
+      reject(err);
+    };
+    server.on("error", onError);
+    server.once("listening", () => {
+      server.off("error", onError);
+      const addr = server.address();
+      resolve(
+        typeof addr === "object" && addr !== null ? { host: opts.host, port: addr.port } : { host: opts.host, port }
+      );
+    });
+    server.listen(port, opts.host);
+  });
+}
+function hasWebAssets() {
+  return fs10.existsSync(path11.join(WEB_ROOT, "index.html"));
+}
+function isAllowedHost(header, opts) {
+  if (!header) return false;
+  const name = header.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
+  return name === "localhost" || name === "127.0.0.1" || name === "::1" || name === opts.host.toLowerCase();
+}
+function serveStatic(pathname, res) {
+  if (!hasWebAssets()) {
+    send(res, 503, {
+      error: "UI assets are missing \u2014 run `npm run build:web` (or reinstall the plugin)"
+    });
+    return;
+  }
+  const rel = decodeURIComponent(pathname).replace(/^\/+/, "");
+  const target = path11.resolve(WEB_ROOT, rel);
+  const contained = target === path11.resolve(WEB_ROOT) || target.startsWith(path11.resolve(WEB_ROOT) + path11.sep);
+  const file = contained && rel !== "" && fs10.existsSync(target) && fs10.statSync(target).isFile() ? target : path11.join(WEB_ROOT, "index.html");
+  const ext = path11.extname(file);
+  res.setHeader("Content-Type", CONTENT_TYPES[ext] ?? "application/octet-stream");
+  res.setHeader(
+    "Cache-Control",
+    file.includes(`${path11.sep}assets${path11.sep}`) ? "public, max-age=31536000, immutable" : "no-cache"
+  );
+  res.writeHead(200);
+  fs10.createReadStream(file).pipe(res);
+}
+function send(res, status, body) {
+  const json = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(json)
+  });
+  res.end(json);
+}
+var WEB_ROOT, CONTENT_TYPES;
+var init_server = __esm({
+  "src/serve/server.ts"() {
+    "use strict";
+    init_api();
+    WEB_ROOT = fileURLToPath4(new URL("./web/", import.meta.url));
+    CONTENT_TYPES = {
+      ".html": "text/html; charset=utf-8",
+      ".js": "text/javascript; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+      ".json": "application/json; charset=utf-8",
+      ".svg": "image/svg+xml",
+      ".ico": "image/x-icon",
+      ".png": "image/png",
+      ".woff2": "font/woff2",
+      ".map": "application/json; charset=utf-8"
+    };
+  }
+});
+
 // node_modules/zod/v4/core/core.js
 // @__NO_SIDE_EFFECTS__
 function $constructor(name, initializer3, params) {
@@ -7133,10 +7669,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path10) {
-  if (!path10)
+function getElementAtPath(obj, path13) {
+  if (!path13)
     return obj;
-  return path10.reduce((acc, key) => acc?.[key], obj);
+  return path13.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -7464,11 +8000,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path10, issues) {
+function prefixIssues(path13, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path10);
+    iss.path.unshift(path13);
     return iss;
   });
 }
@@ -7685,16 +8221,16 @@ function flattenError(error2, mapper = (issue2) => issue2.message) {
 }
 function formatError(error2, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error3, path10 = []) => {
+  const processError = (error3, path13 = []) => {
     for (const issue2 of error3.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path10, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path13, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path10, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path13, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path10, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path13, ...issue2.path]);
       } else {
-        const fullpath = [...path10, ...issue2.path];
+        const fullpath = [...path13, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -10542,7 +11078,7 @@ function _check(fn, params) {
   ch._zod.check = fn;
   return ch;
 }
-var init_api = __esm({
+var init_api2 = __esm({
   "node_modules/zod/v4/core/api.js"() {
     init_checks();
     init_util();
@@ -11274,7 +11810,7 @@ var init_core2 = __esm({
     init_locales();
     init_registries();
     init_doc();
-    init_api();
+    init_api2();
     init_to_json_schema();
     init_json_schema();
   }
@@ -18490,8 +19026,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path10) {
-      let input = path10;
+    function removeDotSegments(path13) {
+      let input = path13;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -18743,8 +19279,8 @@ var require_schemes = __commonJS({
         wsComponent.secure = void 0;
       }
       if (wsComponent.resourceName) {
-        const [path10, query] = wsComponent.resourceName.split("?");
-        wsComponent.path = path10 && path10 !== "/" ? path10 : void 0;
+        const [path13, query] = wsComponent.resourceName.split("?");
+        wsComponent.path = path13 && path13 !== "/" ? path13 : void 0;
         wsComponent.query = query;
         wsComponent.resourceName = void 0;
       }
@@ -18803,7 +19339,7 @@ var require_schemes = __commonJS({
       urnComponent.nss = (uuidComponent.uuid || "").toLowerCase();
       return urnComponent;
     }
-    var http = (
+    var http2 = (
       /** @type {SchemeHandler} */
       {
         scheme: "http",
@@ -18816,7 +19352,7 @@ var require_schemes = __commonJS({
       /** @type {SchemeHandler} */
       {
         scheme: "https",
-        domainHost: http.domainHost,
+        domainHost: http2.domainHost,
         parse: httpParse,
         serialize: httpSerialize
       }
@@ -18860,7 +19396,7 @@ var require_schemes = __commonJS({
     var SCHEMES = (
       /** @type {Record<SchemeName, SchemeHandler>} */
       {
-        http,
+        http: http2,
         https,
         ws,
         wss,
@@ -22143,12 +22679,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs9, exportName) {
+    function addFormats(ajv, list, fs12, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs9[f]);
+        ajv.addFormat(f, fs12[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -22231,7 +22767,7 @@ var init_ajv_provider = __esm({
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/server.js
 var ExperimentalServerTasks;
-var init_server = __esm({
+var init_server2 = __esm({
   "node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/server.js"() {
     init_types2();
     ExperimentalServerTasks = class {
@@ -22489,13 +23025,13 @@ var init_helpers = __esm({
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js
 var Server;
-var init_server2 = __esm({
+var init_server3 = __esm({
   "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js"() {
     init_protocol();
     init_types2();
     init_ajv_provider();
     init_zod_compat();
-    init_server();
+    init_server2();
     init_helpers();
     Server = class extends Protocol {
       /**
@@ -22981,9 +23517,9 @@ var init_stdio2 = __esm({
 });
 
 // src/mcp/server.ts
-var server_exports = {};
-__export(server_exports, {
-  createServer: () => createServer,
+var server_exports2 = {};
+__export(server_exports2, {
+  createServer: () => createServer2,
   serve: () => serve
 });
 import { existsSync, readFileSync } from "node:fs";
@@ -23003,7 +23539,7 @@ function errorContent(error2, code, next) {
   const payload = { error: error2, ...code !== void 0 ? { code } : {}, ...next ? { next } : {} };
   return { content: [{ type: "text", text: JSON.stringify(payload) }], isError: true };
 }
-function createServer(seekr) {
+function createServer2(seekr) {
   const s = seekr ?? new Codeseekr();
   let lastRefreshAt = 0;
   const server = new Server(
@@ -23137,15 +23673,15 @@ function createServer(seekr) {
   };
 }
 async function serve(seekr) {
-  const { server } = createServer(seekr);
+  const { server } = createServer2(seekr);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }
 var parsedTtl, REFRESH_TTL_MS, version2, JobQueue;
-var init_server3 = __esm({
+var init_server4 = __esm({
   "src/mcp/server.ts"() {
     "use strict";
-    init_server2();
+    init_server3();
     init_stdio2();
     init_types2();
     init_src();
@@ -23193,8 +23729,8 @@ if (!process.execArgv.includes("--liftoff-only")) {
 }
 
 // src/cli.ts
-import path9 from "node:path";
-import fs8 from "node:fs";
+import path12 from "node:path";
+import fs11 from "node:fs";
 import os2 from "node:os";
 import { readFileSync as readFileSync2 } from "node:fs";
 
@@ -23434,6 +23970,7 @@ function clip(s, cols) {
 // src/cli.ts
 init_format();
 init_tools();
+init_telemetry();
 init_style();
 var program2 = new Command();
 var { version: version3 } = JSON.parse(
@@ -23517,7 +24054,7 @@ program2.command("index").description("Index one or more repositories. Increment
     }
     dash.start();
     for (const target of targets) {
-      dash.log(`Indexing ${path9.resolve(target)} \u2026`);
+      dash.log(`Indexing ${path12.resolve(target)} \u2026`);
       const r2 = await seekr.indexRepo(target, {
         name: opts.name,
         force: opts.force,
@@ -23665,10 +24202,16 @@ repos.command("remove").description("Remove a repository and its chunks from the
     seekr.close();
   }
 });
-program2.command("purge").description("Remove a repository and its data, or prune/clear the embed cache; reclaims disk space either way.").argument("[nameOrPath]", "repo name or path (omit with --cache)").option("--cache", "prune the embed cache with the configured limits instead of purging a repo").option("--all", "with --cache: clear the cache entirely instead of pruning").option("-y, --yes", "skip confirmation prompt").action(async (nameOrPath, opts) => {
+program2.command("purge").description("Remove a repository and its data, prune/clear the embed cache, or erase local search telemetry; reclaims disk space either way.").argument("[nameOrPath]", "repo name or path (omit with --cache/--telemetry)").option("--cache", "prune the embed cache with the configured limits instead of purging a repo").option("--telemetry", "delete the local search telemetry log instead of purging a repo").option("--all", "with --cache: clear the cache entirely instead of pruning").option("-y, --yes", "skip confirmation prompt").action(async (nameOrPath, opts) => {
   const seekr = makeCodeseekr();
   try {
     if (opts.all && !opts.cache) fail("--all requires --cache");
+    if (opts.telemetry) {
+      if (nameOrPath) fail("--telemetry does not take a repo argument");
+      const removed = purgeTelemetry(seekr.config.dataDir);
+      console.log(okLine(removed ? "removed telemetry log" : "no telemetry log to remove"));
+      return;
+    }
     if (opts.cache) {
       if (nameOrPath) fail("--cache does not take a repo argument");
       if (opts.all) {
@@ -23718,7 +24261,7 @@ program2.command("reset").description("Erase the index database entirely (all re
     ...cliOpts.model ? { embedding: { model: cliOpts.model } } : {}
   });
   const db = dbPath(cfg);
-  const targets = [db, `${db}-wal`, `${db}-shm`].filter((f) => fs8.existsSync(f));
+  const targets = [db, `${db}-wal`, `${db}-shm`].filter((f) => fs11.existsSync(f));
   if (targets.length === 0) {
     console.log(`Nothing to erase; no index database at ${db}.`);
     return;
@@ -23732,7 +24275,7 @@ program2.command("reset").description("Erase the index database entirely (all re
       return;
     }
   }
-  for (const f of targets) fs8.unlinkSync(f);
+  for (const f of targets) fs11.unlinkSync(f);
   console.log(okLine(`erased ${db}`));
   console.log(hintLine("`codeseekr index <path>` for each project you want searchable"));
 });
@@ -23816,42 +24359,106 @@ program2.command("doctor").description("Health check for agents: platform, runti
   }
 });
 program2.command("link").description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.").action(() => {
-  const launcher = path9.join(os2.homedir(), ".codeseekr/bin/codeseekr");
-  if (!fs8.existsSync(launcher)) {
+  const launcher = path12.join(os2.homedir(), ".codeseekr/bin/codeseekr");
+  if (!fs11.existsSync(launcher)) {
     console.error(stderrLines.failLine("Launcher not found at ~/.codeseekr/bin/codeseekr \u2014 reinstall the plugin or run the SessionStart hook first."));
     process.exitCode = 1;
     return;
   }
   const pathDirs = (process.env.PATH ?? "").split(":");
   const candidates = [
-    path9.join(os2.homedir(), ".local/bin"),
-    path9.join(os2.homedir(), "bin"),
+    path12.join(os2.homedir(), ".local/bin"),
+    path12.join(os2.homedir(), "bin"),
     "/opt/homebrew/bin",
     "/usr/local/bin"
   ];
   for (const dir of candidates) {
     if (!pathDirs.includes(dir)) continue;
     try {
-      fs8.accessSync(dir, fs8.constants.W_OK);
+      fs11.accessSync(dir, fs11.constants.W_OK);
     } catch {
       continue;
     }
-    const dest = path9.join(dir, "codeseekr");
+    const dest = path12.join(dir, "codeseekr");
     try {
-      fs8.unlinkSync(dest);
+      fs11.unlinkSync(dest);
     } catch {
     }
-    fs8.symlinkSync(launcher, dest);
+    fs11.symlinkSync(launcher, dest);
     console.log(okLine(`linked ${dest} \u2192 ${launcher}`));
     return;
   }
   console.log(okLine(`launcher at ${launcher} (add ~/.codeseekr/bin to PATH if \`codeseekr\` is still not found)`));
 });
+program2.command("serve").description("Host the local web GUI over the existing index: search the call graph, browse symbols, read files. Read-only.").option("-p, --port <n>", "port to bind (walks forward if taken)", (v) => parseInt(v, 10)).option("-H, --host <host>", "interface to bind (default 127.0.0.1; anything else exposes your source)").option("--open", "open the URL in your browser once it is listening").option(
+  "--refresh",
+  "refresh the index before each search, like the CLI does. Off by default because it writes to the index and this surface is otherwise read-only."
+).action(async (opts) => {
+  const seekr = makeCodeseekr();
+  const { createServer: createServer3, listen: listen2, hasWebAssets: hasWebAssets2 } = await Promise.resolve().then(() => (init_server(), server_exports));
+  if (!hasWebAssets2()) {
+    fail("UI assets are missing. Run `npm run build` (which builds web/) and try again.");
+  }
+  const settings = {
+    host: opts.host ?? seekr.config.serve.host,
+    port: opts.port ?? seekr.config.serve.port,
+    refresh: opts.refresh ?? false
+  };
+  const readiness = seekr.searchReadiness();
+  const server = createServer3(seekr, settings);
+  const { host, port } = await listen2(server, settings);
+  const url = `http://${host === "0.0.0.0" || host === "::" ? "localhost" : host}:${port}`;
+  console.log(heading("codeseekr serve"));
+  console.log(okLine(`listening on ${style.bold(url)}`));
+  const stopHint = process.stdin.isTTY ? "q, Esc, or Ctrl-C to stop" : "Ctrl-C to stop";
+  console.log(noteLine(`read-only${settings.refresh ? " (index refresh enabled)" : ""} \xB7 ${stopHint}`));
+  if (readiness.code !== 0) {
+    console.log(hintLine(`${readiness.status}${readiness.next ? ` \u2014 run \`${readiness.next}\`` : ""}`));
+  }
+  if (settings.host !== "127.0.0.1" && settings.host !== "localhost") {
+    console.log(
+      hintLine(`bound to ${settings.host}: anyone who can reach this host can read your indexed source`)
+    );
+  }
+  if (opts.open) {
+    const { spawn: spawn3 } = await import("node:child_process");
+    spawn3("open", [url], { stdio: "ignore", detached: true }).unref();
+  }
+  let restoreTty = () => {
+  };
+  const shutdown = () => {
+    restoreTty();
+    server.close(() => process.exit(0));
+    server.closeAllConnections?.();
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  restoreTty = onQuitKey(shutdown);
+  process.on("exit", () => restoreTty());
+});
 program2.command("mcp").description("Start codeseekr as an MCP stdio server. Launched by a host; not intended for direct terminal use.").action(async () => {
-  const { serve: serve2 } = await Promise.resolve().then(() => (init_server3(), server_exports));
+  const { serve: serve2 } = await Promise.resolve().then(() => (init_server4(), server_exports2));
   await serve2(makeCodeseekr());
 });
 program2.parseAsync(process.argv);
+function onQuitKey(quit) {
+  const stdin = process.stdin;
+  if (!stdin.isTTY) return () => {
+  };
+  stdin.setRawMode(true);
+  stdin.resume();
+  const onData = (data) => {
+    const escape2 = data.length === 1 && data[0] === 27;
+    const key = data.toString();
+    if (escape2 || data[0] === 3 || key === "q" || key === "Q") quit();
+  };
+  stdin.on("data", onData);
+  return () => {
+    stdin.off("data", onData);
+    stdin.setRawMode(false);
+    stdin.pause();
+  };
+}
 async function autoRefresh(seekr, embed, repos2) {
   let announced = false;
   const { results, errors } = await seekr.refreshIndex({

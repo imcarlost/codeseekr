@@ -103,6 +103,17 @@ export interface SearchResult extends StoredChunk {
   /** Per-retriever ranks for transparency (1-based; undefined if not retrieved). */
   denseRank?: number;
   bm25Rank?: number;
+  /** Raw dense-arm cosine similarity (1 - vec0 cosine distance; higher is better). Absent when the dense arm didn't fire. */
+  cosine?: number;
+  /** Raw sparse-arm bm25() score (more negative = better). Absent when the sparse arm didn't fire. */
+  bm25Score?: number;
+  /**
+   * How unusual `cosine` is against a per-query null distribution (position
+   * within a fixed random sample of stored chunks), in [0, 1]. Not a
+   * probability of relevance — see calibrate.ts. Absent under keyword-only
+   * search (no vectors, no null) or when the vector sample isn't ready yet.
+   */
+  distinctiveness?: number;
 }
 
 /** Per-repo ranked results returned by searchPerRepo. */
@@ -214,6 +225,23 @@ export interface CodeseekrConfig {
      */
     maxBlockLines: number;
     /**
+     * Local, opt-in search telemetry (off by default). When enabled, every
+     * search/inspect call appends one JSONL record under `<dataDir>/telemetry.jsonl`
+     * (query text, mode, repos, per-result features and displayed rank). Exists
+     * to accumulate the labels ranking/abstention work eventually needs; never
+     * transmitted anywhere.
+     */
+    telemetry: {
+      enabled: boolean;
+      /**
+       * Probability of swapping each adjacent result pair before display, to
+       * de-bias inspect-derived relevance judgments from position bias. Applies
+       * only while telemetry is enabled; every swap is itself recorded so it can
+       * be corrected for in analysis.
+       */
+      interleaveProb: number;
+    };
+    /**
      * Graph traversal applied to the retrieval seeds. Retrieval alone answers
      * "which chunk looks like the query"; the question an agent actually asks
      * ("how does X work") is answered by the machinery around that chunk, and
@@ -242,5 +270,15 @@ export interface CodeseekrConfig {
        */
       bodies: number;
     };
+  };
+  /** The local web GUI (`codeseekr serve`). Read-only; never started implicitly. */
+  serve: {
+    /** Default port. Taken ports are skipped forward at bind time. */
+    port: number;
+    /**
+     * Interface to bind. Loopback by default — the index holds the user's
+     * source, so exposing it on a routable address has to be a deliberate act.
+     */
+    host: string;
   };
 }

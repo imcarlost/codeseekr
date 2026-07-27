@@ -114,6 +114,25 @@ Rows lead with a repo-qualified anchor and carry the signature when one was capt
 
 This is the CLI half of the `symbols` MCP tool; both render identical rows.
 
+## Web GUI
+
+```bash
+codeseekr serve                     # http://127.0.0.1:7337
+codeseekr serve --open              # …and open it in a browser
+codeseekr serve --port 8080
+```
+
+| Flag | Meaning |
+| ---- | ------- |
+| `-p, --port <n>` | port to bind (default 7337; walks forward if taken) |
+| `-H, --host <host>` | interface to bind (default `127.0.0.1`) |
+| `--open` | open the URL once the server is listening |
+| `--refresh` | refresh the index before each search, as the CLI does |
+
+Runs in the foreground until you press `q`, `Esc`, or `Ctrl-C`. The defaults also come from config (`serve.port`, `serve.host`) and the environment (`CODESEEKR_SERVE_PORT`, `CODESEEKR_SERVE_HOST`); see [Configuration](configuration.md).
+
+The server is **read-only and loopback-only**: GET requests only, a validated `Host` header, and file reads confined to registered repository roots. It also skips the pre-search index refresh, because that writes — `--refresh` opts back in. Binding `--host` to anything other than the loopback address exposes your indexed source to anyone who can reach the machine, and the CLI says so on startup.
+
 ## Managing the index
 
 ```bash
