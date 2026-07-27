@@ -1,101 +1,46 @@
 {
   "full": {
     "overall": {
-      "recallAtK": 0.6333333333333333,
-      "mrr": 0.538888888888889,
-      "n": 30
-    },
-    "byCategory": {
-      "semantic": {
-        "recallAtK": 0.8125,
-        "mrr": 0.7083333333333334,
-        "n": 16
-      },
-      "exact": {
-        "recallAtK": 0.625,
-        "mrr": 0.4791666666666667,
-        "n": 8
-      },
-      "structural-adjacent": {
-        "recallAtK": 0.16666666666666666,
-        "mrr": 0.16666666666666666,
-        "n": 6
-      }
-    },
-    "byRepo": {
-      "click": {
-        "recallAtK": 0.6,
-        "mrr": 0.5555555555555556,
-        "n": 15
-      },
-      "gin": {
-        "recallAtK": 0.6666666666666666,
-        "mrr": 0.5222222222222223,
-        "n": 15
-      }
-    },
-    "golden": {
-      "click-sym-01": true,
-      "click-sym-02": true,
-      "click-sym-03": true,
-      "click-sym-04": true,
-      "click-sym-05": true,
-      "click-call-01": true,
-      "click-call-02": true,
-      "click-call-03": true,
-      "gin-sym-01": true,
-      "gin-sym-02": true,
-      "gin-sym-03": true,
-      "gin-sym-04": true,
-      "gin-sym-05": true,
-      "gin-call-01": true,
-      "gin-call-02": true,
-      "gin-call-03": true
-    },
-    "phase1Ms": 226.81149999797344
-  },
-  "structural": {
-    "overall": {
-      "recallAtK": 0.75,
-      "mrr": 0.46146484688151346,
+      "recallAtK": 1,
+      "mrr": 0.8526285468376922,
       "n": 36
     },
     "byCategory": {
       "semantic": {
-        "recallAtK": 0.75,
-        "mrr": 0.48856872294372294,
+        "recallAtK": 1,
+        "mrr": 0.836050724637681,
         "n": 16
       },
       "exact": {
-        "recallAtK": 0.875,
-        "mrr": 0.59375,
+        "recallAtK": 1,
+        "mrr": 1,
         "n": 8
       },
       "structural-adjacent": {
-        "recallAtK": 0.5,
-        "mrr": 0.3888888888888889,
+        "recallAtK": 1,
+        "mrr": 0.7057471264367816,
         "n": 6
       },
       "mixed": {
-        "recallAtK": 0.8333333333333334,
-        "mrr": 0.28538359788359785,
+        "recallAtK": 1,
+        "mrr": 0.8472222222222222,
         "n": 6
       }
     },
     "byRepo": {
       "click": {
-        "recallAtK": 0.8,
-        "mrr": 0.49336219336219334,
+        "recallAtK": 1,
+        "mrr": 0.8745210727969348,
         "n": 15
       },
       "gin": {
-        "recallAtK": 0.6666666666666666,
-        "mrr": 0.49999999999999994,
+        "recallAtK": 1,
+        "mrr": 0.8328985507246377,
         "n": 15
       },
       "mixed": {
-        "recallAtK": 0.8333333333333334,
-        "mrr": 0.28538359788359785,
+        "recallAtK": 1,
+        "mrr": 0.8472222222222222,
         "n": 6
       }
     },
@@ -105,18 +50,492 @@
       "click-sym-03": true,
       "click-sym-04": true,
       "click-sym-05": true,
-      "click-call-01": true,
-      "click-call-02": true,
-      "click-call-03": true,
       "gin-sym-01": true,
       "gin-sym-02": true,
       "gin-sym-03": true,
       "gin-sym-04": true,
-      "gin-sym-05": true,
-      "gin-call-01": true,
-      "gin-call-02": true,
-      "gin-call-03": true
+      "gin-sym-05": true
     },
-    "phase1Ms": 215.4125000089407
+    "judged": {
+      "n": 12,
+      "precisionAtK": 0.5,
+      "precisionBundle": 0.3569444444444445,
+      "coverage": 0.9652777777777777,
+      "labeledCandidates": 132,
+      "bands": {
+        "high": {
+          "n": 51,
+          "relevant": 26,
+          "rate": 0.5098039215686274
+        },
+        "medium": {
+          "n": 0,
+          "relevant": 0,
+          "rate": null
+        },
+        "low": {
+          "n": 0,
+          "relevant": 0,
+          "rate": null
+        },
+        "unbanded": {
+          "n": 81,
+          "relevant": 17,
+          "rate": 0.20987654320987653
+        }
+      },
+      "byQuery": [
+        {
+          "id": "click-01",
+          "category": "semantic",
+          "precisionAtK": 0.5,
+          "precisionBundle": 0.6666666666666666,
+          "judged": 9,
+          "unjudged": 3
+        },
+        {
+          "id": "click-02",
+          "category": "semantic",
+          "precisionAtK": 0.8,
+          "precisionBundle": 0.5833333333333334,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-09",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.16666666666666666,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-10",
+          "category": "exact",
+          "precisionAtK": 0.6,
+          "precisionBundle": 0.25,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-13",
+          "category": "structural-adjacent",
+          "precisionAtK": 0.4,
+          "precisionBundle": 0.25,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-14",
+          "category": "structural-adjacent",
+          "precisionAtK": 0.5,
+          "precisionBundle": 0.4,
+          "judged": 10,
+          "unjudged": 2
+        },
+        {
+          "id": "gin-01",
+          "category": "semantic",
+          "precisionAtK": 0.8,
+          "precisionBundle": 0.4166666666666667,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "gin-02",
+          "category": "semantic",
+          "precisionAtK": 0.8,
+          "precisionBundle": 0.5,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "gin-09",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.08333333333333333,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "gin-10",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.08333333333333333,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "gin-13",
+          "category": "structural-adjacent",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.08333333333333333,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "gin-14",
+          "category": "structural-adjacent",
+          "precisionAtK": 0.8,
+          "precisionBundle": 0.8,
+          "judged": 5,
+          "unjudged": 0
+        }
+      ]
+    },
+    "abstention": {
+      "signal": "max distinctiveness over the bundle's retrieval seeds",
+      "n": {
+        "answerable": 30,
+        "noAnswer": 10
+      },
+      "sweep": [
+        {
+          "threshold": 0,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.5,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.8,
+          "coverage": 0.975,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0.09999999999999998,
+          "falseAnswerRate": 0.9,
+          "precision": 0.7692307692307693,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 39
+          }
+        },
+        {
+          "threshold": 0.9,
+          "coverage": 0.95,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0.19999999999999996,
+          "falseAnswerRate": 0.8,
+          "precision": 0.7894736842105263,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 38
+          }
+        },
+        {
+          "threshold": 0.95,
+          "coverage": 0.95,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0.19999999999999996,
+          "falseAnswerRate": 0.8,
+          "precision": 0.7894736842105263,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 38
+          }
+        },
+        {
+          "threshold": 0.97,
+          "coverage": 0.95,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0.19999999999999996,
+          "falseAnswerRate": 0.8,
+          "precision": 0.7894736842105263,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 38
+          }
+        },
+        {
+          "threshold": 0.98,
+          "coverage": 0.925,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0.30000000000000004,
+          "falseAnswerRate": 0.7,
+          "precision": 0.8108108108108109,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 37
+          }
+        },
+        {
+          "threshold": 0.99,
+          "coverage": 0.925,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0.30000000000000004,
+          "falseAnswerRate": 0.7,
+          "precision": 0.8108108108108109,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 37
+          }
+        },
+        {
+          "threshold": 0.995,
+          "coverage": 0.85,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0.6,
+          "falseAnswerRate": 0.4,
+          "precision": 0.8823529411764706,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 34
+          }
+        },
+        {
+          "threshold": 1,
+          "coverage": 0.525,
+          "falseAbstentionRate": 0.33333333333333337,
+          "trueAbstentionRate": 0.9,
+          "falseAnswerRate": 0.1,
+          "precision": 0.9523809523809523,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 21
+          }
+        }
+      ],
+      "decision": {
+        "ok": true,
+        "pick": {
+          "threshold": 0.995,
+          "coverage": 0.85,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0.6,
+          "falseAnswerRate": 0.4,
+          "precision": 0.8823529411764706,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 34
+          }
+        },
+        "maxFalseAbstentionRate": 0.05
+      }
+    },
+    "phase1Ms": 245.21099996566772
+  },
+  "structural": {
+    "overall": {
+      "recallAtK": 0.8888888888888888,
+      "mrr": 0.5999337848076112,
+      "n": 36
+    },
+    "byCategory": {
+      "semantic": {
+        "recallAtK": 1,
+        "mrr": 0.6242061745472838,
+        "n": 16
+      },
+      "exact": {
+        "recallAtK": 1,
+        "mrr": 1,
+        "n": 8
+      },
+      "structural-adjacent": {
+        "recallAtK": 0.3333333333333333,
+        "mrr": 0.06666666666666667,
+        "n": 6
+      },
+      "mixed": {
+        "recallAtK": 1,
+        "mrr": 0.53505291005291,
+        "n": 6
+      }
+    },
+    "byRepo": {
+      "click": {
+        "recallAtK": 0.9333333333333333,
+        "mrr": 0.6704627766599597,
+        "n": 15
+      },
+      "gin": {
+        "recallAtK": 0.8,
+        "mrr": 0.5553571428571428,
+        "n": 15
+      },
+      "mixed": {
+        "recallAtK": 1,
+        "mrr": 0.53505291005291,
+        "n": 6
+      }
+    },
+    "golden": {
+      "click-sym-01": true,
+      "click-sym-02": true,
+      "click-sym-03": true,
+      "click-sym-04": true,
+      "click-sym-05": true,
+      "gin-sym-01": true,
+      "gin-sym-02": true,
+      "gin-sym-03": true,
+      "gin-sym-04": true,
+      "gin-sym-05": true
+    },
+    "judged": {
+      "n": 12,
+      "precisionAtK": 0.5722222222222223,
+      "precisionBundle": 0.4324735449735449,
+      "coverage": 0.5750000000000001,
+      "labeledCandidates": 73,
+      "bands": {
+        "high": {
+          "n": 0,
+          "relevant": 0,
+          "rate": null
+        },
+        "medium": {
+          "n": 0,
+          "relevant": 0,
+          "rate": null
+        },
+        "low": {
+          "n": 0,
+          "relevant": 0,
+          "rate": null
+        },
+        "unbanded": {
+          "n": 73,
+          "relevant": 24,
+          "rate": 0.3287671232876712
+        }
+      },
+      "byQuery": [
+        {
+          "id": "click-01",
+          "category": "semantic",
+          "precisionAtK": 0.6666666666666666,
+          "precisionBundle": 0.8,
+          "judged": 5,
+          "unjudged": 7
+        },
+        {
+          "id": "click-02",
+          "category": "semantic",
+          "precisionAtK": 1,
+          "precisionBundle": 0.5,
+          "judged": 4,
+          "unjudged": 8
+        },
+        {
+          "id": "click-09",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.16666666666666666,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-10",
+          "category": "exact",
+          "precisionAtK": 0.6,
+          "precisionBundle": 0.25,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-13",
+          "category": "structural-adjacent",
+          "precisionAtK": 1,
+          "precisionBundle": 0.75,
+          "judged": 4,
+          "unjudged": 8
+        },
+        {
+          "id": "click-14",
+          "category": "structural-adjacent",
+          "precisionAtK": 0.5,
+          "precisionBundle": 0.3333333333333333,
+          "judged": 3,
+          "unjudged": 9
+        },
+        {
+          "id": "gin-01",
+          "category": "semantic",
+          "precisionAtK": 0.75,
+          "precisionBundle": 0.75,
+          "judged": 4,
+          "unjudged": 1
+        },
+        {
+          "id": "gin-02",
+          "category": "semantic",
+          "precisionAtK": 0.75,
+          "precisionBundle": 0.42857142857142855,
+          "judged": 7,
+          "unjudged": 5
+        },
+        {
+          "id": "gin-09",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.1,
+          "judged": 10,
+          "unjudged": 2
+        },
+        {
+          "id": "gin-10",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.1111111111111111,
+          "judged": 9,
+          "unjudged": 3
+        },
+        {
+          "id": "gin-13",
+          "category": "structural-adjacent",
+          "precisionAtK": 0,
+          "precisionBundle": 0,
+          "judged": 2,
+          "unjudged": 3
+        },
+        {
+          "id": "gin-14",
+          "category": "structural-adjacent",
+          "precisionAtK": 1,
+          "precisionBundle": 1,
+          "judged": 1,
+          "unjudged": 4
+        }
+      ]
+    },
+    "phase1Ms": 251.83700001239777
   }
 }
