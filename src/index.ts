@@ -23,6 +23,8 @@ export type { ResolveStatus } from "./search/handles.js";
 export type { Flow, FlowMember, AssembleFlowsOptions } from "./search/flows.js";
 export type { GraphNode, Seed, TraverseOptions } from "./search/traverse.js";
 export { traverse } from "./search/traverse.js";
+export type { TelemetryPoint } from "./telemetry.js";
+export { derivePropensityWeightedPoints } from "./telemetry.js";
 
 /** A machine-readable snapshot of the index for agents (`status --json`). */
 export interface StatusReport {

@@ -33,6 +33,13 @@ import {
   pickAbstentionThreshold,
   mean,
 } from "./lib/metrics.mjs";
+import {
+  brierScore,
+  reliabilityBins,
+  expectedCalibrationError,
+  precisionCoverageCurve,
+  decideBandsVsPercentage,
+} from "./lib/calibration.mjs";
 
 /**
  * Suppression thresholds swept for the abstention report. `distinctiveness` is
@@ -48,6 +55,10 @@ const distIndex = path.join(repoRoot, "dist", "index.js");
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
+const flagValue = (name) => {
+  const i = args.indexOf(name);
+  return i === -1 ? undefined : args[i + 1];
+};
 
 if (flag("--help") || flag("-h")) {
   printHelp();
@@ -57,6 +68,7 @@ if (flag("--help") || flag("-h")) {
 const noEmbed = flag("--no-embed");
 const updateBaseline = flag("--update-baseline");
 const cliSmoke = flag("--cli-smoke");
+const telemetryPathArg = flagValue("--telemetry");
 const section = noEmbed ? "structural" : "full";
 
 main().catch((err) => {
@@ -68,7 +80,7 @@ async function main() {
   if (!fs.existsSync(distIndex)) {
     fail(`dist/index.js not found — run \`npm run build\` first (bench imports the library API).`);
   }
-  const { Codeseekr } = await import(pathToFileUrl(distIndex));
+  const { Codeseekr, loadConfig, derivePropensityWeightedPoints } = await import(pathToFileUrl(distIndex));
 
   const catalog = loadReposCatalog();
   const outcomes = [];
@@ -79,6 +91,7 @@ async function main() {
   // searches the recall/MRR loop already runs, so neither costs an extra pass.
   const judgedPerQuery = [];
   const bandEntries = [];
+  const calibrationPoints = [];
   const abstentionObservations = [];
 
   // One SHARED store for every bench repo — this is how codeseekr actually runs
@@ -124,7 +137,12 @@ async function main() {
           });
           for (const b of scored.blocks) {
             const label = labelFor(b, labeled.candidates);
-            if (label !== undefined) bandEntries.push({ band: b.band, label });
+            if (label === undefined) continue;
+            bandEntries.push({ band: b.band, label });
+            // Calibration wants the raw score `bandFor` collapsed away, not the band.
+            if (b.distinctiveness !== undefined) {
+              calibrationPoints.push({ predicted: b.distinctiveness, outcome: label === "relevant" ? 1 : 0, weight: 1 });
+            }
           }
         }
 
@@ -192,6 +210,8 @@ async function main() {
   const phase1Ms = avg(timings.map((t) => t.phase1Ms).filter((x) => x != null));
   const judged = summarizeJudged(judgedPerQuery, bandEntries);
   const abstention = summarizeAbstention(abstentionObservations);
+  const telemetryInfo = loadTelemetryPoints(loadConfig, derivePropensityWeightedPoints, telemetryPathArg);
+  const calibration = summarizeCalibration(calibrationPoints, telemetryInfo);
   const run = {
     section,
     overall: agg.overall,
@@ -200,6 +220,7 @@ async function main() {
     golden: Object.keys(golden).length ? golden : undefined,
     ...(judged ? { judged } : {}),
     ...(abstention ? { abstention } : {}),
+    ...(calibration ? { calibration } : {}),
     phase1Ms: Number.isFinite(phase1Ms) ? phase1Ms : undefined,
     timings,
   };
@@ -280,7 +301,7 @@ function rankedBlocks(fused) {
   return fused.files
     .flatMap((f) => f.blocks.map((b) => ({ f, b })))
     .sort((x, y) => y.b.score - x.b.score)
-    .map(({ f, b }) => ({ relPath: f.relPath, symbol: b.symbol, band: b.band, hop: b.hop }));
+    .map(({ f, b }) => ({ relPath: f.relPath, symbol: b.symbol, band: b.band, hop: b.hop, distinctiveness: b.distinctiveness }));
 }
 
 /**
@@ -428,6 +449,30 @@ function report(run, outcomes) {
         : `  → DEFERRED: ${a.decision.reason}`,
     );
   }
+
+  if (run.calibration) {
+    const c = run.calibration;
+    console.log(
+      `\ncalibration: ${c.labeled} labeled + ${c.telemetry.n} telemetry point(s)` +
+        (c.telemetry.found ? ` (telemetry: ${c.telemetry.path})` : ` (no telemetry.jsonl at ${c.telemetry.path})`) +
+        ` · Brier ${c.brier === null ? "—" : c.brier.toFixed(3)} · ECE ${c.ece === null ? "—" : c.ece.toFixed(3)}`,
+    );
+    console.table(
+      c.reliability
+        .filter((b) => b.n > 0)
+        .map((b) => ({
+          bin: `${b.lo.toFixed(1)}–${b.hi.toFixed(1)}`,
+          n: b.n,
+          "mean predicted": b.meanPredicted.toFixed(3),
+          "mean observed": b.meanObserved.toFixed(3),
+        })),
+    );
+    console.log(
+      c.decision.ok
+        ? `  → held-out evidence supports a raw percentage (n=${c.decision.n}, ECE ${c.decision.ece.toFixed(3)})`
+        : `  → BANDS STAY: ${c.decision.reason}`,
+    );
+  }
 }
 
 /** Keep the baseline small and stable: metrics + golden pass-map + phase1 time. */
@@ -442,6 +487,10 @@ function stripForBaseline(run) {
     // can see whether the separation moved, but compareToBaseline never fails on
     // it: no threshold has been validated, so there is nothing to regress from.
     ...(run.abstention ? { abstention: run.abstention } : {}),
+    // Same status as abstention: a report pinned for trend-watching, never a
+    // regression gate. The phase 6 decision is a one-time evidence check, not
+    // something a later run should be blocked on re-litigating automatically.
+    ...(run.calibration ? { calibration: run.calibration } : {}),
     ...(run.phase1Ms != null ? { phase1Ms: run.phase1Ms } : {}),
   };
 }
@@ -490,6 +539,44 @@ function summarizeAbstention(observations) {
   };
 }
 
+/**
+ * Load telemetry.jsonl and turn it into propensity-weighted implicit
+ * relevance points (src/telemetry.ts). Telemetry is opt-in and off by
+ * default, so on a fresh machine this legitimately finds nothing — that is
+ * reported, not treated as an error, and the calibration decision below
+ * falls back to the hand-labeled points alone.
+ */
+function loadTelemetryPoints(loadConfig, derivePropensityWeightedPoints, explicitPath) {
+  const cfg = loadConfig();
+  const telemetryPath = explicitPath ?? path.join(cfg.dataDir, "telemetry.jsonl");
+  if (!fs.existsSync(telemetryPath)) return { points: [], path: telemetryPath, found: false };
+  const raw = fs.readFileSync(telemetryPath, "utf8");
+  const points = derivePropensityWeightedPoints(raw, cfg.search.telemetry.interleaveProb);
+  return { points, path: telemetryPath, found: true };
+}
+
+/**
+ * Phase 6: does `distinctiveness`, read as a stated confidence, match the
+ * observed hit rate? Combines the bench's hand-labeled calibration points
+ * (weight 1 each, from the same candidate labels `bandAgreement` uses) with
+ * propensity-weighted telemetry points, when any were found. See
+ * bench/lib/calibration.mjs for what each metric means and its refusal
+ * criteria; bandEntries' running interpretation lives in bench/README.md.
+ */
+function summarizeCalibration(labelPoints, telemetryInfo) {
+  const allPoints = labelPoints.concat(telemetryInfo.points);
+  if (allPoints.length === 0) return undefined;
+  return {
+    labeled: labelPoints.length,
+    telemetry: { n: telemetryInfo.points.length, path: telemetryInfo.path, found: telemetryInfo.found },
+    brier: brierScore(allPoints),
+    ece: expectedCalibrationError(allPoints),
+    reliability: reliabilityBins(allPoints),
+    precisionCoverage: precisionCoverageCurve(allPoints, ABSTENTION_THRESHOLDS),
+    decision: decideBandsVsPercentage(allPoints),
+  };
+}
+
 // ---- helpers --------------------------------------------------------------
 
 function readJson(p) {
@@ -521,6 +608,9 @@ Options:
   --no-embed          structural/phase-1 only; BM25 retrieval; CI-feasible (no MLX)
   --update-baseline   rewrite the matching baseline section (explicit, reviewed)
   --cli-smoke         also run one query through the real CLI for wiring realism
+  --telemetry <path>  telemetry.jsonl to fold into the calibration report
+                      (default: <configured dataDir>/telemetry.jsonl; opt-in and
+                      off by default, so a fresh machine legitimately has none)
   -h, --help          show this help
 
 Full mode is Apple-Silicon-only (MLX embeddings). Structural (--no-embed) runs

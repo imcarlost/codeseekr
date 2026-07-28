@@ -6267,6 +6267,60 @@ var init_indexer = __esm({
   }
 });
 
+// src/search/handles.ts
+function encodeHandle(h) {
+  return `${h.repo}#${h.relPath}@${h.startLine}:${h.symbolPath}:${h.chunkHash8}`;
+}
+function parseHandle(raw) {
+  const m = HANDLE_RE.exec(raw);
+  if (!m) return null;
+  const startLine = Number(m[3]);
+  if (!Number.isInteger(startLine) || startLine < 1) return null;
+  return { repo: m[1], relPath: m[2], startLine, symbolPath: m[4], chunkHash8: m[5] };
+}
+function handleFor(store, repoName, repoId, relPath, startLine, symbolPath) {
+  const hash = store.getChunkContentHash(repoId, relPath, startLine);
+  if (hash === void 0) return void 0;
+  return encodeHandle({ repo: repoName, relPath, startLine, symbolPath, chunkHash8: hash.slice(0, 8) });
+}
+function resolveHandle(store, raw) {
+  const parsed = parseHandle(raw);
+  if (!parsed) return { raw, status: "gone" };
+  const repo = store.getRepoByName(parsed.repo) ?? store.getRepoByPath(parsed.repo);
+  if (!repo) return { raw, status: "gone", parsed };
+  const matches = (relPath, line) => {
+    const hash = store.getChunkContentHash(repo.id, relPath, line);
+    return hash !== void 0 && hash.startsWith(parsed.chunkHash8);
+  };
+  const exact = store.findSymbolByLocation(repo.id, parsed.relPath, parsed.startLine);
+  if (exact) {
+    return { raw, status: matches(exact.relPath, exact.startLine) ? "exact" : "changed", parsed, symbol: exact };
+  }
+  if (matches(parsed.relPath, parsed.startLine)) {
+    const bySymbolPath = store.findSymbolInFile(repo.id, parsed.relPath, parsed.symbolPath);
+    if (bySymbolPath) return { raw, status: "exact", parsed, symbol: bySymbolPath };
+  }
+  const sameFile = store.findSymbolInFile(repo.id, parsed.relPath, parsed.symbolPath);
+  if (sameFile) {
+    return { raw, status: matches(sameFile.relPath, sameFile.startLine) ? "moved" : "changed", parsed, symbol: sameFile };
+  }
+  const candidates = store.querySymbols({ repoIds: [repo.id], pattern: parsed.symbolPath, limit: 8 });
+  if (candidates.length > 0) {
+    const innermost = candidates.reduce(
+      (best, c) => c.endLine - c.startLine < best.endLine - best.startLine ? c : best
+    );
+    return { raw, status: matches(innermost.relPath, innermost.startLine) ? "moved" : "changed", parsed, symbol: innermost };
+  }
+  return { raw, status: "gone", parsed };
+}
+var HANDLE_RE;
+var init_handles = __esm({
+  "src/search/handles.ts"() {
+    "use strict";
+    HANDLE_RE = /^([^#]+)#([^@]+)@(\d+):(.+):([0-9a-f]{8})$/;
+  }
+});
+
 // src/telemetry.ts
 import fs6 from "node:fs";
 import path8 from "node:path";
@@ -6334,6 +6388,7 @@ var FILE_NAME;
 var init_telemetry = __esm({
   "src/telemetry.ts"() {
     "use strict";
+    init_handles();
     FILE_NAME = "telemetry.jsonl";
   }
 });
@@ -6822,60 +6877,6 @@ var init_traverse = __esm({
   }
 });
 
-// src/search/handles.ts
-function encodeHandle(h) {
-  return `${h.repo}#${h.relPath}@${h.startLine}:${h.symbolPath}:${h.chunkHash8}`;
-}
-function parseHandle(raw) {
-  const m = HANDLE_RE.exec(raw);
-  if (!m) return null;
-  const startLine = Number(m[3]);
-  if (!Number.isInteger(startLine) || startLine < 1) return null;
-  return { repo: m[1], relPath: m[2], startLine, symbolPath: m[4], chunkHash8: m[5] };
-}
-function handleFor(store, repoName, repoId, relPath, startLine, symbolPath) {
-  const hash = store.getChunkContentHash(repoId, relPath, startLine);
-  if (hash === void 0) return void 0;
-  return encodeHandle({ repo: repoName, relPath, startLine, symbolPath, chunkHash8: hash.slice(0, 8) });
-}
-function resolveHandle(store, raw) {
-  const parsed = parseHandle(raw);
-  if (!parsed) return { raw, status: "gone" };
-  const repo = store.getRepoByName(parsed.repo) ?? store.getRepoByPath(parsed.repo);
-  if (!repo) return { raw, status: "gone", parsed };
-  const matches = (relPath, line) => {
-    const hash = store.getChunkContentHash(repo.id, relPath, line);
-    return hash !== void 0 && hash.startsWith(parsed.chunkHash8);
-  };
-  const exact = store.findSymbolByLocation(repo.id, parsed.relPath, parsed.startLine);
-  if (exact) {
-    return { raw, status: matches(exact.relPath, exact.startLine) ? "exact" : "changed", parsed, symbol: exact };
-  }
-  if (matches(parsed.relPath, parsed.startLine)) {
-    const bySymbolPath = store.findSymbolInFile(repo.id, parsed.relPath, parsed.symbolPath);
-    if (bySymbolPath) return { raw, status: "exact", parsed, symbol: bySymbolPath };
-  }
-  const sameFile = store.findSymbolInFile(repo.id, parsed.relPath, parsed.symbolPath);
-  if (sameFile) {
-    return { raw, status: matches(sameFile.relPath, sameFile.startLine) ? "moved" : "changed", parsed, symbol: sameFile };
-  }
-  const candidates = store.querySymbols({ repoIds: [repo.id], pattern: parsed.symbolPath, limit: 8 });
-  if (candidates.length > 0) {
-    const innermost = candidates.reduce(
-      (best, c) => c.endLine - c.startLine < best.endLine - best.startLine ? c : best
-    );
-    return { raw, status: matches(innermost.relPath, innermost.startLine) ? "moved" : "changed", parsed, symbol: innermost };
-  }
-  return { raw, status: "gone", parsed };
-}
-var HANDLE_RE;
-var init_handles = __esm({
-  "src/search/handles.ts"() {
-    "use strict";
-    HANDLE_RE = /^([^#]+)#([^@]+)@(\d+):(.+):([0-9a-f]{8})$/;
-  }
-});
-
 // src/search/fused.ts
 import fs7 from "node:fs";
 async function fusedSearch(store, searcher, cfg, query, opts = {}) {
@@ -7233,6 +7234,7 @@ var init_src = __esm({
     init_config();
     init_fused();
     init_traverse();
+    init_telemetry();
     Codeseekr = class {
       config;
       store;

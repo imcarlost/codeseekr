@@ -209,6 +209,54 @@ the system answers confidently about websocket handshakes in a CLI framework.
 The separation is real but shallow, and widening the no-answer set is the
 cheapest way to make the threshold trustworthy.
 
+## Phase 6: calibration — bands stay
+
+Phase 6 asks one question: read as a stated confidence, does `distinctiveness`
+match the observed hit rate closely enough to replace the 3-way band with a
+raw percentage? `bench/lib/calibration.mjs` (Brier score, expected calibration
+error, reliability bins, precision-vs-coverage) and `derivePropensityWeightedPoints`
+(`src/telemetry.ts`) exist to answer it from evidence, not intuition — the
+latter turns a `telemetry.jsonl` log into implicit relevance points, IPS-weighted
+against the `interleave()` swap so a candidate that was only inspected because
+a coin flip bumped it into an early slot doesn't inflate the calibration of
+high-band results. `npm run bench` runs it automatically; `--telemetry <path>`
+overrides the default `<dataDir>/telemetry.jsonl`.
+
+**The decision: bands stay.** On this run — 51 hand-labeled points (the same
+hop-0 seeds `bandAgreement` reports on) plus **0 telemetry points**, since
+telemetry is opt-in and has never been enabled on this machine — the answer is
+no, on two independent grounds:
+
+- **No coverage.** All 51 points land in a single reliability bin (0.9–1.0);
+  9 of the 10 bins are empty. A calibration claim needs the signal's range
+  represented, not one crowded corner of it — `decideBandsVsPercentage`
+  refuses below 3 populated bins for exactly this reason.
+- **Poor calibration even where there IS data.** Within that one bin, mean
+  predicted is 0.996 but mean observed is 0.510 — the score reads as ~99.6%
+  confidence and delivers 51%. Brier score is 0.484, worse than the 0.25 a
+  constant 0.5 guess scores against a 50/50 split. ECE is 0.486.
+
+Both are disqualifying independently; together they're not close. This is the
+plan's risk **"Distinctiveness gets read as relevance anyway"** made
+quantitative rather than argued from the p-value-vs-posterior distinction in
+`src/search/calibrate.ts` alone — and it's consistent with "the distinctiveness
+band is currently degenerate" above: a signal that saturates at the top of its
+range for every seed that survives into a bundle has no room left to be a
+percentage.
+
+**Telemetry is wired but empty.** The IPS-weighted reader is real
+infrastructure, unit-tested (`tests/telemetry.test.ts`), and will fold real
+usage in automatically the next time this bench runs against a `dataDir` that
+has `search.telemetry.enabled` on — no code change needed, just data. Nothing
+here says telemetry evidence would flip the decision; it says there currently
+isn't any to look at.
+
+**Per the plan's phase 6 gate:** this closes **unshipped** — bands stay, and
+that is the valid, documented outcome when the evidence doesn't clear the bar,
+not a placeholder for a follow-up. Re-run `npm run bench --update-baseline`
+after the labeled sample grows or telemetry accumulates; the `calibration`
+block in `baseline.json` is pinned as a trend report, never a regression gate.
+
 ## Manual CodeGraph comparison
 
 There is deliberately **no in-harness CodeGraph adapter**: graph queries and
