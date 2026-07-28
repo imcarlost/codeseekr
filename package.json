@@ -11,9 +11,11 @@
     ".": "./dist/index.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && npm run build:web",
     "postbuild": "cp src/embedding/mlx_embed.py dist/embedding/mlx_embed.py && chmod +x dist/cli.js dist/embedding/mlx_embed.py",
+    "build:web": "node scripts/build-web.mjs",
     "dev": "tsc -w -p tsconfig.json",
+    "dev:web": "npm --prefix web run dev",
     "cli": "node dist/cli.js",
     "test": "tsx --test tests/*.test.ts",
     "eval": "node eval/score.mjs",

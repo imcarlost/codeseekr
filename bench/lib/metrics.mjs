@@ -96,9 +96,198 @@ export function aggregate(outcomes) {
   };
 }
 
+// ─── candidate-level judgments ───────────────────────────────────────────────
+//
+// `expected` answers "did the right file show up at all" — one bit per query.
+// It cannot say how much of what came back was worth reading, and it cannot be
+// joined against a per-result signal like `distinctiveness`, because it has no
+// opinion about the results it doesn't name. Candidate labels close that gap:
+// for a sampled subset of queries, every symbol the search surfaced carries an
+// explicit relevant/irrelevant judgment (bench/labels/<repo>.json).
+//
+// Their locator grammar is deliberately NOT `expected`'s. `expected` is loose
+// on purpose (any one of these, leaf symbol optional). A judgment has to name
+// exactly one symbol — `NoSuchOption.format_message` and
+// `NoSuchCommand.format_message` are different candidates with different
+// labels — so a locator is `relPath#symbolPath` against the full dotted symbol
+// path, with a bare `relPath` reserved for symbol-less gap blocks.
+
+/** Parse a candidate locator into { path, symbol? }. `#` is the separator. */
+export function parseLocator(at) {
+  const idx = at.lastIndexOf("#");
+  if (idx === -1) return { path: at };
+  return { path: at.slice(0, idx), symbol: at.slice(idx + 1) };
+}
+
+/**
+ * True if a result is exactly the candidate a locator names. A locator with a
+ * symbol requires the result's FULL symbol path to match (not the leaf); a
+ * bare-path locator matches only a result with no symbol at all, which is what
+ * a gap block is.
+ */
+export function locatorMatches(result, at) {
+  const { path, symbol } = parseLocator(at);
+  if (result.relPath !== path) return false;
+  if (symbol === undefined) return result.symbol === undefined || result.symbol === null;
+  return result.symbol === symbol;
+}
+
+/**
+ * The label a query's candidate list assigns to one result, or undefined when
+ * the result was never judged. Symbol-bearing locators are tried before
+ * bare-path ones so a gap-block label can never swallow a named symbol in the
+ * same file.
+ */
+export function labelFor(result, candidates) {
+  for (const c of candidates) {
+    if (parseLocator(c.at).symbol !== undefined && locatorMatches(result, c.at)) return c.label;
+  }
+  for (const c of candidates) {
+    if (parseLocator(c.at).symbol === undefined && locatorMatches(result, c.at)) return c.label;
+  }
+  return undefined;
+}
+
+/**
+ * Precision@k over the JUDGED results only. Unjudged results are excluded from
+ * the denominator rather than assumed irrelevant: the label pool is a sample,
+ * and silently scoring an unlabeled candidate as a miss would report a number
+ * about the labeling budget rather than about retrieval. `coverage` is the
+ * honesty check — it should be ~1 against the pin the labels were authored on,
+ * and a drop means the labels have drifted from what search now returns.
+ *
+ * `precision` is null when nothing in the top-k was judged (0/0 is not 0).
+ */
+export function judgedPrecisionAtK(results, candidates, k) {
+  const top = results.slice(0, k);
+  let judged = 0;
+  let relevant = 0;
+  for (const r of top) {
+    const label = labelFor(r, candidates);
+    if (label === undefined) continue;
+    judged++;
+    if (label === "relevant") relevant++;
+  }
+  return {
+    precision: judged === 0 ? null : relevant / judged,
+    judged,
+    relevant,
+    unjudged: top.length - judged,
+    coverage: top.length === 0 ? 1 : judged / top.length,
+  };
+}
+
+/**
+ * Join per-result distinctiveness bands against the labels: for each band, how
+ * many judged results carried it and what share of those were relevant. This is
+ * the table phase 6 needs to decide whether a band means anything — the whole
+ * reason candidate labels exist. It is a report, never a gate: `distinctiveness`
+ * is not a probability of relevance (see src/search/calibrate.ts), so a band's
+ * relevant-rate is an observation about this corpus, not a calibration claim.
+ *
+ * `entries` is a flat list of { band, label } over every judged result of every
+ * labeled query. Results with no band (traversed symbols were never scored
+ * against the query) land in `unbanded`.
+ */
+export function bandAgreement(entries) {
+  const buckets = { high: [], medium: [], low: [], unbanded: [] };
+  for (const e of entries) {
+    const key = e.band && buckets[e.band] ? e.band : "unbanded";
+    buckets[key].push(e);
+  }
+  const out = {};
+  for (const [band, list] of Object.entries(buckets)) {
+    const relevant = list.filter((e) => e.label === "relevant").length;
+    out[band] = { n: list.length, relevant, rate: list.length === 0 ? null : relevant / list.length };
+  }
+  return out;
+}
+
+// ─── abstention ──────────────────────────────────────────────────────────────
+//
+// "Nothing here is relevant" is only a safe thing to say once you know how
+// often it would be said about a query that DID have an answer. That number is
+// the false-abstention rate, and it cannot be estimated from a query set where
+// every query has an answer — hence the `no-answer` category in
+// bench/queries/no-answer.json.
+//
+// An observation is one query under one suppression threshold:
+//   { answerable: boolean, score: number|null, hit: 0|1 }
+// `score` is the signal the rule fires on (the bench feeds the highest
+// distinctiveness among the bundle's retrieval seeds); null means the bundle
+// carried no scored seed at all, which always abstains. `hit` is whether an
+// ANSWERED answerable query actually landed its expected target — so precision
+// under abstention is measured against real retrieval success, not against the
+// mere act of answering.
+
+/** Outcomes of one suppression threshold over a set of observations. */
+export function abstentionAt(observations, threshold) {
+  const answers = (o) => o.score !== null && o.score !== undefined && o.score >= threshold;
+
+  const answerable = observations.filter((o) => o.answerable);
+  const noAnswer = observations.filter((o) => !o.answerable);
+
+  const answeredAnswerable = answerable.filter(answers);
+  const answeredNoAnswer = noAnswer.filter(answers);
+  const answered = answeredAnswerable.length + answeredNoAnswer.length;
+  const correct = answeredAnswerable.reduce((a, o) => a + (o.hit ? 1 : 0), 0);
+
+  return {
+    threshold,
+    // Share of ALL queries the system still answers.
+    coverage: observations.length === 0 ? 0 : answered / observations.length,
+    // Answerable queries wrongly suppressed. The dangerous error.
+    falseAbstentionRate: answerable.length === 0 ? 0 : 1 - answeredAnswerable.length / answerable.length,
+    // No-answer queries correctly suppressed. The whole point of the rule.
+    trueAbstentionRate: noAnswer.length === 0 ? 0 : 1 - answeredNoAnswer.length / noAnswer.length,
+    // No-answer queries the system confidently answered anyway.
+    falseAnswerRate: noAnswer.length === 0 ? 0 : answeredNoAnswer.length / noAnswer.length,
+    // Of everything answered, the share that was an answerable query we got right.
+    precision: answered === 0 ? null : correct / answered,
+    n: { total: observations.length, answerable: answerable.length, noAnswer: noAnswer.length, answered },
+  };
+}
+
+/** `abstentionAt` over a list of thresholds, ascending. */
+export function abstentionSweep(observations, thresholds) {
+  return [...thresholds].sort((a, b) => a - b).map((t) => abstentionAt(observations, t));
+}
+
+/**
+ * Pick a suppression threshold from a sweep, or refuse to.
+ *
+ * The constraint is one-sided on purpose: suppressing a real answer is a much
+ * worse failure than answering a no-answer query, so `maxFalseAbstentionRate`
+ * is a hard cap and true-abstention is what we maximize under it. A sweep where
+ * no threshold both stays under the cap AND suppresses anything at all returns
+ * `{ ok: false }` — that is the documented "defer the threshold" outcome, not
+ * an error, and callers are expected to record it rather than relax the cap.
+ */
+export function pickAbstentionThreshold(sweep, opts = {}) {
+  const maxFalseAbstentionRate = opts.maxFalseAbstentionRate ?? 0.05;
+  const eligible = sweep.filter((s) => s.falseAbstentionRate <= maxFalseAbstentionRate);
+  if (eligible.length === 0) {
+    return {
+      ok: false,
+      reason: `every threshold in the sweep falsely abstains on more than ${(maxFalseAbstentionRate * 100).toFixed(0)}% of answerable queries`,
+    };
+  }
+  const best = eligible.reduce((a, b) => {
+    if (b.trueAbstentionRate !== a.trueAbstentionRate) return b.trueAbstentionRate > a.trueAbstentionRate ? b : a;
+    return b.threshold > a.threshold ? b : a;
+  });
+  if (best.trueAbstentionRate === 0) {
+    return {
+      ok: false,
+      reason: `no threshold under the ${(maxFalseAbstentionRate * 100).toFixed(0)}% false-abstention cap suppresses any no-answer query — the signal does not separate them`,
+    };
+  }
+  return { ok: true, pick: best, maxFalseAbstentionRate };
+}
+
 /** Regression tolerances for the gate. */
 export const TOLERANCE = {
-  metric: 0.05, // recall@k / MRR absolute drop allowed
+  metric: 0.05, // recall@k / MRR / judged precision@k absolute drop allowed
   phase1TimePct: 0.3, // phase-1 time regression allowed (fraction)
 };
 
@@ -124,6 +313,17 @@ export function compareToBaseline(run, baseline) {
     }
     if (run.overall.mrr < baseline.overall.mrr - m) {
       regressions.push(`MRR dropped ${fmt(baseline.overall.mrr)} → ${fmt(run.overall.mrr)} (> ${m})`);
+    }
+  }
+
+  // Judged precision@k, when both sides have it. Same tolerance as recall: it
+  // is the same kind of quantity (a rate over a small labeled sample) and it
+  // moves for the same reasons.
+  if (baseline.judged?.precisionAtK != null && run.judged?.precisionAtK != null) {
+    if (run.judged.precisionAtK < baseline.judged.precisionAtK - m) {
+      regressions.push(
+        `judged precision@k dropped ${fmt(baseline.judged.precisionAtK)} → ${fmt(run.judged.precisionAtK)} (> ${m})`,
+      );
     }
   }
 

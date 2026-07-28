@@ -1,101 +1,46 @@
 {
   "full": {
     "overall": {
-      "recallAtK": 0.6333333333333333,
-      "mrr": 0.538888888888889,
-      "n": 30
-    },
-    "byCategory": {
-      "semantic": {
-        "recallAtK": 0.8125,
-        "mrr": 0.7083333333333334,
-        "n": 16
-      },
-      "exact": {
-        "recallAtK": 0.625,
-        "mrr": 0.4791666666666667,
-        "n": 8
-      },
-      "structural-adjacent": {
-        "recallAtK": 0.16666666666666666,
-        "mrr": 0.16666666666666666,
-        "n": 6
-      }
-    },
-    "byRepo": {
-      "click": {
-        "recallAtK": 0.6,
-        "mrr": 0.5555555555555556,
-        "n": 15
-      },
-      "gin": {
-        "recallAtK": 0.6666666666666666,
-        "mrr": 0.5222222222222223,
-        "n": 15
-      }
-    },
-    "golden": {
-      "click-sym-01": true,
-      "click-sym-02": true,
-      "click-sym-03": true,
-      "click-sym-04": true,
-      "click-sym-05": true,
-      "click-call-01": true,
-      "click-call-02": true,
-      "click-call-03": true,
-      "gin-sym-01": true,
-      "gin-sym-02": true,
-      "gin-sym-03": true,
-      "gin-sym-04": true,
-      "gin-sym-05": true,
-      "gin-call-01": true,
-      "gin-call-02": true,
-      "gin-call-03": true
-    },
-    "phase1Ms": 226.81149999797344
-  },
-  "structural": {
-    "overall": {
-      "recallAtK": 0.75,
-      "mrr": 0.46146484688151346,
+      "recallAtK": 1,
+      "mrr": 0.8526285468376922,
       "n": 36
     },
     "byCategory": {
       "semantic": {
-        "recallAtK": 0.75,
-        "mrr": 0.48856872294372294,
+        "recallAtK": 1,
+        "mrr": 0.836050724637681,
         "n": 16
       },
       "exact": {
-        "recallAtK": 0.875,
-        "mrr": 0.59375,
+        "recallAtK": 1,
+        "mrr": 1,
         "n": 8
       },
       "structural-adjacent": {
-        "recallAtK": 0.5,
-        "mrr": 0.3888888888888889,
+        "recallAtK": 1,
+        "mrr": 0.7057471264367816,
         "n": 6
       },
       "mixed": {
-        "recallAtK": 0.8333333333333334,
-        "mrr": 0.28538359788359785,
+        "recallAtK": 1,
+        "mrr": 0.8472222222222222,
         "n": 6
       }
     },
     "byRepo": {
       "click": {
-        "recallAtK": 0.8,
-        "mrr": 0.49336219336219334,
+        "recallAtK": 1,
+        "mrr": 0.8745210727969348,
         "n": 15
       },
       "gin": {
-        "recallAtK": 0.6666666666666666,
-        "mrr": 0.49999999999999994,
+        "recallAtK": 1,
+        "mrr": 0.8328985507246377,
         "n": 15
       },
       "mixed": {
-        "recallAtK": 0.8333333333333334,
-        "mrr": 0.28538359788359785,
+        "recallAtK": 1,
+        "mrr": 0.8472222222222222,
         "n": 6
       }
     },
@@ -105,18 +50,726 @@
       "click-sym-03": true,
       "click-sym-04": true,
       "click-sym-05": true,
-      "click-call-01": true,
-      "click-call-02": true,
-      "click-call-03": true,
       "gin-sym-01": true,
       "gin-sym-02": true,
       "gin-sym-03": true,
       "gin-sym-04": true,
-      "gin-sym-05": true,
-      "gin-call-01": true,
-      "gin-call-02": true,
-      "gin-call-03": true
+      "gin-sym-05": true
     },
-    "phase1Ms": 215.4125000089407
+    "judged": {
+      "n": 12,
+      "precisionAtK": 0.5,
+      "precisionBundle": 0.3569444444444445,
+      "coverage": 0.9652777777777777,
+      "labeledCandidates": 132,
+      "bands": {
+        "high": {
+          "n": 51,
+          "relevant": 26,
+          "rate": 0.5098039215686274
+        },
+        "medium": {
+          "n": 0,
+          "relevant": 0,
+          "rate": null
+        },
+        "low": {
+          "n": 0,
+          "relevant": 0,
+          "rate": null
+        },
+        "unbanded": {
+          "n": 81,
+          "relevant": 17,
+          "rate": 0.20987654320987653
+        }
+      },
+      "byQuery": [
+        {
+          "id": "click-01",
+          "category": "semantic",
+          "precisionAtK": 0.5,
+          "precisionBundle": 0.6666666666666666,
+          "judged": 9,
+          "unjudged": 3
+        },
+        {
+          "id": "click-02",
+          "category": "semantic",
+          "precisionAtK": 0.8,
+          "precisionBundle": 0.5833333333333334,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-09",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.16666666666666666,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-10",
+          "category": "exact",
+          "precisionAtK": 0.6,
+          "precisionBundle": 0.25,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-13",
+          "category": "structural-adjacent",
+          "precisionAtK": 0.4,
+          "precisionBundle": 0.25,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-14",
+          "category": "structural-adjacent",
+          "precisionAtK": 0.5,
+          "precisionBundle": 0.4,
+          "judged": 10,
+          "unjudged": 2
+        },
+        {
+          "id": "gin-01",
+          "category": "semantic",
+          "precisionAtK": 0.8,
+          "precisionBundle": 0.4166666666666667,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "gin-02",
+          "category": "semantic",
+          "precisionAtK": 0.8,
+          "precisionBundle": 0.5,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "gin-09",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.08333333333333333,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "gin-10",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.08333333333333333,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "gin-13",
+          "category": "structural-adjacent",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.08333333333333333,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "gin-14",
+          "category": "structural-adjacent",
+          "precisionAtK": 0.8,
+          "precisionBundle": 0.8,
+          "judged": 5,
+          "unjudged": 0
+        }
+      ]
+    },
+    "abstention": {
+      "signal": "max distinctiveness over the bundle's retrieval seeds",
+      "n": {
+        "answerable": 30,
+        "noAnswer": 10
+      },
+      "sweep": [
+        {
+          "threshold": 0,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.5,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.8,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.9,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.95,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.97,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.98,
+          "coverage": 0.975,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0.09999999999999998,
+          "falseAnswerRate": 0.9,
+          "precision": 0.7692307692307693,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 39
+          }
+        },
+        {
+          "threshold": 0.99,
+          "coverage": 0.95,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0.19999999999999996,
+          "falseAnswerRate": 0.8,
+          "precision": 0.7894736842105263,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 38
+          }
+        },
+        {
+          "threshold": 0.995,
+          "coverage": 0.85,
+          "falseAbstentionRate": 0.033333333333333326,
+          "trueAbstentionRate": 0.5,
+          "falseAnswerRate": 0.5,
+          "precision": 0.8529411764705882,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 34
+          }
+        },
+        {
+          "threshold": 1,
+          "coverage": 0.55,
+          "falseAbstentionRate": 0.43333333333333335,
+          "trueAbstentionRate": 0.5,
+          "falseAnswerRate": 0.5,
+          "precision": 0.7727272727272727,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 22
+          }
+        }
+      ],
+      "decision": {
+        "ok": true,
+        "pick": {
+          "threshold": 0.995,
+          "coverage": 0.85,
+          "falseAbstentionRate": 0.033333333333333326,
+          "trueAbstentionRate": 0.5,
+          "falseAnswerRate": 0.5,
+          "precision": 0.8529411764705882,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 34
+          }
+        },
+        "maxFalseAbstentionRate": 0.05
+      }
+    },
+    "calibration": {
+      "labeled": 51,
+      "telemetry": {
+        "n": 0,
+        "path": "/Users/imcarlost/.codeseekr/telemetry.jsonl",
+        "found": false
+      },
+      "baseRate": 0.5098039215686274,
+      "discrimination": {
+        "auc": 0.7076923076923077
+      },
+      "raw": {
+        "brier": 0.4824731864181219,
+        "ece": 0.4841452205882353,
+        "skill": -0.930635012113131,
+        "reliability": [
+          {
+            "lo": 0,
+            "hi": 0.1,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.1,
+            "hi": 0.2,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.2,
+            "hi": 0.3,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.3,
+            "hi": 0.4,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.5,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.6,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 0.8,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.8,
+            "hi": 0.9,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.9,
+            "hi": 1,
+            "n": 51,
+            "weight": 51,
+            "meanPredicted": 0.9939491421568627,
+            "meanObserved": 0.5098039215686274
+          }
+        ]
+      },
+      "quantiles": [
+        {
+          "lo": 0.970703125,
+          "hi": 0.982421875,
+          "n": 7,
+          "weight": 7,
+          "meanPredicted": 0.9779575892857143,
+          "meanObserved": 0.2857142857142857
+        },
+        {
+          "lo": 0.98828125,
+          "hi": 0.9921875,
+          "n": 9,
+          "weight": 9,
+          "meanPredicted": 0.9911024305555556,
+          "meanObserved": 0.4444444444444444
+        },
+        {
+          "lo": 0.994140625,
+          "hi": 0.99609375,
+          "n": 10,
+          "weight": 10,
+          "meanPredicted": 0.9951171875,
+          "meanObserved": 0.2
+        },
+        {
+          "lo": 0.998046875,
+          "hi": 0.998046875,
+          "n": 13,
+          "weight": 13,
+          "meanPredicted": 0.998046875,
+          "meanObserved": 0.6153846153846154
+        },
+        {
+          "lo": 1,
+          "hi": 1,
+          "n": 12,
+          "weight": 12,
+          "meanPredicted": 1,
+          "meanObserved": 0.8333333333333334
+        }
+      ],
+      "heldOut": {
+        "n": 51,
+        "brier": 0.23140780694529042,
+        "ece": 0.09304245330743226,
+        "skill": 0.07401276020815328
+      },
+      "precisionCoverage": [
+        {
+          "threshold": 0,
+          "n": 51,
+          "coverage": 1,
+          "precision": 0.5098039215686274
+        },
+        {
+          "threshold": 0.5,
+          "n": 51,
+          "coverage": 1,
+          "precision": 0.5098039215686274
+        },
+        {
+          "threshold": 0.8,
+          "n": 51,
+          "coverage": 1,
+          "precision": 0.5098039215686274
+        },
+        {
+          "threshold": 0.9,
+          "n": 51,
+          "coverage": 1,
+          "precision": 0.5098039215686274
+        },
+        {
+          "threshold": 0.95,
+          "n": 51,
+          "coverage": 1,
+          "precision": 0.5098039215686274
+        },
+        {
+          "threshold": 0.97,
+          "n": 51,
+          "coverage": 1,
+          "precision": 0.5098039215686274
+        },
+        {
+          "threshold": 0.98,
+          "n": 47,
+          "coverage": 0.9215686274509803,
+          "precision": 0.5319148936170213
+        },
+        {
+          "threshold": 0.99,
+          "n": 43,
+          "coverage": 0.8431372549019608,
+          "precision": 0.5348837209302325
+        },
+        {
+          "threshold": 0.995,
+          "n": 30,
+          "coverage": 0.5882352941176471,
+          "precision": 0.6
+        },
+        {
+          "threshold": 1,
+          "n": 12,
+          "coverage": 0.23529411764705882,
+          "precision": 0.8333333333333334
+        }
+      ],
+      "decision": {
+        "ok": false,
+        "reason": "not enough labeled evidence to validate a calibrator: 51 points (26 relevant / 25 not), need >= 200 with >= 50 of each. AUC 0.708 says the ordering carries signal worth calibrating — the block is sample size, not the signal",
+        "n": 51,
+        "weight": 51,
+        "positives": 26,
+        "negatives": 25,
+        "auc": 0.7076923076923077,
+        "base": {
+          "rate": 0.5098039215686274,
+          "brier": 0.2499038831218762
+        },
+        "raw": {
+          "ece": 0.4841452205882353,
+          "brier": 0.4824731864181219,
+          "skill": -0.930635012113131
+        },
+        "calibrated": {
+          "n": 51,
+          "ece": 0.09304245330743226,
+          "brier": 0.23140780694529042,
+          "skill": 0.07401276020815328,
+          "quantileEce": 0.09304245330743237
+        }
+      }
+    },
+    "phase1Ms": 242.72300004959106
+  },
+  "structural": {
+    "overall": {
+      "recallAtK": 0.8888888888888888,
+      "mrr": 0.5999337848076112,
+      "n": 36
+    },
+    "byCategory": {
+      "semantic": {
+        "recallAtK": 1,
+        "mrr": 0.6242061745472838,
+        "n": 16
+      },
+      "exact": {
+        "recallAtK": 1,
+        "mrr": 1,
+        "n": 8
+      },
+      "structural-adjacent": {
+        "recallAtK": 0.3333333333333333,
+        "mrr": 0.06666666666666667,
+        "n": 6
+      },
+      "mixed": {
+        "recallAtK": 1,
+        "mrr": 0.53505291005291,
+        "n": 6
+      }
+    },
+    "byRepo": {
+      "click": {
+        "recallAtK": 0.9333333333333333,
+        "mrr": 0.6704627766599597,
+        "n": 15
+      },
+      "gin": {
+        "recallAtK": 0.8,
+        "mrr": 0.5553571428571428,
+        "n": 15
+      },
+      "mixed": {
+        "recallAtK": 1,
+        "mrr": 0.53505291005291,
+        "n": 6
+      }
+    },
+    "golden": {
+      "click-sym-01": true,
+      "click-sym-02": true,
+      "click-sym-03": true,
+      "click-sym-04": true,
+      "click-sym-05": true,
+      "gin-sym-01": true,
+      "gin-sym-02": true,
+      "gin-sym-03": true,
+      "gin-sym-04": true,
+      "gin-sym-05": true
+    },
+    "judged": {
+      "n": 12,
+      "precisionAtK": 0.5722222222222223,
+      "precisionBundle": 0.4324735449735449,
+      "coverage": 0.5750000000000001,
+      "labeledCandidates": 73,
+      "bands": {
+        "high": {
+          "n": 0,
+          "relevant": 0,
+          "rate": null
+        },
+        "medium": {
+          "n": 0,
+          "relevant": 0,
+          "rate": null
+        },
+        "low": {
+          "n": 0,
+          "relevant": 0,
+          "rate": null
+        },
+        "unbanded": {
+          "n": 73,
+          "relevant": 24,
+          "rate": 0.3287671232876712
+        }
+      },
+      "byQuery": [
+        {
+          "id": "click-01",
+          "category": "semantic",
+          "precisionAtK": 0.6666666666666666,
+          "precisionBundle": 0.8,
+          "judged": 5,
+          "unjudged": 7
+        },
+        {
+          "id": "click-02",
+          "category": "semantic",
+          "precisionAtK": 1,
+          "precisionBundle": 0.5,
+          "judged": 4,
+          "unjudged": 8
+        },
+        {
+          "id": "click-09",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.16666666666666666,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-10",
+          "category": "exact",
+          "precisionAtK": 0.6,
+          "precisionBundle": 0.25,
+          "judged": 12,
+          "unjudged": 0
+        },
+        {
+          "id": "click-13",
+          "category": "structural-adjacent",
+          "precisionAtK": 1,
+          "precisionBundle": 0.75,
+          "judged": 4,
+          "unjudged": 8
+        },
+        {
+          "id": "click-14",
+          "category": "structural-adjacent",
+          "precisionAtK": 0.5,
+          "precisionBundle": 0.3333333333333333,
+          "judged": 3,
+          "unjudged": 9
+        },
+        {
+          "id": "gin-01",
+          "category": "semantic",
+          "precisionAtK": 0.75,
+          "precisionBundle": 0.75,
+          "judged": 4,
+          "unjudged": 1
+        },
+        {
+          "id": "gin-02",
+          "category": "semantic",
+          "precisionAtK": 0.75,
+          "precisionBundle": 0.42857142857142855,
+          "judged": 7,
+          "unjudged": 5
+        },
+        {
+          "id": "gin-09",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.1,
+          "judged": 10,
+          "unjudged": 2
+        },
+        {
+          "id": "gin-10",
+          "category": "exact",
+          "precisionAtK": 0.2,
+          "precisionBundle": 0.1111111111111111,
+          "judged": 9,
+          "unjudged": 3
+        },
+        {
+          "id": "gin-13",
+          "category": "structural-adjacent",
+          "precisionAtK": 0,
+          "precisionBundle": 0,
+          "judged": 2,
+          "unjudged": 3
+        },
+        {
+          "id": "gin-14",
+          "category": "structural-adjacent",
+          "precisionAtK": 1,
+          "precisionBundle": 1,
+          "judged": 1,
+          "unjudged": 4
+        }
+      ]
+    },
+    "phase1Ms": 251.83700001239777
   }
 }

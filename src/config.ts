@@ -45,6 +45,19 @@ const DEFAULTS: CodeseekrConfig = {
     docPenalty: 0.55,
     testPenalty: 0.4,
     maxBlockLines: 80,
+    distinctiveness: {
+      estimator: "sample-tail",
+      nullScope: "repo",
+      sampleSize: 512,
+      // Percentile-space cutoffs: top 5% of the null distribution reads
+      // "high", top 30% "medium", the rest "low".
+      thresholds: { high: 0.95, medium: 0.7 },
+      fullScanLimit: 50_000,
+    },
+    telemetry: {
+      enabled: false,
+      interleaveProb: 0.1,
+    },
     // Depth 2 is the shape of the question agents kept asking by hand: the
     // symbol that matched, what it calls, and what calls that. Depth 3 is
     // reachable per-call for blast-radius questions but is not the default —
@@ -61,6 +74,10 @@ const DEFAULTS: CodeseekrConfig = {
       budget: 12,
       bodies: 3,
     },
+  },
+  serve: {
+    port: 7337,
+    host: "127.0.0.1",
   },
 };
 
@@ -95,6 +112,12 @@ export function loadConfig(overrides: DeepPartial<CodeseekrConfig> = {}): Codese
   if (env.CODESEEKR_AUTO_SETUP) cfg.embedding.autoSetup = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_SETUP);
   if (env.CODESEEKR_WARM_SERVER) cfg.embedding.warmServer = !/^(0|false|no)$/i.test(env.CODESEEKR_WARM_SERVER);
   if (env.CODESEEKR_AUTO_REFRESH) cfg.search.autoRefresh = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_REFRESH);
+  if (env.CODESEEKR_TELEMETRY) cfg.search.telemetry.enabled = !/^(0|false|no)$/i.test(env.CODESEEKR_TELEMETRY);
+  if (env.CODESEEKR_SERVE_PORT) {
+    const port = Number(env.CODESEEKR_SERVE_PORT);
+    if (Number.isInteger(port) && port > 0 && port < 65536) cfg.serve.port = port;
+  }
+  if (env.CODESEEKR_SERVE_HOST) cfg.serve.host = env.CODESEEKR_SERVE_HOST;
   if (env.CODESEEKR_EMBED_IDLE_MS) {
     const ms = Number(env.CODESEEKR_EMBED_IDLE_MS);
     if (Number.isFinite(ms) && ms >= 0) cfg.embedding.idleTimeoutMs = ms;

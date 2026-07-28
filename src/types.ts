@@ -73,11 +73,34 @@ export interface CallSite {
   line: number;
 }
 
+/**
+ * Kind of a contract edge extracted from a schema/IDL source (Phase 5):
+ * `http_route` (OpenAPI), `graphql_op` (GraphQL SDL), `rpc_method` (protobuf
+ * service), `schema_ref` (a named message/type), `event_topic` (reserved —
+ * no extractor produces this yet).
+ */
+export type ContractEdgeKind = "http_route" | "event_topic" | "graphql_op" | "rpc_method" | "schema_ref";
+/** Whether a contract edge declares a contract (the schema source) or uses one (referenced from application code). */
+export type ContractEdgeDirection = "declares" | "uses";
+
+/** A contract edge as extracted from a schema/IDL file, pre-normalization. Carries no repo/file id — assigned at insert time. */
+export interface ContractEdge {
+  line: number;
+  kind: ContractEdgeKind;
+  direction: ContractEdgeDirection;
+  /** Raw token as it appears in the source (e.g. "UserService.GetUser", "GET /users/{id}"). */
+  token: string;
+  /** 0-1; contract-source declarations are as confident as extraction gets. */
+  confidence: number;
+}
+
 /** Everything the chunker extracts from one file in a single AST pass. */
 export interface ChunkResult {
   chunks: Chunk[];
   symbols: SymbolDef[];
   callEdges: CallSite[];
+  /** Typed edges from a contract source (Phase 5) — absent for ordinary code files. */
+  contractEdges?: ContractEdge[];
 }
 
 /** A symbol row as persisted, joined with its repo (for the `symbols` verb). */
@@ -96,6 +119,23 @@ export interface StoredChunk extends Chunk {
   repoName: string;
 }
 
+/** A contract edge as persisted, joined with its repo (Phase 5). */
+export interface StoredContractEdge {
+  id: number;
+  repoId: number;
+  repoName: string;
+  relPath: string;
+  absPath: string;
+  line: number;
+  kind: ContractEdgeKind;
+  direction: ContractEdgeDirection;
+  /** Raw token as it appeared in the source. */
+  rawToken: string;
+  /** Normalized token flow assembly groups on (Phase 5, route/token normalization). */
+  normalizedToken: string;
+  confidence: number;
+}
+
 /** A search hit with fused ranking metadata. */
 export interface SearchResult extends StoredChunk {
   /** Fused relevance score (higher is better). */
@@ -103,6 +143,17 @@ export interface SearchResult extends StoredChunk {
   /** Per-retriever ranks for transparency (1-based; undefined if not retrieved). */
   denseRank?: number;
   bm25Rank?: number;
+  /** Raw dense-arm cosine similarity (1 - vec0 cosine distance; higher is better). Absent when the dense arm didn't fire. */
+  cosine?: number;
+  /** Raw sparse-arm bm25() score (more negative = better). Absent when the sparse arm didn't fire. */
+  bm25Score?: number;
+  /**
+   * How unusual `cosine` is against a per-query null distribution (position
+   * within a fixed random sample of stored chunks), in [0, 1]. Not a
+   * probability of relevance — see calibrate.ts. Absent under keyword-only
+   * search (no vectors, no null) or when the vector sample isn't ready yet.
+   */
+  distinctiveness?: number;
 }
 
 /** Per-repo ranked results returned by searchPerRepo. */
@@ -214,6 +265,57 @@ export interface CodeseekrConfig {
      */
     maxBlockLines: number;
     /**
+     * The per-result distinctiveness signal (how unusual a hit's similarity is
+     * against a per-query null, banded high/medium/low). Not a probability of
+     * relevance — see search/calibrate.ts. Suppressed automatically wherever
+     * there's no null to compute against: keyword-only search, or before the
+     * background vector sample exists.
+     */
+    distinctiveness: {
+      /**
+       * "sample-tail": percentile rank against the fixed background sample
+       * (cheap, always available, resolution-limited by the sample size).
+       * "local-fdr": Efron's two-groups posterior over the full in-scope
+       * corpus (higher resolution, costs a corpus scan, falls back to
+       * sample-tail automatically when its own estimate is unstable or the
+       * corpus exceeds fullScanLimit).
+       */
+      estimator: "sample-tail" | "local-fdr";
+      /**
+       * Which null a hit is percentile-ranked against. "repo" (default):
+       * the fixed random sample drawn from the hit's own repo, falling back
+       * to the global sample for repos too small to have one — this is what
+       * keeps the score meaningful on heterogeneous stores, where a global
+       * null is mostly other languages and every on-topic hit beats it
+       * (phase 6 measured that as AUC ~0.5, i.e. no signal at all).
+       * "global": the old single cross-repo sample, kept for comparison.
+       */
+      nullScope: "repo" | "global";
+      /** Background null-sample size (Store.ensureVectorSample). */
+      sampleSize: number;
+      /** Band cutoffs on the [0,1] distinctiveness score. */
+      thresholds: { high: number; medium: number };
+      /** Corpus points local-fdr will score before falling back to sample-tail. */
+      fullScanLimit: number;
+    };
+    /**
+     * Local, opt-in search telemetry (off by default). When enabled, every
+     * search/inspect call appends one JSONL record under `<dataDir>/telemetry.jsonl`
+     * (query text, mode, repos, per-result features and displayed rank). Exists
+     * to accumulate the labels ranking/abstention work eventually needs; never
+     * transmitted anywhere.
+     */
+    telemetry: {
+      enabled: boolean;
+      /**
+       * Probability of swapping each adjacent result pair before display, to
+       * de-bias inspect-derived relevance judgments from position bias. Applies
+       * only while telemetry is enabled; every swap is itself recorded so it can
+       * be corrected for in analysis.
+       */
+      interleaveProb: number;
+    };
+    /**
      * Graph traversal applied to the retrieval seeds. Retrieval alone answers
      * "which chunk looks like the query"; the question an agent actually asks
      * ("how does X work") is answered by the machinery around that chunk, and
@@ -242,5 +344,15 @@ export interface CodeseekrConfig {
        */
       bodies: number;
     };
+  };
+  /** The local web GUI (`codeseekr serve`). Read-only; never started implicitly. */
+  serve: {
+    /** Default port. Taken ports are skipped forward at bind time. */
+    port: number;
+    /**
+     * Interface to bind. Loopback by default — the index holds the user's
+     * source, so exposing it on a routable address has to be a deliberate act.
+     */
+    host: string;
   };
 }

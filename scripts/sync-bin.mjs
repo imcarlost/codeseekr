@@ -89,6 +89,21 @@ await build({
 // 2. Copy the Python MLX worker next to the bundled JS.
 fs.copyFileSync(path.join(root, "src/embedding/mlx_embed.py"), path.join(binDir, "mlx_embed.py"));
 
+// 2b. Vendor the built web GUI at bin/web, the sibling position
+//     src/serve/server.ts resolves ("./web/" relative to the module). esbuild
+//     flattens the CLI to bin/codeseekr.js, so a sibling of the bundle is a
+//     sibling of the module. Built here when missing rather than skipped: bin/
+//     is committed and served straight from this repo, so a stale or absent UI
+//     would ship to every plugin user.
+const webSrc = path.join(root, "dist/serve/web");
+const webDest = path.join(binDir, "web");
+if (!fs.existsSync(path.join(webSrc, "index.html"))) {
+  console.log("sync-bin: building the web GUI (dist/serve/web is missing) …");
+  execFileSync("npm", ["--prefix", path.join(root, "web"), "run", "build"], { cwd: root, stdio: "inherit" });
+}
+fs.rmSync(webDest, { recursive: true, force: true });
+fs.cpSync(webSrc, webDest, { recursive: true });
+
 // 3. Write bin/package.json: marks bin/*.js as ESM and pins the vendored deps.
 const vendored = Object.fromEntries(EXTERNAL.map((name) => [name, pkg.dependencies[name]]));
 fs.writeFileSync(

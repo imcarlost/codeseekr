@@ -1,0 +1,113 @@
+{
+  "_comment": "Candidate-level relevance judgments for a sample of queries/click.json. See bench/README.md 'Candidate-level labels' for the schema, the sampling rule and the labeling convention. Locators are `relPath#symbolPath` (exact, full dotted symbol path as the index reports it) or a bare `relPath` for a symbol-less gap block. Unlike `expected` in queries/*.json, which is a loose any-one-of hit test, these are exact per-symbol judgments.",
+  "repo": "click",
+  "pin": "b2e30a175449cfda909ee4fbf4a29a6a071cad53",
+  "queries": [
+    {
+      "id": "click-01",
+      "query": "how are command line options parsed from argv",
+      "candidates": [
+        { "at": "src/click/parser.py#_OptionParser", "label": "relevant", "rationale": "the parser object that consumes argv" },
+        { "at": "src/click/parser.py#_OptionParser.parse_args", "label": "relevant", "rationale": "entry point that turns an argv list into (values, args, order)" },
+        { "at": "src/click/core.py#Command.get_params", "label": "relevant", "rationale": "on the construct-then-parse path: make_parser registers exactly this param set" },
+        { "at": "src/click/core.py#Command.make_parser", "label": "relevant", "rationale": "builds the _OptionParser and adds each Parameter to it" },
+        { "at": "src/click/core.py#Command.make_context", "label": "relevant", "rationale": "drives parse_args for one invocation, producing the Context that holds parsed values" },
+        { "at": "src/click/core.py#Command.parse_args", "label": "relevant", "rationale": "command-level argv parsing; calls the parser then Parameter.handle_parse_result" },
+        { "at": "src/click/core.py#Command.main", "label": "relevant", "rationale": "where real argv enters click before being handed to make_context" },
+        { "at": "src/click/core.py#Group.parse_args", "label": "relevant", "rationale": "group variant of argv parsing (chain/subcommand handling)" },
+        { "at": "src/click/core.py#Parameter.add_to_parser", "label": "relevant", "rationale": "the seam by which a declared parameter becomes a parser option" },
+        { "at": "src/click/core.py#Group.resolve_command", "label": "irrelevant", "rationale": "resolves a subcommand name from the leftover args; dispatch, not option parsing" },
+        { "at": "src/click/core.py#Argument", "label": "irrelevant", "rationale": "positional arguments, which are precisely not options" },
+        { "at": "src/click/formatting.py#HelpFormatter.write_dl", "label": "irrelevant", "rationale": "help-text column layout; shares vocabulary only" }
+      ]
+    },
+    {
+      "id": "click-02",
+      "query": "where is user prompted for input on the terminal",
+      "candidates": [
+        { "at": "src/click/termui.py#prompt", "label": "relevant", "rationale": "the public prompt() helper, the direct answer" },
+        { "at": "src/click/termui.py#prompt.prompt_func", "label": "relevant", "rationale": "inner reader that writes the prompt text and reads a line" },
+        { "at": "src/click/termui.py#_readline_prompt", "label": "relevant", "rationale": "readline-backed prompt used when the prompt must be editable" },
+        { "at": "src/click/termui.py#confirm", "label": "relevant", "rationale": "the yes/no prompt variant" },
+        { "at": "src/click/termui.py#getchar", "label": "relevant", "rationale": "single-character terminal read; the low-level input primitive behind pause/confirm-style interaction" },
+        { "at": "src/click/termui.py#pause", "label": "relevant", "rationale": "'press any key' prompt" },
+        { "at": "src/click/core.py#Option", "label": "relevant", "rationale": "Option carries prompt=/hide_input= and prompts for a missing value via prompt_for_value" },
+        { "at": "src/click/testing.py#CliRunner.isolation", "label": "irrelevant", "rationale": "test harness that fakes stdin; it suppresses real prompting rather than implementing it" },
+        { "at": "src/click/testing.py#CliRunner.isolation._getchar", "label": "irrelevant", "rationale": "the faked getchar inside the test harness" },
+        { "at": "src/click/utils.py#echo", "label": "irrelevant", "rationale": "output, not input" },
+        { "at": "src/click/exceptions.py#Abort", "label": "irrelevant", "rationale": "the exception raised on Ctrl-C; an error type, not a prompt site" },
+        { "at": "examples/termui/termui.py#menu", "label": "irrelevant", "rationale": "example code calling the API, not the implementation" }
+      ]
+    },
+    {
+      "id": "click-09",
+      "query": "NoSuchOption",
+      "candidates": [
+        { "at": "src/click/exceptions.py#NoSuchOption", "label": "relevant", "rationale": "the definition, which is the whole answer to a bare-symbol query" },
+        { "at": "src/click/exceptions.py#NoSuchOption.format_message", "label": "relevant", "rationale": "a member of the queried class" },
+        { "at": "src/click/exceptions.py#_format_possibilities", "label": "irrelevant", "rationale": "a formatting helper the class calls; not the definition" },
+        { "at": "src/click/exceptions.py#NoSuchCommand.format_message", "label": "irrelevant", "rationale": "same leaf name, different class" },
+        { "at": "src/click/exceptions.py#BadOptionUsage", "label": "irrelevant", "rationale": "sibling exception type" },
+        { "at": "src/click/parser.py", "label": "irrelevant", "rationale": "import-lines gap block with no symbol" },
+        { "at": "src/click/parser.py#_normalize_opt", "label": "irrelevant", "rationale": "option-name normalization, unrelated to the queried symbol's definition" },
+        { "at": "src/click/parser.py#_Option.process", "label": "irrelevant", "rationale": "parser-side option processing" },
+        { "at": "src/click/parser.py#_OptionParser._match_long_opt", "label": "irrelevant", "rationale": "a raise site; the bench convention for `exact` queries is that the definition is the answer, not its call sites" },
+        { "at": "src/click/parser.py#_OptionParser._match_short_opt", "label": "irrelevant", "rationale": "raise site, same convention" },
+        { "at": "src/click/parser.py#_OptionParser._get_value_from_state", "label": "irrelevant", "rationale": "value extraction during parsing" },
+        { "at": "src/click/parser.py#_OptionParser._process_opts", "label": "irrelevant", "rationale": "opt dispatch during parsing" }
+      ]
+    },
+    {
+      "id": "click-10",
+      "query": "get_current_context",
+      "candidates": [
+        { "at": "src/click/globals.py#get_current_context", "label": "relevant", "rationale": "the definition (two typing overloads plus the implementation all live at this locator)" },
+        { "at": "src/click/globals.py#resolve_color_default", "label": "irrelevant", "rationale": "same module, different function" },
+        { "at": "src/click/core.py#Context", "label": "irrelevant", "rationale": "the returned type, not the queried symbol" },
+        { "at": "src/click/decorators.py#pass_context", "label": "irrelevant", "rationale": "a caller" },
+        { "at": "src/click/decorators.py#pass_context.new_func", "label": "irrelevant", "rationale": "decorator wrapper" },
+        { "at": "src/click/decorators.py#pass_obj.new_func", "label": "irrelevant", "rationale": "decorator wrapper, name collision on new_func" },
+        { "at": "src/click/decorators.py#make_pass_decorator.decorator.new_func", "label": "irrelevant", "rationale": "decorator wrapper, name collision on new_func" },
+        { "at": "src/click/decorators.py#pass_meta_key.decorator.new_func", "label": "irrelevant", "rationale": "decorator wrapper, name collision on new_func" },
+        { "at": "tests/test_context.py#test_global_context_object", "label": "irrelevant", "rationale": "test exercising the symbol; does not define it" },
+        { "at": "tests/test_context.py#test_hiding_of_unset_sentinel_in_callbacks.ParameterInternalCheck.process_value", "label": "irrelevant", "rationale": "unrelated test internals" }
+      ]
+    },
+    {
+      "id": "click-13",
+      "query": "what is the abstract base class for all parameter value types",
+      "candidates": [
+        { "at": "src/click/types.py#ParamType", "label": "relevant", "rationale": "class ParamType(t.Generic[_ValueT_co], abc.ABC) is the answer" },
+        { "at": "src/click/types.py#ParamType.convert", "label": "relevant", "rationale": "the method subclasses must implement; a member of the answer class" },
+        { "at": "src/click/types.py#CompositeParamType", "label": "relevant", "rationale": "the secondary base in the same hierarchy (ParamType subclass for tuple-shaped types)" },
+        { "at": "src/click/core.py#Parameter", "label": "irrelevant", "rationale": "the ABC for Option/Argument, i.e. for parameters, not for parameter VALUE TYPES; the exact confusion this query discriminates" },
+        { "at": "src/click/core.py#Parameter.__init__", "label": "irrelevant", "rationale": "member of the wrong base class" },
+        { "at": "src/click/core.py#Parameter._parse_decls", "label": "irrelevant", "rationale": "member of the wrong base class" },
+        { "at": "src/click/core.py#ParameterSource", "label": "irrelevant", "rationale": "enum recording where a value came from" },
+        { "at": "src/click/core.py#Context.to_info_dict", "label": "irrelevant", "rationale": "context introspection" },
+        { "at": "src/click/core.py#Context._default_map_has", "label": "irrelevant", "rationale": "default-map lookup" },
+        { "at": "src/click/core.py#Context.lookup_default", "label": "irrelevant", "rationale": "default-map lookup" },
+        { "at": "src/click/exceptions.py#BadParameter", "label": "irrelevant", "rationale": "an exception, not a type base class" },
+        { "at": "src/click/_compat.py#_NonClosingTextIOWrapper.__init__", "label": "irrelevant", "rationale": "stream compatibility shim" }
+      ]
+    },
+    {
+      "id": "click-14",
+      "query": "what is the base class shared by Option and Argument",
+      "candidates": [
+        { "at": "src/click/core.py#Parameter", "label": "relevant", "rationale": "class Parameter(ABC) is the answer" },
+        { "at": "src/click/core.py#Parameter.__init__", "label": "relevant", "rationale": "member of the answer class" },
+        { "at": "src/click/core.py#Parameter._parse_decls", "label": "relevant", "rationale": "member of the answer class; the hook Option/Argument each override" },
+        { "at": "src/click/core.py#Argument", "label": "relevant", "rationale": "`class Argument(Parameter)` literally shows the inheritance the query asks about" },
+        { "at": "src/click/core.py#Command", "label": "irrelevant", "rationale": "commands, not parameters" },
+        { "at": "src/click/core.py#Command.make_parser", "label": "irrelevant", "rationale": "parser construction" },
+        { "at": "src/click/core.py#Context.to_info_dict", "label": "irrelevant", "rationale": "context introspection" },
+        { "at": "src/click/core.py#Context._default_map_has", "label": "irrelevant", "rationale": "default-map lookup" },
+        { "at": "src/click/core.py#Context.lookup_default", "label": "irrelevant", "rationale": "default-map lookup" },
+        { "at": "src/click/decorators.py#_param_memo", "label": "irrelevant", "rationale": "decorator plumbing that attaches params to a callback" },
+        { "at": "src/click/decorators.py#option", "label": "irrelevant", "rationale": "the decorator, not the class" },
+        { "at": "src/click/parser.py#_OptionParser", "label": "irrelevant", "rationale": "the parser, unrelated to the class hierarchy" }
+      ]
+    }
+  ]
+}

@@ -249,6 +249,12 @@ const PLAINTEXT_EXTS = new Set([
   ".html",
   ".css",
   ".scss",
+  // Contract sources: line-window chunked like any other plaintext file for
+  // search, but ALSO structurally scanned for typed edges — see
+  // chunking/contracts.ts and indexer.ts's contract-extraction step.
+  ".proto",
+  ".graphql",
+  ".gql",
 ]);
 
 export function specForExt(ext: string): LangSpec | undefined {

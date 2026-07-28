@@ -1,13 +1,15 @@
-import type { FusedResult, StatusReport, Diagnostic } from "../index.js";
+import type { FusedResult, StatusReport, Diagnostic, InspectEntry, Flow } from "../index.js";
 import type { StoredSymbol } from "../types.js";
 import type { IndexResult } from "../indexer/indexer.js";
-import { formatFused } from "../format.js";
+import { formatFused, formatInspect, formatFlows } from "../format.js";
 
 export const SEARCH_TOOL = "search";
 export const INDEX_TOOL = "index";
 export const STATUS_TOOL = "status";
 export const DOCTOR_TOOL = "doctor";
 export const SYMBOLS_TOOL = "symbols";
+export const INSPECT_TOOL = "inspect";
+export const FLOWS_TOOL = "flows";
 
 export interface SearchParams {
   query: string;
@@ -16,6 +18,7 @@ export interface SearchParams {
   depth?: number;
   mode?: "hybrid" | "semantic" | "keyword";
   full?: boolean;
+  detail?: "full" | "preview";
 }
 
 /** Hard ceiling on retrieval seeds. See `clampLimit`. */
@@ -72,6 +75,16 @@ export interface SymbolsParams {
   limit?: number;
 }
 
+export interface InspectParams {
+  handles: string[];
+  full?: boolean;
+}
+
+export interface FlowsParams {
+  repos?: string[];
+  limit?: number;
+}
+
 interface AnySchema {
   type: "object";
   properties: Record<string, unknown>;
@@ -87,6 +100,7 @@ const SEARCH_SCHEMA = {
     depth: { type: "number", description: "Call-graph hops expanded from each seed (default 2). 3 for blast-radius questions (\"what breaks if I change X\"); 0 for pure retrieval with no expansion." },
     mode: { type: "string", enum: ["hybrid", "semantic", "keyword"], description: "hybrid (default, dense+BM25 RRF-fused), semantic (dense only), keyword (BM25 only, no model load)." },
     full: { type: "boolean", description: "Attach verbatim source to EVERY symbol in the subgraph. Rarely needed: the default already ships source for the top-ranked few and anchors for the rest. Use it only after the default answer showed you the area and you need all of it at once." },
+    detail: { type: "string", enum: ["full", "preview"], description: "preview: no source, no call-graph refs — just location, a distinctiveness band, evidence, a signature/short span, and a handle per match. Use when scanning many candidates before committing to any of them; follow up on the ones that matter with inspect(handles). Omit for the normal assembled-subgraph answer." },
   },
   required: ["query"],
 };
@@ -127,6 +141,23 @@ const SYMBOLS_SCHEMA: AnySchema = {
   },
 };
 
+const INSPECT_SCHEMA: AnySchema = {
+  type: "object",
+  properties: {
+    handles: { type: "array", items: { type: "string" }, description: "Handle strings, as returned by search with detail=preview (or on any full block). Batch several in one call rather than one call per handle." },
+    full: { type: "boolean", description: "Lift the caller/callee/definition caps on every returned block." },
+  },
+  required: ["handles"],
+};
+
+const FLOWS_SCHEMA: AnySchema = {
+  type: "object",
+  properties: {
+    repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to scope. Omit to search all indexed repos." },
+    limit: { type: "number", description: "Max flows returned, highest-scoring first (default 20)." },
+  },
+};
+
 export interface ToolDef {
   name: string;
   description: string;
@@ -137,7 +168,7 @@ export interface ToolDef {
 export const TOOLS: ToolDef[] = [
   {
     name: SEARCH_TOOL,
-    description: "Answers a question about a codebase with an assembled call subgraph, not a ranked list. It retrieves seeds, then walks call_edges out from them and ranks every symbol by how many seeds converge on it — so one call returns the symbol that matched AND the machinery around it (what it calls, what calls it, where state is persisted, which tests cover it), each with a copy-pasteable repo/path:line anchor. The top-ranked few carry verbatim on-disk source; the rest carry anchor + graph. This is the call that replaces reading an outline, picking a name out of it, and searching again for that name. Preferred over grep/Grep/Glob for anything conceptual.",
+    description: "Answers a question about a codebase with an assembled call subgraph, not a ranked list. It retrieves seeds, then walks call_edges out from them and ranks every symbol by how many seeds converge on it — so one call returns the symbol that matched AND the machinery around it (what it calls, what calls it, where state is persisted, which tests cover it), each with a copy-pasteable repo/path:line anchor. The top-ranked few carry verbatim on-disk source; the rest carry anchor + graph. This is the call that replaces reading an outline, picking a name out of it, and searching again for that name. Preferred over grep/Grep/Glob for anything conceptual. Retrieval seeds may carry a 'distinctiveness' band (high/medium/low): how unusual that seed's similarity is against a random-chunk baseline, NOT a probability that it answers the question — a hub symbol (base class, shared util) can band high while being the wrong hit, and a correct hit in a small or narrowly-worded repo can band low. Use it to notice a surprisingly weak top hit, not to skip verifying a result.",
     inputSchema: SEARCH_SCHEMA,
     annotations: { title: "Assembled code search", readOnlyHint: true },
   },
@@ -164,6 +195,18 @@ export const TOOLS: ToolDef[] = [
     description: "Structural symbol listing (no model load, no embedding round-trip — the cheapest call here). Use it to locate a symbol you can already name, instead of spending a search on it. Query by leaf name, kind, path glob, or language. Pattern: exact name/namePath; % = SQL LIKE wildcard. Returns repo/path:line anchors.",
     inputSchema: SYMBOLS_SCHEMA,
     annotations: { title: "Symbol listing", readOnlyHint: true },
+  },
+  {
+    name: INSPECT_TOOL,
+    description: "Batched follow-up on handles from search(detail=preview): resolves each independently and returns the full block (source + 1-hop graph) search would have shown for it, in one round trip instead of one call per handle. A handle that no longer resolves doesn't fail the batch — its entry reports moved/changed/gone instead of a block.",
+    inputSchema: INSPECT_SCHEMA,
+    annotations: { title: "Batched handle inspect", readOnlyHint: true },
+  },
+  {
+    name: FLOWS_TOOL,
+    description: "Cross-repo contract flows: routes (OpenAPI), RPC methods (.proto), GraphQL operations, and schema types declared in one repo and lexically referenced in another, ranked by how many repos a token spans. Use for 'where else is this route/RPC used' or 'what depends on this API' questions across a fleet. `declares` locations are the schema source; `uses` locations are a lexical proposal (a literal match on the route's static segments or an rpc/graphql leaf name in application code) — verify before treating one as a proven call site. Requires indexed .proto/.graphql/OpenAPI files; returns nothing otherwise.",
+    inputSchema: FLOWS_SCHEMA,
+    annotations: { title: "Cross-repo contract flows", readOnlyHint: true },
   },
 ];
 
@@ -202,6 +245,14 @@ function fmtIndexResult(r: IndexResult): string {
  */
 export function formatSearchResult(result: FusedResult): string {
   return formatFused(result);
+}
+
+export function formatInspectResult(entries: InspectEntry[]): string {
+  return formatInspect(entries);
+}
+
+export function formatFlowsResult(flows: Flow[]): string {
+  return formatFlows(flows);
 }
 
 export function formatStatusReport(r: StatusReport): string {

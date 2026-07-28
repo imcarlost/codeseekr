@@ -268,10 +268,12 @@ reflex `--full` and serial unfused searches. The headline cost numbers said *tha
 was bad; these counters say *why*, and they move when the guidance lands.
 
 That regression recurred on a two-repo comparison task (167k tokens / 258s vs grep's
-129k / 202s for an equivalent answer), which is what drove `search` to return an
-**outline** by default. Note the counter semantics that follow from it: `reverify`
-only fires against files a **`--full`** search already returned in full — reading an
-anchor the outline handed back is the documented next step, not a loop.
+129k / 202s for an equivalent answer), which is what drove `search` away from
+returning source by default — first to an **outline**, and now to a **preview** whose
+handles make the follow-up a batched `inspect` rather than a second search. Note the
+counter semantics that follow from it: `reverify` only fires against files a
+**`--full`** search already returned in full — reading an anchor a preview or outline
+handed back is the documented next step, not a loop.
 
 **What it scores** (`eval/score.mjs`, from a transcript's `[CALL n]` log + the
 `Duration`/`Tokens`/`Tool uses` header):
@@ -280,8 +282,13 @@ anchor the outline handed back is the documented next step, not a loop.
 | --- | --- | --- |
 | `reverify` | grep/cat/Read that re-opens a file codeseekr already returned (the search→re-read loop). A *targeted* line-range Read is allowed; only wholesale re-reads/greps count. | ≤ 2 |
 | `pctFull` | reflex `--full` inflating result tokens | ≤ 34% |
-| `maxSerialRun` | back-to-back searches that should have been one fused `-q` call | ≤ 2 |
+| `maxSerialRun` | back-to-back searches that should have been one call — one scoped search per question, widened with `depth`, or one batched `inspect` over several handles | ≤ 2 |
 | duration / tokens | headline cost; must beat the grep-only baseline | ≤ baseline |
+
+(`maxSerialRun` originally counted searches that should have been one fused `-q`/`queries[]`
+call. That parameter was removed in 0.13.0 — RRF fused every phrasing into one pool, so a
+multi-facet call spent most of its budget on dilution. The counter still measures the same
+failure, just against the replacements.)
 
 **Run it:**
 
@@ -296,4 +303,27 @@ exact-symbol control); `eval/README.md` has the full A/B/variant protocol;
 `tests/eval-scorer.test.ts` and `tests/hybridMultiRepo.test.ts` pin the scorer and
 the cross-repo balancing it surfaced. Gate on **medians with a margin** (`BASELINE_MARGIN`)
 and pin the model — LLM sampling noise otherwise reads as a regression.
+
+`eval/three-arm-findings.md` records the surface comparison that set the default output
+shape (graph vs preview+inspect vs preview alone).
+
+---
+
+## 10. Calibration (`bench/lib/calibration.mjs`)
+
+A third question, separate from both of the above: does the per-result
+[distinctiveness](../architecture/retrieval.md#distinctiveness-per-seed) signal mean
+what a reader will assume it means? `npm run bench` runs this automatically, scoring
+weighted Brier, expected calibration error, equal-mass reliability bins, ROC AUC,
+out-of-fold isotonic recalibration, and cross-corpus transfer. `--telemetry <path>`
+points it at a `telemetry.jsonl` log instead of the default `<dataDir>` one; those
+points are IPS-weighted against the `interleave()` swap so a result that was only
+examined because a coin flip bumped it up a slot can't inflate high-band precision.
+
+The order of checks matters: **discrimination before calibration error**. A percentile
+rank against a random-chunk null saturates near 1.0, so judging it directly on Brier/ECE
+measures its *scale* and returns a bad number regardless of how well it works — and a
+transferred calibrator can post a respectable ECE while being worse than useless (it
+collapses to a near-constant that happens to sit near the base rate). The verdict and
+full numbers are in [bench/README.md](../../bench/README.md#phase-6-calibration--bands-stay).
 

@@ -982,8 +982,8 @@ var require_command = __commonJS({
   "node_modules/commander/lib/command.js"(exports) {
     var EventEmitter = __require("node:events").EventEmitter;
     var childProcess = __require("node:child_process");
-    var path10 = __require("node:path");
-    var fs9 = __require("node:fs");
+    var path13 = __require("node:path");
+    var fs12 = __require("node:fs");
     var process4 = __require("node:process");
     var { Argument: Argument2, humanReadableArgName } = require_argument();
     var { CommanderError: CommanderError2 } = require_error();
@@ -1915,11 +1915,11 @@ Expecting one of '${allowedValues.join("', '")}'`);
         let launchWithNode = false;
         const sourceExt = [".js", ".ts", ".tsx", ".mjs", ".cjs"];
         function findFile(baseDir, baseName) {
-          const localBin = path10.resolve(baseDir, baseName);
-          if (fs9.existsSync(localBin)) return localBin;
-          if (sourceExt.includes(path10.extname(baseName))) return void 0;
+          const localBin = path13.resolve(baseDir, baseName);
+          if (fs12.existsSync(localBin)) return localBin;
+          if (sourceExt.includes(path13.extname(baseName))) return void 0;
           const foundExt = sourceExt.find(
-            (ext) => fs9.existsSync(`${localBin}${ext}`)
+            (ext) => fs12.existsSync(`${localBin}${ext}`)
           );
           if (foundExt) return `${localBin}${foundExt}`;
           return void 0;
@@ -1931,21 +1931,21 @@ Expecting one of '${allowedValues.join("', '")}'`);
         if (this._scriptPath) {
           let resolvedScriptPath;
           try {
-            resolvedScriptPath = fs9.realpathSync(this._scriptPath);
+            resolvedScriptPath = fs12.realpathSync(this._scriptPath);
           } catch (err) {
             resolvedScriptPath = this._scriptPath;
           }
-          executableDir = path10.resolve(
-            path10.dirname(resolvedScriptPath),
+          executableDir = path13.resolve(
+            path13.dirname(resolvedScriptPath),
             executableDir
           );
         }
         if (executableDir) {
           let localFile = findFile(executableDir, executableFile);
           if (!localFile && !subcommand._executableFile && this._scriptPath) {
-            const legacyName = path10.basename(
+            const legacyName = path13.basename(
               this._scriptPath,
-              path10.extname(this._scriptPath)
+              path13.extname(this._scriptPath)
             );
             if (legacyName !== this._name) {
               localFile = findFile(
@@ -1956,7 +1956,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
           }
           executableFile = localFile || executableFile;
         }
-        launchWithNode = sourceExt.includes(path10.extname(executableFile));
+        launchWithNode = sourceExt.includes(path13.extname(executableFile));
         let proc;
         if (process4.platform !== "win32") {
           if (launchWithNode) {
@@ -2796,7 +2796,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
        * @return {Command}
        */
       nameFromFilename(filename) {
-        this._name = path10.basename(filename, path10.extname(filename));
+        this._name = path13.basename(filename, path13.extname(filename));
         return this;
       }
       /**
@@ -2810,9 +2810,9 @@ Expecting one of '${allowedValues.join("', '")}'`);
        * @param {string} [path]
        * @return {(string|null|Command)}
        */
-      executableDir(path11) {
-        if (path11 === void 0) return this._executableDir;
-        this._executableDir = path11;
+      executableDir(path14) {
+        if (path14 === void 0) return this._executableDir;
+        this._executableDir = path14;
         return this;
       }
       /**
@@ -3070,6 +3070,12 @@ function loadConfig(overrides = {}) {
   if (env.CODESEEKR_AUTO_SETUP) cfg.embedding.autoSetup = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_SETUP);
   if (env.CODESEEKR_WARM_SERVER) cfg.embedding.warmServer = !/^(0|false|no)$/i.test(env.CODESEEKR_WARM_SERVER);
   if (env.CODESEEKR_AUTO_REFRESH) cfg.search.autoRefresh = !/^(0|false|no)$/i.test(env.CODESEEKR_AUTO_REFRESH);
+  if (env.CODESEEKR_TELEMETRY) cfg.search.telemetry.enabled = !/^(0|false|no)$/i.test(env.CODESEEKR_TELEMETRY);
+  if (env.CODESEEKR_SERVE_PORT) {
+    const port = Number(env.CODESEEKR_SERVE_PORT);
+    if (Number.isInteger(port) && port > 0 && port < 65536) cfg.serve.port = port;
+  }
+  if (env.CODESEEKR_SERVE_HOST) cfg.serve.host = env.CODESEEKR_SERVE_HOST;
   if (env.CODESEEKR_EMBED_IDLE_MS) {
     const ms = Number(env.CODESEEKR_EMBED_IDLE_MS);
     if (Number.isFinite(ms) && ms >= 0) cfg.embedding.idleTimeoutMs = ms;
@@ -3138,6 +3144,19 @@ var init_config = __esm({
         docPenalty: 0.55,
         testPenalty: 0.4,
         maxBlockLines: 80,
+        distinctiveness: {
+          estimator: "sample-tail",
+          nullScope: "repo",
+          sampleSize: 512,
+          // Percentile-space cutoffs: top 5% of the null distribution reads
+          // "high", top 30% "medium", the rest "low".
+          thresholds: { high: 0.95, medium: 0.7 },
+          fullScanLimit: 5e4
+        },
+        telemetry: {
+          enabled: false,
+          interleaveProb: 0.1
+        },
         // Depth 2 is the shape of the question agents kept asking by hand: the
         // symbol that matched, what it calls, and what calls that. Depth 3 is
         // reachable per-call for blast-radius questions but is not the default —
@@ -3154,6 +3173,10 @@ var init_config = __esm({
           budget: 12,
           bodies: 3
         }
+      },
+      serve: {
+        port: 7337,
+        host: "127.0.0.1"
       }
     };
   }
@@ -3162,10 +3185,14 @@ var init_config = __esm({
 // src/storage/store.ts
 import fs2 from "node:fs";
 import path2 from "node:path";
+import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 function vecToBlob(v) {
   return Buffer.from(new Float32Array(v).buffer);
+}
+function chunkContentHash(content) {
+  return crypto.createHash("sha256").update(content).digest("hex");
 }
 function* chunked(arr, size) {
   for (let i = 0; i < arr.length; i += size) yield arr.slice(i, i + size);
@@ -3189,7 +3216,7 @@ var init_store = __esm({
   "src/storage/store.ts"() {
     "use strict";
     STRUCTURAL_VERSION = 3;
-    Store = class {
+    Store = class _Store {
       db;
       vectorReady = false;
       dims = 0;
@@ -3237,7 +3264,8 @@ var init_store = __esm({
         end_line INTEGER NOT NULL,
         symbol TEXT,
         kind TEXT NOT NULL,
-        content TEXT NOT NULL
+        content TEXT NOT NULL,
+        content_hash TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_chunks_file ON chunks(file_id);
       CREATE INDEX IF NOT EXISTS idx_chunks_repo ON chunks(repo_id);
@@ -3272,6 +3300,22 @@ var init_store = __esm({
       CREATE INDEX IF NOT EXISTS idx_calls_loc ON call_edges(repo_id, rel_path, line);
       CREATE INDEX IF NOT EXISTS idx_calls_file ON call_edges(file_id);
 
+      CREATE TABLE IF NOT EXISTS contract_edges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+        file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        line INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        raw_token TEXT NOT NULL,
+        normalized_token TEXT NOT NULL,
+        confidence REAL NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_contract_edges_token ON contract_edges(normalized_token);
+      CREATE INDEX IF NOT EXISTS idx_contract_edges_repo ON contract_edges(repo_id);
+      CREATE INDEX IF NOT EXISTS idx_contract_edges_file ON contract_edges(file_id);
+
       CREATE TABLE IF NOT EXISTS embed_cache (
         model        TEXT NOT NULL,
         text_hash    TEXT NOT NULL,
@@ -3302,6 +3346,12 @@ var init_store = __esm({
         }
         if (!fileCols.has("size")) {
           this.db.exec("ALTER TABLE files ADD COLUMN size INTEGER");
+        }
+        const chunkCols = new Set(
+          this.db.prepare("PRAGMA table_info(chunks)").all().map((c) => c.name)
+        );
+        if (!chunkCols.has("content_hash")) {
+          this.db.exec("ALTER TABLE chunks ADD COLUMN content_hash TEXT");
         }
         const storedDims = this.getMeta("embedding_dims");
         if (storedDims) {
@@ -3438,7 +3488,10 @@ var init_store = __esm({
        * insertEmbeddings. Runs in a single transaction. Stamps the current
        * structural_version so the file is not re-parsed until the version bumps.
        */
-      replaceFileChunks(repoId, relPath, hash, mtime, chunks, structural = { symbols: [], callEdges: [] }) {
+      replaceFileChunks(repoId, relPath, hash, mtime, chunks, structural = {
+        symbols: [],
+        callEdges: []
+      }) {
         const tx = this.db.transaction(() => {
           this.deleteFileRows(repoId, relPath);
           const fileInfo = this.db.prepare(
@@ -3447,8 +3500,8 @@ var init_store = __esm({
           ).run(repoId, relPath, hash, mtime, structural.size ?? null, Date.now(), STRUCTURAL_VERSION);
           const fileId = Number(fileInfo.lastInsertRowid);
           const insChunk = this.db.prepare(
-            `INSERT INTO chunks(repo_id, file_id, rel_path, language, start_line, end_line, symbol, kind, content)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO chunks(repo_id, file_id, rel_path, language, start_line, end_line, symbol, kind, content, content_hash)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           );
           const insFts = this.db.prepare(
             "INSERT INTO fts_chunks(rowid, content, symbol) VALUES(?, ?, ?)"
@@ -3463,7 +3516,8 @@ var init_store = __esm({
               c.endLine,
               c.symbol ?? null,
               c.kind,
-              c.content
+              c.content,
+              chunkContentHash(c.content)
             );
             const chunkId = Number(info.lastInsertRowid);
             insFts.run(chunkId, c.content, c.symbol ?? "");
@@ -3481,6 +3535,15 @@ var init_store = __esm({
           );
           for (const e of structural.callEdges) {
             insEdge.run(repoId, fileId, e.relPath, e.calleeName, e.callerNamePath ?? null, e.line);
+          }
+          if (structural.contractEdges?.length) {
+            const insContract = this.db.prepare(
+              `INSERT INTO contract_edges(repo_id, file_id, rel_path, line, kind, direction, raw_token, normalized_token, confidence)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            );
+            for (const c of structural.contractEdges) {
+              insContract.run(repoId, fileId, relPath, c.line, c.kind, c.direction, c.rawToken, c.normalizedToken, c.confidence);
+            }
           }
         });
         tx();
@@ -3756,6 +3819,56 @@ var init_store = __esm({
         ).get(repoId, relPath, startLine, endLine);
         return row ? this.rowToStoredSymbol(row) : void 0;
       }
+      /** Symbol whose span starts at exactly this line (handle resolution, tier 1). */
+      findSymbolByLocation(repoId, relPath, startLine) {
+        const row = this.db.prepare(
+          `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
+         JOIN repos r ON r.id = s.repo_id
+         WHERE s.repo_id = ? AND s.rel_path = ? AND s.start_line = ?
+         LIMIT 1`
+        ).get(repoId, relPath, startLine);
+        return row ? this.rowToStoredSymbol(row) : void 0;
+      }
+      /** Exact name-path match within one file (handle resolution, tier 2: line drift). */
+      findSymbolInFile(repoId, relPath, namePath) {
+        const row = this.db.prepare(
+          `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
+         JOIN repos r ON r.id = s.repo_id
+         WHERE s.repo_id = ? AND s.rel_path = ? AND s.name_path = ?
+         LIMIT 1`
+        ).get(repoId, relPath, namePath);
+        return row ? this.rowToStoredSymbol(row) : void 0;
+      }
+      /**
+       * content_hash of the chunk covering `line` (start_line <= line <=
+       * end_line, innermost wins), or undefined (pre-upgrade row, or no such
+       * chunk). A covering range, not an exact `start_line` match: a chunk's
+       * recorded start can precede its symbol's own (chunker.ts pulls a
+       * contiguous leading doc comment into the chunk without moving the
+       * symbol row), so a caller resolving by the symbol's line must still land
+       * on the same chunk the comment's line would.
+       */
+      getChunkContentHash(repoId, relPath, line) {
+        const row = this.db.prepare(
+          `SELECT content_hash AS h FROM chunks
+         WHERE repo_id = ? AND rel_path = ? AND start_line <= ? AND end_line >= ?
+         ORDER BY (end_line - start_line) ASC LIMIT 1`
+        ).get(repoId, relPath, line, line);
+        return row?.h ?? void 0;
+      }
+      /**
+       * Indexed content of the chunk covering `line` (same covering-range
+       * semantics as getChunkContentHash) — the fallback `inspect` reads for a
+       * resolved handle when the live file can't be read.
+       */
+      getChunkContent(repoId, relPath, line) {
+        const row = this.db.prepare(
+          `SELECT content FROM chunks
+         WHERE repo_id = ? AND rel_path = ? AND start_line <= ? AND end_line >= ?
+         ORDER BY (end_line - start_line) ASC LIMIT 1`
+        ).get(repoId, relPath, line, line);
+        return row?.content;
+      }
       /** Distinct callee edges within a file's line range (context callees). */
       getCallEdgesInRange(repoId, relPath, startLine, endLine, limit) {
         return this.db.prepare(
@@ -3774,6 +3887,84 @@ var init_store = __esm({
           return Boolean(row);
         }
         return Boolean(this.db.prepare("SELECT 1 FROM symbols LIMIT 1").get());
+      }
+      // ---- contract edges (Phase 5) --------------------------------------------
+      /** Whether any contract edges exist for the given repos. */
+      hasContractEdges(repoIds) {
+        if (repoIds && repoIds.length) {
+          const row = this.db.prepare(`SELECT 1 FROM contract_edges WHERE repo_id IN (${repoIds.map(() => "?").join(",")}) LIMIT 1`).get(...repoIds);
+          return Boolean(row);
+        }
+        return Boolean(this.db.prepare("SELECT 1 FROM contract_edges LIMIT 1").get());
+      }
+      /**
+       * Distinct normalized tokens with at least one DECLARES edge — the
+       * candidates flow assembly lazily checks for cross-repo usage. Uses that
+       * bare "at least one declaration" bar rather than requiring multiple repos
+       * IN THIS TABLE, because the "uses" side is never persisted here (flows.ts
+       * computes it fresh, per candidate, via a lexical scan) — only the
+       * "declares" side ever lands in `contract_edges`, so most real flows would
+       * never surface if this required multi-repo overlap within the table
+       * itself. See `getCrossRepoContractTokens` for that narrower query, still
+       * correct for the rarer case of a spec literally declared in more than
+       * one repo.
+       */
+      getDeclaredContractTokens(repoIds) {
+        const where = ["direction = 'declares'"];
+        const params = [];
+        if (repoIds && repoIds.length) {
+          where.push(`repo_id IN (${repoIds.map(() => "?").join(",")})`);
+          params.push(...repoIds);
+        }
+        const rows = this.db.prepare(`SELECT DISTINCT normalized_token AS token FROM contract_edges WHERE ${where.join(" AND ")}`).all(...params);
+        return rows.map((r) => r.token);
+      }
+      /**
+       * Distinct normalized tokens touched by more than one repo, counting ONLY
+       * rows actually present in `contract_edges` (declares — the pipeline never
+       * writes "uses" rows here). Rarely what flow assembly wants; see
+       * `getDeclaredContractTokens`.
+       */
+      getCrossRepoContractTokens(repoIds) {
+        const where = repoIds && repoIds.length ? `WHERE repo_id IN (${repoIds.map(() => "?").join(",")})` : "";
+        const rows = this.db.prepare(
+          `SELECT normalized_token AS token, COUNT(DISTINCT repo_id) AS repos
+         FROM contract_edges ${where}
+         GROUP BY normalized_token
+         HAVING repos > 1`
+        ).all(...repoIds ?? []);
+        return rows.map((r) => r.token);
+      }
+      /** Every contract edge sharing a normalized token, across repos unless scoped. */
+      getContractEdgesByToken(normalizedToken, repoIds) {
+        const where = ["c.normalized_token = ?"];
+        const params = [normalizedToken];
+        if (repoIds && repoIds.length) {
+          where.push(`c.repo_id IN (${repoIds.map(() => "?").join(",")})`);
+          params.push(...repoIds);
+        }
+        const rows = this.db.prepare(
+          `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM contract_edges c
+         JOIN repos r ON r.id = c.repo_id
+         WHERE ${where.join(" AND ")}
+         ORDER BY c.repo_id, c.rel_path, c.line`
+        ).all(...params);
+        return rows.map((row) => this.rowToStoredContractEdge(row));
+      }
+      rowToStoredContractEdge(row) {
+        return {
+          id: row.id,
+          repoId: row.repo_id,
+          repoName: row.repo_name,
+          relPath: row.rel_path,
+          absPath: path2.join(row.repo_path, row.rel_path),
+          line: row.line,
+          kind: row.kind,
+          direction: row.direction,
+          rawToken: row.raw_token,
+          normalizedToken: row.normalized_token,
+          confidence: row.confidence
+        };
       }
       rowToStoredSymbol(row) {
         return {
@@ -3868,6 +4059,42 @@ var init_store = __esm({
           content: row.content
         };
       }
+      /**
+       * Chunks whose content contains every string in `needles` as a literal,
+       * case-sensitive substring. Backs the lexical "uses" side of contract-edge
+       * flow assembly (Phase 5): a chunk mentioning a declared route's static
+       * segments (or an rpc/graphql leaf name) is a PROPOSED reference, not a
+       * proven one — the caller decides how much to trust it (see flows.ts's
+       * confidence tagging).
+       *
+       * FTS-prefiltered on the single longest alnum token per needle (cheap,
+       * over-broad on purpose) before the exact substring check, so this stays
+       * fast on a large index instead of scanning every chunk's content — the
+       * same two-stage shape `bm25Search` already uses, just with a literal
+       * verify pass instead of a relevance rank.
+       */
+      findChunksContainingAll(needles, opts) {
+        if (needles.length === 0) return [];
+        const tokens = [
+          ...new Set(needles.flatMap((n) => n.match(/[\p{L}\p{N}_]{2,}/gu) ?? []))
+        ];
+        if (tokens.length === 0) return [];
+        const match = tokens.map((t) => `"${t}"*`).join(" AND ");
+        const scopeClause = opts.repoIds && opts.repoIds.length ? ` AND c.repo_id IN (${opts.repoIds.map(() => "?").join(",")})` : "";
+        const instrClause = needles.map(() => ` AND instr(c.content, ?) > 0`).join("");
+        let rows;
+        try {
+          rows = this.db.prepare(
+            `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM fts_chunks f
+           JOIN chunks c ON c.id = f.rowid JOIN repos r ON r.id = c.repo_id
+           WHERE fts_chunks MATCH ?${instrClause}${scopeClause}
+           LIMIT ?`
+          ).all(match, ...needles, ...opts.repoIds ?? [], opts.limit);
+        } catch {
+          return [];
+        }
+        return rows.map((row) => this.rowToStoredChunk(row));
+      }
       stats() {
         const count = (t) => this.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n;
         return {
@@ -3899,6 +4126,131 @@ var init_store = __esm({
           chunks: chunkAgg.get(repo.id) ?? 0,
           lastIndexedAt: fileAgg.get(repo.id)?.last ?? null
         }));
+      }
+      /**
+       * Language composition of the indexed code, optionally scoped to a set of
+       * repos. Measured over `chunks` rather than `files` because that is where the
+       * language tag lives, and summed by line span rather than counted by chunk so
+       * one 400-line class doesn't weigh the same as a 3-line helper.
+       *
+       * The chunker marks every emitted range `covered` before moving on, so chunk
+       * line spans within a file do not overlap and the sum is a real line count —
+       * of *indexed* lines, which is slightly under the file's total: sub-`minChars`
+       * gaps are never emitted. That shortfall is uniform enough across languages to
+       * leave the proportions honest, which is all this is used for.
+       */
+      languageStats(repoIds) {
+        if (repoIds && repoIds.length === 0) return [];
+        const where = repoIds ? `WHERE repo_id IN (${repoIds.map(() => "?").join(",")})` : "";
+        return this.db.prepare(
+          `SELECT language,
+                COUNT(DISTINCT file_id) AS files,
+                SUM(end_line - start_line + 1) AS lines
+           FROM chunks ${where}
+          GROUP BY language
+          ORDER BY lines DESC`
+        ).all(...repoIds ?? []);
+      }
+      // ---- distinctiveness null sample -----------------------------------------
+      /** Default sample size, sized against the resolution the plan documents (~0.2pp at 512). */
+      static DEFAULT_SAMPLE_SIZE = 512;
+      /**
+       * Repos with fewer embedded chunks than this get no per-repo sample and
+       * fall back to the global one. Below it the percentile is too coarse to
+       * mean anything (at 64 points each sampled chunk moves the score 1.6pp),
+       * and a tiny same-repo null is noisier than a large global one.
+       */
+      static MIN_REPO_SAMPLE = 64;
+      /**
+       * (Re)draw the fixed random samples the distinctiveness signal's null
+       * distributions are computed against: one global sample, plus one per repo
+       * with enough embedded chunks (see `MIN_REPO_SAMPLE`).
+       *
+       * The per-repo samples exist because the global one breaks on
+       * heterogeneous stores: percentile-ranking a Kotlin hit against a sample
+       * that is mostly unrelated Swift and TypeScript saturates every on-topic
+       * hit at 1.0, which is how the phase 6 cross-corpus check found the signal
+       * carrying zero information (AUC ~0.5) on real multi-repo stores while the
+       * two-repo bench looked fine. Ranking a hit against its own repo's chunks
+       * is what "does this stand out" was always supposed to mean.
+       *
+       * A no-op without vectors. Invalidated as a whole on a model swap (the
+       * stored `vector_sample_model` tag stops matching, and every per-repo key
+       * is redrawn with it — the tag is global, so a stale per-repo sample must
+       * never survive a tag refresh). A repo embedded after the tag was written
+       * gets its sample drawn by the next call. Sample ids can go stale when
+       * their chunks are deleted on reindex; like the global sample, that only
+       * thins the null (getEmbeddings skips missing ids) and self-heals on the
+       * next model swap or explicit redraw.
+       */
+      ensureVectorSample(sampleSize = _Store.DEFAULT_SAMPLE_SIZE) {
+        if (!this.vectorReady) return;
+        const model = this.getMeta("embedding_model");
+        if (!model) return;
+        const fresh = this.getMeta("vector_sample_model") === model;
+        if (!fresh || !this.getMeta("vector_sample_ids")) {
+          const rows = this.db.prepare("SELECT chunk_id AS chunkId FROM vec_chunks ORDER BY RANDOM() LIMIT ?").all(sampleSize);
+          if (rows.length === 0) return;
+          this.setMeta("vector_sample_ids", JSON.stringify(rows.map((r) => Number(r.chunkId))));
+          this.setMeta("vector_sample_model", model);
+        }
+        for (const repo of this.listRepos()) {
+          const key = `vector_sample_ids:${repo.id}`;
+          if (fresh && this.getMeta(key)) continue;
+          const rows = this.db.prepare("SELECT chunk_id AS chunkId FROM vec_chunks WHERE repo_id = ? ORDER BY RANDOM() LIMIT ?").all(BigInt(repo.id), sampleSize);
+          this.setMeta(key, rows.length >= _Store.MIN_REPO_SAMPLE ? JSON.stringify(rows.map((r) => Number(r.chunkId))) : "");
+        }
+      }
+      /** The stored null-sample chunk ids for the current model, or undefined if not ready. */
+      getVectorSampleIds() {
+        return this.readSampleMeta("vector_sample_ids");
+      }
+      /**
+       * The per-repo null-sample chunk ids for the current model, or undefined
+       * when the repo has none (too small, not yet drawn, or model swapped) —
+       * callers fall back to `getVectorSampleIds`.
+       */
+      getRepoVectorSampleIds(repoId) {
+        return this.readSampleMeta(`vector_sample_ids:${repoId}`);
+      }
+      readSampleMeta(key) {
+        const model = this.getMeta("embedding_model");
+        if (!model || this.getMeta("vector_sample_model") !== model) return void 0;
+        const raw = this.getMeta(key);
+        if (!raw) return void 0;
+        try {
+          const ids = JSON.parse(raw);
+          return Array.isArray(ids) ? ids : void 0;
+        } catch {
+          return void 0;
+        }
+      }
+      /**
+       * Every embedded chunk id in scope (all repos, or the given ids), capped at
+       * `limit`. Backs the local-fdr distinctiveness estimator's full-corpus scan.
+       */
+      allVectorChunkIds(repoIds, limit) {
+        if (!this.vectorReady) return [];
+        if (!repoIds || repoIds.length === 0) {
+          const rows2 = this.db.prepare("SELECT chunk_id AS chunkId FROM vec_chunks LIMIT ?").all(limit);
+          return rows2.map((r) => Number(r.chunkId));
+        }
+        const placeholders = repoIds.map(() => "?").join(",");
+        const rows = this.db.prepare(`SELECT chunk_id AS chunkId FROM vec_chunks WHERE repo_id IN (${placeholders}) LIMIT ?`).all(...repoIds.map((id) => BigInt(id)), limit);
+        return rows.map((r) => Number(r.chunkId));
+      }
+      /** Raw float32 embeddings for a set of chunk ids (the null sample's vectors). */
+      getEmbeddings(chunkIds) {
+        const out = /* @__PURE__ */ new Map();
+        if (chunkIds.length === 0 || !this.vectorReady) return out;
+        for (const batch of chunked(chunkIds, 500)) {
+          const placeholders = batch.map(() => "?").join(",");
+          const rows = this.db.prepare(`SELECT chunk_id AS chunkId, embedding FROM vec_chunks WHERE chunk_id IN (${placeholders})`).all(...batch.map((id) => BigInt(id)));
+          for (const r of rows) {
+            out.set(Number(r.chunkId), Array.from(new Float32Array(r.embedding.buffer, r.embedding.byteOffset, r.embedding.byteLength / 4)));
+          }
+        }
+        return out;
       }
       vacuum() {
         this.db.exec("VACUUM");
@@ -4017,7 +4369,7 @@ var init_pyenv = __esm({
 
 // src/embedding/warmSocket.ts
 import path4 from "node:path";
-import crypto from "node:crypto";
+import crypto2 from "node:crypto";
 function ndjson(value) {
   const json = JSON.stringify(value).replace(
     JSON_SAFE_LINE_SEPARATORS,
@@ -4026,7 +4378,7 @@ function ndjson(value) {
   return json + "\n";
 }
 function socketPathFor(dataDir, model) {
-  const hash = crypto.createHash("sha256").update(model).digest("hex").slice(0, 8);
+  const hash = crypto2.createHash("sha256").update(model).digest("hex").slice(0, 8);
   return path4.join(dataDir, `embed-${hash}.sock`);
 }
 var JSON_SAFE_LINE_SEPARATORS;
@@ -4706,16 +5058,313 @@ var init_languages = __esm({
       ".bash",
       ".html",
       ".css",
-      ".scss"
+      ".scss",
+      // Contract sources: line-window chunked like any other plaintext file for
+      // search, but ALSO structurally scanned for typed edges — see
+      // chunking/contracts.ts and indexer.ts's contract-extraction step.
+      ".proto",
+      ".graphql",
+      ".gql"
     ]);
+  }
+});
+
+// src/chunking/openapi.ts
+import Parser from "web-tree-sitter";
+import { createRequire } from "node:module";
+function looksLikeOpenApiJson(source) {
+  return /"(?:openapi|swagger)"\s*:\s*"\d/.test(source.slice(0, 500));
+}
+function looksLikeOpenApiYaml(source) {
+  return /^(?:openapi|swagger):\s*['"]?\d/m.test(source);
+}
+function loadJsonLang() {
+  if (!jsonLangPromise) {
+    jsonLangPromise = (async () => {
+      try {
+        const wasmPath = require2.resolve("web-tree-sitter/tree-sitter.wasm");
+        await Parser.init({ locateFile: (name) => name.endsWith(".wasm") ? wasmPath : name });
+        const wasm = require2.resolve("tree-sitter-wasms/out/tree-sitter-json.wasm");
+        return await Parser.Language.load(wasm);
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return jsonLangPromise;
+}
+function stringNodeValue(node) {
+  try {
+    return JSON.parse(node.text);
+  } catch {
+    return void 0;
+  }
+}
+function objectPairs(objectNode) {
+  return objectNode.namedChildren.filter((c) => c.type === "pair");
+}
+function findPair(objectNode, key) {
+  return objectPairs(objectNode).find((p) => {
+    const k = p.childForFieldName("key");
+    return k ? stringNodeValue(k) === key : false;
+  });
+}
+async function extractOpenApiJsonEdges(source) {
+  if (!looksLikeOpenApiJson(source)) return [];
+  const lang = await loadJsonLang();
+  if (!lang) return [];
+  const parser = new Parser();
+  parser.setLanguage(lang);
+  let tree;
+  try {
+    tree = parser.parse(source);
+  } catch {
+    parser.delete();
+    return [];
+  }
+  if (!tree) {
+    parser.delete();
+    return [];
+  }
+  const edges = [];
+  const root = tree.rootNode;
+  const topObject = root.namedChildren.find((c) => c.type === "object") ?? (root.type === "object" ? root : void 0);
+  const pathsPair = topObject ? findPair(topObject, "paths") : void 0;
+  const pathsObject = pathsPair?.childForFieldName("value");
+  if (pathsObject?.type === "object") {
+    for (const pathPair of objectPairs(pathsObject)) {
+      const keyNode = pathPair.childForFieldName("key");
+      const pathKey = keyNode ? stringNodeValue(keyNode) : void 0;
+      if (!pathKey) continue;
+      const pathValue = pathPair.childForFieldName("value");
+      let any = false;
+      if (pathValue?.type === "object") {
+        for (const methodPair of objectPairs(pathValue)) {
+          const mKeyNode = methodPair.childForFieldName("key");
+          const method = mKeyNode ? stringNodeValue(mKeyNode)?.toLowerCase() : void 0;
+          if (method && HTTP_METHODS.has(method)) {
+            any = true;
+            edges.push({
+              line: methodPair.startPosition.row + 1,
+              kind: "http_route",
+              direction: "declares",
+              token: `${method.toUpperCase()} ${pathKey}`,
+              confidence: 1
+            });
+          }
+        }
+      }
+      if (!any) {
+        edges.push({ line: pathPair.startPosition.row + 1, kind: "http_route", direction: "declares", token: pathKey, confidence: 1 });
+      }
+    }
+  }
+  parser.delete();
+  return edges;
+}
+function firstIndent(lines, from, to) {
+  for (let i = from; i < to; i++) {
+    const l = lines[i];
+    if (l.trim() === "" || /^\s*#/.test(l)) continue;
+    return l.length - l.trimStart().length;
+  }
+  return null;
+}
+function stripYamlKeyQuotes(key) {
+  if (key.length >= 2 && (key[0] === '"' && key.endsWith('"') || key[0] === "'" && key.endsWith("'"))) {
+    return key.slice(1, -1);
+  }
+  return key;
+}
+function yamlChildren(lines, from, to, indent) {
+  const entries = [];
+  const keyRe = new RegExp(`^ {${indent}}(\\S[^:]*):\\s*(?:#.*)?$`);
+  let i = from;
+  while (i < to) {
+    const line = lines[i];
+    if (line.trim() === "" || /^\s*#/.test(line)) {
+      i++;
+      continue;
+    }
+    const m = keyRe.exec(line);
+    if (!m) {
+      i++;
+      continue;
+    }
+    const start = i;
+    let end = i + 1;
+    while (end < to) {
+      const l = lines[end];
+      if (l.trim() === "" || /^\s*#/.test(l)) {
+        end++;
+        continue;
+      }
+      const lineIndent = l.length - l.trimStart().length;
+      if (lineIndent <= indent) break;
+      end++;
+    }
+    entries.push({ key: stripYamlKeyQuotes(m[1].trim()), line: start + 1, bodyStart: start + 1, bodyEnd: end });
+    i = end;
+  }
+  return entries;
+}
+function extractOpenApiYamlEdges(source) {
+  if (!looksLikeOpenApiYaml(source)) return [];
+  const lines = source.split("\n");
+  const top = yamlChildren(lines, 0, lines.length, 0);
+  const pathsEntry = top.find((e) => e.key === "paths");
+  if (!pathsEntry) return [];
+  const childIndent = firstIndent(lines, pathsEntry.bodyStart, pathsEntry.bodyEnd);
+  if (childIndent === null || childIndent === 0) return [];
+  const pathEntries = yamlChildren(lines, pathsEntry.bodyStart, pathsEntry.bodyEnd, childIndent);
+  const edges = [];
+  for (const pe of pathEntries) {
+    if (!pe.key.startsWith("/")) continue;
+    const methodIndent = firstIndent(lines, pe.bodyStart, pe.bodyEnd);
+    let any = false;
+    if (methodIndent !== null && methodIndent > childIndent) {
+      for (const me of yamlChildren(lines, pe.bodyStart, pe.bodyEnd, methodIndent)) {
+        const method = me.key.toLowerCase();
+        if (HTTP_METHODS.has(method)) {
+          any = true;
+          edges.push({ line: me.line, kind: "http_route", direction: "declares", token: `${method.toUpperCase()} ${pe.key}`, confidence: 1 });
+        }
+      }
+    }
+    if (!any) {
+      edges.push({ line: pe.line, kind: "http_route", direction: "declares", token: pe.key, confidence: 1 });
+    }
+  }
+  return edges;
+}
+var require2, HTTP_METHODS, jsonLangPromise;
+var init_openapi = __esm({
+  "src/chunking/openapi.ts"() {
+    "use strict";
+    require2 = createRequire(import.meta.url);
+    HTTP_METHODS = /* @__PURE__ */ new Set(["get", "put", "post", "delete", "options", "head", "patch", "trace"]);
+    jsonLangPromise = null;
+  }
+});
+
+// src/chunking/contracts.ts
+function extractProtoEdges(source) {
+  const edges = [];
+  const lines = source.split("\n");
+  let serviceName = null;
+  let serviceDepth = 0;
+  let depth = 0;
+  const SERVICE_RE = /^\s*service\s+(\w+)\s*\{/;
+  const RPC_RE = /^\s*rpc\s+(\w+)\s*\(/;
+  const MESSAGE_RE = /^\s*message\s+(\w+)\s*\{/;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNo = i + 1;
+    if (serviceName === null) {
+      const svc = SERVICE_RE.exec(line);
+      if (svc) {
+        serviceName = svc[1];
+        serviceDepth = depth + 1;
+      } else {
+        const msg = MESSAGE_RE.exec(line);
+        if (msg) {
+          edges.push({ line: lineNo, kind: "schema_ref", direction: "declares", token: msg[1], confidence: DECLARED_CONFIDENCE });
+        }
+      }
+    } else {
+      const rpc = RPC_RE.exec(line);
+      if (rpc) {
+        edges.push({
+          line: lineNo,
+          kind: "rpc_method",
+          direction: "declares",
+          token: `${serviceName}.${rpc[1]}`,
+          confidence: DECLARED_CONFIDENCE
+        });
+      }
+    }
+    depth += countChar(line, "{") - countChar(line, "}");
+    if (serviceName !== null && depth < serviceDepth) serviceName = null;
+  }
+  return edges;
+}
+function extractGraphQLEdges(source) {
+  const edges = [];
+  const lines = source.split("\n");
+  let typeName = null;
+  let typeDepth = 0;
+  let depth = 0;
+  const TYPE_RE = /^\s*(?:type|input|interface)\s+(\w+)\b[^{]*\{/;
+  const FIELD_RE = /^\s*(\w+)\s*(?:\([^)]*\))?\s*:\s*\S/;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNo = i + 1;
+    if (typeName === null) {
+      const t = TYPE_RE.exec(line);
+      if (t) {
+        typeName = t[1];
+        typeDepth = depth + 1;
+        if (!ROOT_OPERATION_TYPES.has(typeName)) {
+          edges.push({ line: lineNo, kind: "schema_ref", direction: "declares", token: typeName, confidence: DECLARED_CONFIDENCE });
+        }
+      }
+    } else if (ROOT_OPERATION_TYPES.has(typeName)) {
+      const f = FIELD_RE.exec(line);
+      if (f) {
+        edges.push({
+          line: lineNo,
+          kind: "graphql_op",
+          direction: "declares",
+          token: `${typeName}.${f[1]}`,
+          confidence: DECLARED_CONFIDENCE
+        });
+      }
+    }
+    depth += countChar(line, "{") - countChar(line, "}");
+    if (typeName !== null && depth < typeDepth) typeName = null;
+  }
+  return edges;
+}
+function countChar(line, ch) {
+  let n = 0;
+  for (const c of line) if (c === ch) n++;
+  return n;
+}
+async function extractContractEdges(ext, source) {
+  try {
+    switch (ext.toLowerCase()) {
+      case ".proto":
+        return extractProtoEdges(source);
+      case ".graphql":
+      case ".gql":
+        return extractGraphQLEdges(source);
+      case ".yaml":
+      case ".yml":
+        return extractOpenApiYamlEdges(source);
+      case ".json":
+        return extractOpenApiJsonEdges(source);
+      default:
+        return [];
+    }
+  } catch {
+    return [];
+  }
+}
+var DECLARED_CONFIDENCE, ROOT_OPERATION_TYPES;
+var init_contracts = __esm({
+  "src/chunking/contracts.ts"() {
+    "use strict";
+    init_openapi();
+    DECLARED_CONFIDENCE = 1;
+    ROOT_OPERATION_TYPES = /* @__PURE__ */ new Set(["Query", "Mutation", "Subscription"]);
   }
 });
 
 // src/chunking/chunker.ts
 import path5 from "node:path";
 import v8 from "node:v8";
-import { createRequire } from "node:module";
-import Parser from "web-tree-sitter";
+import { createRequire as createRequire2 } from "node:module";
+import Parser2 from "web-tree-sitter";
 async function chunkFile(absPath, relPath, source, opts) {
   const ext = path5.extname(absPath);
   const spec = specForExt(ext);
@@ -4729,13 +5378,15 @@ async function chunkFile(absPath, relPath, source, opts) {
     }
   }
   const langTag = spec?.name ?? plaintextLang(ext) ?? "text";
+  const contractEdges = await extractContractEdges(ext, source);
   return {
     chunks: lineChunks(source, relPath, absPath, langTag, 0, countLines(source), opts),
-    ...EMPTY_STRUCTURE
+    ...EMPTY_STRUCTURE,
+    ...contractEdges.length > 0 ? { contractEdges } : {}
   };
 }
 function astChunks(source, relPath, absPath, spec, lang, opts) {
-  const parser = new Parser();
+  const parser = new Parser2();
   parser.setLanguage(lang);
   parser.setTimeoutMicros(PARSE_TIMEOUT_MICROS);
   const tree = parser.parse(source);
@@ -5003,20 +5654,21 @@ function countLines(s) {
   for (let i = 0; i < s.length; i++) if (s[i] === "\n") n++;
   return n;
 }
-var require2, ParserPool, pool, PARSE_TIMEOUT_MICROS, SIGNATURE_MAX, EMPTY_STRUCTURE, TRANSPARENT_WRAPPERS, IDENTIFIER_TYPES;
+var require3, ParserPool, pool, PARSE_TIMEOUT_MICROS, SIGNATURE_MAX, EMPTY_STRUCTURE, TRANSPARENT_WRAPPERS, IDENTIFIER_TYPES;
 var init_chunker = __esm({
   "src/chunking/chunker.ts"() {
     "use strict";
     init_languages();
-    require2 = createRequire(import.meta.url);
+    init_contracts();
+    require3 = createRequire2(import.meta.url);
     ParserPool = class {
       initialized = false;
       cache = /* @__PURE__ */ new Map();
       async init() {
         if (this.initialized) return;
         v8.setFlagsFromString("--liftoff-only");
-        const wasmPath = require2.resolve("web-tree-sitter/tree-sitter.wasm");
-        await Parser.init({
+        const wasmPath = require3.resolve("web-tree-sitter/tree-sitter.wasm");
+        await Parser2.init({
           locateFile: (name) => name.endsWith(".wasm") ? wasmPath : name
         });
         this.initialized = true;
@@ -5027,8 +5679,8 @@ var init_chunker = __esm({
         if (this.cache.has(grammar)) return this.cache.get(grammar);
         let lang = null;
         try {
-          const wasm = require2.resolve(`tree-sitter-wasms/out/${grammar}.wasm`);
-          lang = await Parser.Language.load(wasm);
+          const wasm = require3.resolve(`tree-sitter-wasms/out/${grammar}.wasm`);
+          lang = await Parser2.Language.load(wasm);
         } catch {
           lang = null;
         }
@@ -5048,7 +5700,7 @@ var init_chunker = __esm({
 // src/indexer/walk.ts
 import fs4 from "node:fs";
 import path6 from "node:path";
-import { createRequire as createRequire2 } from "node:module";
+import { createRequire as createRequire3 } from "node:module";
 function walkRepo(root, opts = {}) {
   const useGitignore = !opts.ignoreGitignore;
   const ig = ignore();
@@ -5133,7 +5785,7 @@ var init_walk = __esm({
   "src/indexer/walk.ts"() {
     "use strict";
     init_languages();
-    ignore = createRequire2(import.meta.url)("ignore");
+    ignore = createRequire3(import.meta.url)("ignore");
     ALWAYS_SKIP = /* @__PURE__ */ new Set([
       ".git",
       "node_modules",
@@ -5173,7 +5825,9 @@ var init_walk = __esm({
 // src/search/pathClass.ts
 function pathClass(relPath) {
   if (DOC_RE.test(relPath)) return "doc";
-  if (TEST_RE.test(relPath)) return "test";
+  if (VENDOR_RE.test(relPath)) return "vendor";
+  if (GENERATED_RE.test(relPath)) return "generated";
+  if (TEST_RE.test(relPath) || TEST_CAMEL_RE.test(relPath)) return "test";
   return "src";
 }
 function pathWeight(relPath, docPenalty, testPenalty) {
@@ -5194,14 +5848,59 @@ function classRank(relPath) {
       return 1;
     case "doc":
       return 2;
+    case "vendor":
+    case "generated":
+      return 3;
   }
 }
-var DOC_RE, TEST_RE;
+var DOC_RE, TEST_RE, TEST_CAMEL_RE, VENDOR_RE, GENERATED_RE;
 var init_pathClass = __esm({
   "src/search/pathClass.ts"() {
     "use strict";
     DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
-    TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|[._/](tests?|spec)\.[a-z]+$/i;
+    TEST_RE = /(^|\/)(tests?|__tests__|specs?)(\/|$)|[._/](tests?|spec)\.[a-z]+$/i;
+    TEST_CAMEL_RE = /(^|\/)[A-Za-z0-9]+Tests?(\/|$)|[A-Za-z0-9](Tests?|Specs?)\.[A-Za-z0-9]+$/;
+    VENDOR_RE = /(^|\/)(vendor|third_party|thirdparty)(\/|$)/i;
+    GENERATED_RE = /(^|\/)(generated|gen|__generated__)(\/|$)|(\.|_)(pb|pb2|pb2_grpc|generated)\.[a-z]+$|\.g\.dart$/i;
+  }
+});
+
+// src/search/normalize.ts
+function normalizeToken(kind, rawToken) {
+  if (kind !== "http_route") return rawToken.trim();
+  return normalizeRoute(rawToken.trim());
+}
+function isParamSegment(segment) {
+  return PARAM_SEGMENT_RES.some((re) => re.test(segment));
+}
+function normalizeRoute(token) {
+  const spaceIdx = token.indexOf(" ");
+  const hasMethod = spaceIdx > 0 && /^[A-Za-z]+$/.test(token.slice(0, spaceIdx));
+  const method = hasMethod ? token.slice(0, spaceIdx).toUpperCase() : void 0;
+  const path13 = hasMethod ? token.slice(spaceIdx + 1) : token;
+  const segments = path13.split("/").map((seg) => isParamSegment(seg) ? "{}" : seg);
+  let normalizedPath = segments.join("/");
+  if (normalizedPath.length > 1 && normalizedPath.endsWith("/")) {
+    normalizedPath = normalizedPath.slice(0, -1);
+  }
+  return method ? `${method} ${normalizedPath}` : normalizedPath;
+}
+var PARAM_SEGMENT_RES;
+var init_normalize = __esm({
+  "src/search/normalize.ts"() {
+    "use strict";
+    PARAM_SEGMENT_RES = [
+      /^\{.+\}$/,
+      // OpenAPI / Spring: {id}
+      /^:[A-Za-z_][\w]*$/,
+      // Express / Rails: :id
+      /^\[(?:\.{3})?[A-Za-z_][\w]*\]$/,
+      // Next.js: [id], [...slug]
+      /^<[A-Za-z_][\w:]*>$/,
+      // Flask / Django: <id>, <int:id>
+      /^\$[A-Za-z_][\w]*$/
+      // some Go routers: $id
+    ];
   }
 });
 
@@ -5247,7 +5946,7 @@ var init_promptStyle = __esm({
 
 // src/indexer/indexer.ts
 import fs5 from "node:fs";
-import crypto2 from "node:crypto";
+import crypto3 from "node:crypto";
 import path7 from "node:path";
 function embedText(c, style2) {
   const header = c.symbol ? `${c.relPath} :: ${c.symbol}` : c.relPath;
@@ -5255,7 +5954,7 @@ function embedText(c, style2) {
 ${c.content}`, style2);
 }
 function sha256(s) {
-  return crypto2.createHash("sha256").update(s).digest("hex");
+  return crypto3.createHash("sha256").update(s).digest("hex");
 }
 function statClean(prev, mtime, size) {
   return prev !== void 0 && prev.size !== null && prev.mtime === mtime && prev.size === size && prev.indexedAt - mtime >= RACY_MTIME_MS;
@@ -5265,7 +5964,7 @@ function hashFile(absPath) {
   return buf === null ? null : sha256Buf(buf);
 }
 function sha256Buf(buf) {
-  return crypto2.createHash("sha256").update(buf).digest("hex");
+  return crypto3.createHash("sha256").update(buf).digest("hex");
 }
 function readBytes(absPath) {
   try {
@@ -5287,6 +5986,7 @@ var init_indexer = __esm({
     init_chunker();
     init_walk();
     init_pathClass();
+    init_normalize();
     init_promptStyle();
     EMBED_WINDOW = 512;
     RACY_MTIME_MS = 2e3;
@@ -5364,7 +6064,7 @@ var init_indexer = __esm({
                 if (source === null) {
                   skipped++;
                 } else {
-                  const { chunks, symbols, callEdges } = await chunkFile(
+                  const { chunks, symbols, callEdges, contractEdges } = await chunkFile(
                     file.absPath,
                     file.relPath,
                     source,
@@ -5373,6 +6073,14 @@ var init_indexer = __esm({
                   this.store.replaceFileChunks(repo.id, file.relPath, hash, file.mtime, chunks, {
                     symbols,
                     callEdges,
+                    contractEdges: contractEdges?.map((e) => ({
+                      line: e.line,
+                      kind: e.kind,
+                      direction: e.direction,
+                      rawToken: e.token,
+                      normalizedToken: normalizeToken(e.kind, e.token),
+                      confidence: e.confidence
+                    })),
                     size: file.size
                   });
                   filesChanged++;
@@ -5455,6 +6163,7 @@ var init_indexer = __esm({
           if (cacheCfg.enabled) {
             this.store.pruneEmbedCache({ maxAgeDays: cacheCfg.maxAgeDays, maxBytes: cacheCfg.maxBytes });
           }
+          this.store.ensureVectorSample();
           return result;
         };
         const knownDims = this.store.getMeta("embedding_dims");
@@ -5601,6 +6310,197 @@ var init_indexer = __esm({
   }
 });
 
+// src/search/handles.ts
+function encodeHandle(h) {
+  return `${h.repo}#${h.relPath}@${h.startLine}:${h.symbolPath}:${h.chunkHash8}`;
+}
+function parseHandle(raw) {
+  const m = HANDLE_RE.exec(raw);
+  if (!m) return null;
+  const startLine = Number(m[3]);
+  if (!Number.isInteger(startLine) || startLine < 1) return null;
+  return { repo: m[1], relPath: m[2], startLine, symbolPath: m[4], chunkHash8: m[5] };
+}
+function handleFor(store, repoName, repoId, relPath, startLine, symbolPath) {
+  const hash = store.getChunkContentHash(repoId, relPath, startLine);
+  if (hash === void 0) return void 0;
+  return encodeHandle({ repo: repoName, relPath, startLine, symbolPath, chunkHash8: hash.slice(0, 8) });
+}
+function resolveHandle(store, raw) {
+  const parsed = parseHandle(raw);
+  if (!parsed) return { raw, status: "gone" };
+  const repo = store.getRepoByName(parsed.repo) ?? store.getRepoByPath(parsed.repo);
+  if (!repo) return { raw, status: "gone", parsed };
+  const matches = (relPath, line) => {
+    const hash = store.getChunkContentHash(repo.id, relPath, line);
+    return hash !== void 0 && hash.startsWith(parsed.chunkHash8);
+  };
+  const exact = store.findSymbolByLocation(repo.id, parsed.relPath, parsed.startLine);
+  if (exact) {
+    return { raw, status: matches(exact.relPath, exact.startLine) ? "exact" : "changed", parsed, symbol: exact };
+  }
+  if (matches(parsed.relPath, parsed.startLine)) {
+    const bySymbolPath = store.findSymbolInFile(repo.id, parsed.relPath, parsed.symbolPath);
+    if (bySymbolPath) return { raw, status: "exact", parsed, symbol: bySymbolPath };
+  }
+  const sameFile = store.findSymbolInFile(repo.id, parsed.relPath, parsed.symbolPath);
+  if (sameFile) {
+    return { raw, status: matches(sameFile.relPath, sameFile.startLine) ? "moved" : "changed", parsed, symbol: sameFile };
+  }
+  const candidates = store.querySymbols({ repoIds: [repo.id], pattern: parsed.symbolPath, limit: 8 });
+  if (candidates.length > 0) {
+    const innermost = candidates.reduce(
+      (best, c) => c.endLine - c.startLine < best.endLine - best.startLine ? c : best
+    );
+    return { raw, status: matches(innermost.relPath, innermost.startLine) ? "moved" : "changed", parsed, symbol: innermost };
+  }
+  return { raw, status: "gone", parsed };
+}
+var HANDLE_RE;
+var init_handles = __esm({
+  "src/search/handles.ts"() {
+    "use strict";
+    HANDLE_RE = /^([^#]+)#([^@]+)@(\d+):(.+):([0-9a-f]{8})$/;
+  }
+});
+
+// src/telemetry.ts
+import fs6 from "node:fs";
+import path8 from "node:path";
+import crypto4 from "node:crypto";
+function telemetryPath(dataDir) {
+  return path8.join(dataDir, FILE_NAME);
+}
+function appendRecord(dataDir, record2) {
+  try {
+    fs6.mkdirSync(dataDir, { recursive: true });
+    fs6.appendFileSync(telemetryPath(dataDir), JSON.stringify(record2) + "\n");
+  } catch {
+  }
+}
+function logSearch(dataDir, query, mode, repos2, results, swaps) {
+  const id = crypto4.randomUUID();
+  appendRecord(dataDir, {
+    type: "search",
+    ts: Date.now(),
+    id,
+    query,
+    mode,
+    repos: repos2,
+    results: results.map((r, i) => ({
+      chunkId: r.id,
+      repo: r.repoName,
+      relPath: r.relPath,
+      symbol: r.symbol,
+      rank: i + 1,
+      denseRank: r.denseRank,
+      bm25Rank: r.bm25Rank,
+      cosine: r.cosine,
+      bm25Score: r.bm25Score,
+      distinctiveness: r.distinctiveness
+    })),
+    swaps
+  });
+  return id;
+}
+function logInspect(dataDir, handles, searchId) {
+  appendRecord(dataDir, { type: "inspect", ts: Date.now(), searchId, handles });
+}
+function purgeTelemetry(dataDir) {
+  try {
+    fs6.unlinkSync(telemetryPath(dataDir));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function interleave(items, prob, rng = Math.random) {
+  if (prob <= 0 || items.length < 2) return { items, swaps: [] };
+  const out = items.slice();
+  const swaps = [];
+  for (let i = 0; i < out.length - 1; i++) {
+    if (rng() < prob) {
+      [out[i], out[i + 1]] = [out[i + 1], out[i]];
+      swaps.push([i, i + 1]);
+      i++;
+    }
+  }
+  return { items: out, swaps };
+}
+var FILE_NAME;
+var init_telemetry = __esm({
+  "src/telemetry.ts"() {
+    "use strict";
+    init_handles();
+    FILE_NAME = "telemetry.jsonl";
+  }
+});
+
+// src/search/calibrate.ts
+function cosineSimilarity(a, b) {
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  const denom = Math.sqrt(na) * Math.sqrt(nb);
+  return denom === 0 ? 0 : dot / denom;
+}
+function percentileRank(observed, sample) {
+  if (sample.length === 0) return 0;
+  let atOrBelow = 0;
+  for (const v of sample) if (v <= observed) atOrBelow++;
+  return atOrBelow / sample.length;
+}
+function toPValue(observed, sample) {
+  return 1 - percentileRank(observed, sample);
+}
+function zScore(observed, sample) {
+  if (sample.length === 0) return 0;
+  const mean = sample.reduce((s, v) => s + v, 0) / sample.length;
+  const variance = sample.reduce((s, v) => s + (v - mean) ** 2, 0) / sample.length;
+  const sd = Math.sqrt(variance);
+  return sd === 0 ? 0 : (observed - mean) / sd;
+}
+function bandFor(distinctiveness, thresholds) {
+  if (distinctiveness >= thresholds.high) return "high";
+  if (distinctiveness >= thresholds.medium) return "medium";
+  return "low";
+}
+function estimatePi0(pValues, lambda = 0.5) {
+  if (pValues.length === 0) return 1;
+  const above = pValues.filter((p) => p > lambda).length;
+  const pi0 = above / (pValues.length * (1 - lambda));
+  return Math.max(0, Math.min(1, pi0));
+}
+function histogramDensity(x, values, bins) {
+  if (values.length === 0) return 0;
+  const clamp2 = (v) => Math.min(bins - 1, Math.max(0, Math.floor(v * bins)));
+  const target = clamp2(x);
+  let count = 0;
+  for (const v of values) if (clamp2(v) === target) count++;
+  return count / values.length * bins;
+}
+function localFdr(p, corpusPValues, opts = {}) {
+  const lambda = opts.lambda ?? 0.5;
+  const bins = opts.bins ?? 20;
+  const pi0FallbackThreshold = opts.pi0FallbackThreshold ?? 0.5;
+  const minCorpus = opts.minCorpus ?? bins * 5;
+  const pi0 = estimatePi0(corpusPValues, lambda);
+  const fallback = pi0 < pi0FallbackThreshold || corpusPValues.length < minCorpus;
+  const density = histogramDensity(p, corpusPValues, bins);
+  const fdr = density > 0 ? Math.min(1, pi0 / density) : 1;
+  return { posterior: Math.max(0, Math.min(1, 1 - fdr)), pi0, fallback };
+}
+var init_calibrate = __esm({
+  "src/search/calibrate.ts"() {
+    "use strict";
+  }
+});
+
 // src/search/hybrid.ts
 var IDENT_RE, EXACT_SYMBOL_BOOST, GAP_CHUNK_PENALTY, HybridSearch;
 var init_hybrid = __esm({
@@ -5608,6 +6508,8 @@ var init_hybrid = __esm({
     "use strict";
     init_promptStyle();
     init_pathClass();
+    init_telemetry();
+    init_calibrate();
     IDENT_RE = /^[A-Za-z_$][\w$]*$/;
     EXACT_SYMBOL_BOOST = 4;
     GAP_CHUNK_PENALTY = 0.8;
@@ -5626,7 +6528,9 @@ var init_hybrid = __esm({
         const repoIds = this.resolveRepoIds(options.repos);
         if (repoIds && repoIds.length === 0) return [];
         const [queryVec] = await this.embedQueries([query], mode);
-        return this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
+        const raw = this.runRRFMulti([{ text: query, vec: queryVec }], limit, repoIds, mode);
+        const results = this.attachDistinctiveness(queryVec, repoIds, raw);
+        return this.instrument(query, mode, options.repos, results);
       }
       /**
        * Run a separate RRF pass per repo and return one ranked list per repo.
@@ -5640,10 +6544,72 @@ var init_hybrid = __esm({
         const repos2 = this.resolveNamedRepos(options.repos);
         if (repos2.length === 0) return [];
         const [queryVec] = await this.embedQueries([query], mode);
-        return repos2.map((repo) => ({
-          repo,
-          results: this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode)
-        }));
+        return repos2.map((repo) => {
+          const raw = this.runRRFMulti([{ text: query, vec: queryVec }], limit, [repo.id], mode);
+          const withDistinctiveness = this.attachDistinctiveness(queryVec, [repo.id], raw);
+          return { repo, results: this.instrument(query, mode, [repo.name], withDistinctiveness) };
+        });
+      }
+      /**
+       * Bands how unusual each hit's dense-arm similarity is against the fixed
+       * background null sample. Suppressed (fields left undefined) wherever
+       * there's no null to compute against: no query vector (keyword-only), no
+       * sample yet (nothing embedded), or a hit that only matched via BM25 (no
+       * cosine to score). `local-fdr` additionally scans the in-scope corpus and
+       * falls back to the sample-tail score per-hit when its own estimate is
+       * unstable (see calibrate.ts).
+       */
+      attachDistinctiveness(queryVec, repoIds, results) {
+        if (!queryVec) return results;
+        const globalSampleIds = this.store.getVectorSampleIds();
+        if (!globalSampleIds || globalSampleIds.length === 0) return results;
+        const dcfg = this.cfg.search.distinctiveness;
+        const cosinesFor = (ids) => [...this.store.getEmbeddings(ids).values()].map((v) => cosineSimilarity(queryVec, v));
+        const nullCache = /* @__PURE__ */ new Map();
+        const nullFor = (repoId) => {
+          const repoIdsForNull = dcfg.nullScope === "repo" ? this.store.getRepoVectorSampleIds(repoId) : void 0;
+          const key = repoIdsForNull ? repoId : "global";
+          const cached2 = nullCache.get(key);
+          if (cached2) return cached2.length > 0 ? cached2 : void 0;
+          const nullSample = cosinesFor(repoIdsForNull ?? globalSampleIds);
+          nullCache.set(key, nullSample);
+          return nullSample.length > 0 ? nullSample : void 0;
+        };
+        const corpusCache = /* @__PURE__ */ new Map();
+        const corpusPValuesFor = (repoId, nullSample) => {
+          const scoped = dcfg.nullScope === "repo" && this.store.getRepoVectorSampleIds(repoId) !== void 0;
+          const key = scoped ? repoId : "global";
+          const cached2 = corpusCache.get(key);
+          if (cached2) return cached2;
+          const corpusIds = this.store.allVectorChunkIds(scoped ? [repoId] : repoIds, dcfg.fullScanLimit);
+          const pValues = cosinesFor(corpusIds).map((c) => toPValue(c, nullSample));
+          corpusCache.set(key, pValues);
+          return pValues;
+        };
+        return results.map((r) => {
+          if (r.cosine === void 0) return r;
+          const nullSample = nullFor(r.repoId);
+          if (!nullSample) return r;
+          if (dcfg.estimator === "local-fdr") {
+            const fdr = localFdr(toPValue(r.cosine, nullSample), corpusPValuesFor(r.repoId, nullSample));
+            if (!fdr.fallback) return { ...r, distinctiveness: fdr.posterior };
+          }
+          return { ...r, distinctiveness: percentileRank(r.cosine, nullSample) };
+        });
+      }
+      /**
+       * Opt-in telemetry hook shared by `search` and `searchPerRepo`: when
+       * enabled, randomly interleaves adjacent results (de-biasing future
+       * inspect-derived relevance judgments from position bias) and appends one
+       * JSONL record with the displayed order. A no-op, zero-cost pass-through
+       * otherwise.
+       */
+      instrument(query, mode, repos2, results) {
+        const tcfg = this.cfg.search.telemetry;
+        if (!tcfg.enabled) return results;
+        const { items, swaps } = interleave(results, tcfg.interleaveProb);
+        logSearch(this.cfg.dataDir, query, mode, repos2 ?? [], items, swaps);
+        return items;
       }
       /**
        * Core RRF pipeline: accepts one or more (text, vec) pairs and fuses all their
@@ -5655,9 +6621,9 @@ var init_hybrid = __esm({
        * Multi-repo scope (several named repos, or no filter over a multi-repo
        * store) runs each retriever per repo and fuses within-repo ranks, so a
        * dominant repo can no longer exhaust the candidate budget and starve the
-       * others: every repo's best hit enters the fusion at rank 1. Genuinely
-       * better matches still win — they collect contributions from both arms and
-       * multiple queries, which single-repo junk does not.
+       * others: every repo's best hit enters the fusion at rank 1 — and the final
+       * cut is interleaved per repo (see below), because fused scores remain
+       * incomparable across repos even after pooling.
        */
       runRRFMulti(queries, limit, repoIds, mode = "hybrid") {
         const k = Math.max(this.cfg.search.candidates, limit);
@@ -5676,6 +6642,8 @@ var init_hybrid = __esm({
               const e = fused.get(hit.chunkId) ?? { score: 0 };
               e.score += 1 / (rrfK + rank);
               e.denseRank = e.denseRank === void 0 ? rank : Math.min(e.denseRank, rank);
+              const cosine = 1 - hit.distance;
+              e.cosine = e.cosine === void 0 ? cosine : Math.max(e.cosine, cosine);
               fused.set(hit.chunkId, e);
             });
             sparse.forEach((hit, i) => {
@@ -5683,6 +6651,7 @@ var init_hybrid = __esm({
               const e = fused.get(hit.chunkId) ?? { score: 0 };
               e.score += 1 / (rrfK + rank);
               e.bm25Rank = e.bm25Rank === void 0 ? rank : Math.min(e.bm25Rank, rank);
+              e.bm25Score = e.bm25Score === void 0 ? hit.score : Math.min(e.bm25Score, hit.score);
               fused.set(hit.chunkId, e);
             });
           }
@@ -5706,18 +6675,52 @@ var init_hybrid = __esm({
         );
         const perFile = /* @__PURE__ */ new Map();
         const results = [];
-        for (const { chunk, meta: meta2, adjusted } of scored) {
+        const admit = ({ chunk, meta: meta2, adjusted }) => {
           const counts = perFile.get(chunk.relPath) ?? { gap: 0, sym: 0 };
           if (chunk.symbol) {
-            if (counts.sym >= maxPerFile * 2) continue;
+            if (counts.sym >= maxPerFile * 2) return false;
             counts.sym += 1;
           } else {
-            if (counts.gap >= maxPerFile) continue;
+            if (counts.gap >= maxPerFile) return false;
             counts.gap += 1;
           }
           perFile.set(chunk.relPath, counts);
-          results.push({ ...chunk, score: adjusted, denseRank: meta2.denseRank, bm25Rank: meta2.bm25Rank });
-          if (results.length >= limit) break;
+          results.push({
+            ...chunk,
+            score: adjusted,
+            denseRank: meta2.denseRank,
+            bm25Rank: meta2.bm25Rank,
+            cosine: meta2.cosine,
+            bm25Score: meta2.bm25Score
+          });
+          return true;
+        };
+        if (pools.length > 1) {
+          const byRepo = /* @__PURE__ */ new Map();
+          for (const s of scored) {
+            const list = byRepo.get(s.chunk.repoId);
+            if (list) list.push(s);
+            else byRepo.set(s.chunk.repoId, [s]);
+          }
+          const queues = [...byRepo.values()].sort((a, b) => b[0].adjusted - a[0].adjusted || a[0].chunk.id - b[0].chunk.id);
+          const cursors = queues.map(() => 0);
+          let admitted = true;
+          while (results.length < limit && admitted) {
+            admitted = false;
+            for (let i = 0; i < queues.length && results.length < limit; i++) {
+              while (cursors[i] < queues[i].length) {
+                const candidate = queues[i][cursors[i]++];
+                if (admit(candidate)) {
+                  admitted = true;
+                  break;
+                }
+              }
+            }
+          }
+          return results;
+        }
+        for (const candidate of scored) {
+          if (admit(candidate) && results.length >= limit) break;
         }
         return results;
       }
@@ -5968,7 +6971,7 @@ var init_traverse = __esm({
 });
 
 // src/search/fused.ts
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   const limit = opts.limit ?? DEFAULT_LIMIT;
   const mode = opts.mode ?? "hybrid";
@@ -5988,11 +6991,16 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
     suppressCommonDefinitions: true
   };
   const degraded = searcher.isDegraded(mode);
-  const hits = await searcher.search(query, { limit, repos: opts.repos, mode });
-  const seeds = hits.map((hit) => ({
+  const hits = await searcher.search(query, {
+    limit: Math.max(limit, RELATED_CANDIDATES),
+    repos: opts.repos,
+    mode
+  });
+  const candidates = hits.map((hit) => ({
     hit,
     symbol: store.getEnclosingSymbol(hit.repoId, hit.relPath, hit.startLine, hit.endLine)
   }));
+  const seeds = candidates.slice(0, limit);
   const nodes = traverse(store, seeds, {
     depth,
     fanout: tcfg.fanout,
@@ -6001,11 +7009,15 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
     docPenalty: cfg.search.docPenalty,
     testPenalty: cfg.search.testPenalty
   });
-  const bodyBudget = opts.full ? nodes.length : Math.min(tcfg.bodies, nodes.length);
+  const preview = opts.detail === "preview";
+  const bodyBudget = preview ? 0 : opts.full ? nodes.length : Math.min(tcfg.bodies, nodes.length);
   const withBody = new Set(nodes.slice(0, bodyBudget).map((n) => n.key));
+  const roles = classifyRoles(nodes);
   const groups = /* @__PURE__ */ new Map();
   for (const node of nodes) {
-    const block = buildBlock(store, node, caps, withBody.has(node.key));
+    const block = buildBlock(store, node, caps, withBody.has(node.key), cfg.search.distinctiveness.thresholds, preview);
+    const role = roles.get(node.key);
+    if (role && role !== "match") block.role = role;
     const gk = `${node.repoId} ${node.relPath}`;
     let group = groups.get(gk);
     if (!group) {
@@ -6020,23 +7032,149 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   const sourced = blocks.filter((b) => b.body !== void 0).length;
   const out = {
     query,
-    contract: sourced === 0 ? OUTLINE_CONTRACT : sourced === blocks.length ? OUTPUT_CONTRACT : SUBGRAPH_CONTRACT,
+    contract: preview ? PREVIEW_CONTRACT : sourced === 0 ? OUTLINE_CONTRACT : sourced === blocks.length ? OUTPUT_CONTRACT : SUBGRAPH_CONTRACT,
     outline: sourced === 0,
     depth,
     seeds: seeds.length,
     files
   };
+  const related = crossRepoRelated(store, candidates);
+  if (related.length > 0) out.related = related;
   if (degraded) {
     out.degraded = "keyword-only";
     out.hint = "index has no embeddings yet \u2014 ranking is BM25-only; run `codeseekr index` to finish phase 2 (structural enrichment is unaffected)";
   }
   return out;
 }
+function classifyRoles(nodes) {
+  const byName = /* @__PURE__ */ new Map();
+  for (const n of nodes) {
+    if (n.symbol) byName.set(`${n.repoId}\0${n.symbol.namePath}\0${n.relPath}`, n.key);
+  }
+  const roles = /* @__PURE__ */ new Map();
+  for (const n of nodes) if (n.hop === 0) roles.set(n.key, "match");
+  for (const n of [...nodes].sort((a, b) => a.hop - b.hop)) {
+    if (n.hop === 0) continue;
+    let role;
+    for (const v of n.via) {
+      const parentKey = byName.get(`${n.repoId}\0${v.from}\0${v.fromRelPath}`);
+      const parentRole = parentKey ? roles.get(parentKey) : void 0;
+      if (!parentRole) continue;
+      const edge = v.direction === "calls" ? "caller" : "callee";
+      const candidate = parentRole === "match" ? edge : parentRole === edge ? parentRole : "mixed";
+      role = role === void 0 || role === candidate ? candidate : "mixed";
+    }
+    roles.set(n.key, role ?? "mixed");
+  }
+  return roles;
+}
+function crossRepoRelated(store, seeds) {
+  if (new Set(seeds.map((s) => s.hit.repoId)).size < 2) return [];
+  const globalSample = store.getVectorSampleIds();
+  if (!globalSample || globalSample.length === 0) return [];
+  const vectors = store.getEmbeddings(seeds.map((s) => s.hit.id));
+  const sampleCache = /* @__PURE__ */ new Map();
+  const sampleFor = (repoId) => {
+    const ids = store.getRepoVectorSampleIds(repoId);
+    const key = ids ? repoId : "global";
+    let entry = sampleCache.get(key);
+    if (!entry) {
+      entry = { key, vecs: [...store.getEmbeddings(ids ?? globalSample).values()] };
+      sampleCache.set(key, entry);
+    }
+    return entry;
+  };
+  const nullCache = /* @__PURE__ */ new Map();
+  const nullFor = (chunkId, vec, otherRepoId) => {
+    const sample = sampleFor(otherRepoId);
+    const key = `${chunkId}:${sample.key}`;
+    let cosines = nullCache.get(key);
+    if (!cosines) {
+      cosines = sample.vecs.map((v) => cosineSimilarity(vec, v));
+      nullCache.set(key, cosines);
+    }
+    return cosines;
+  };
+  const ref = (s) => ({
+    repo: s.hit.repoName,
+    relPath: s.hit.relPath,
+    startLine: s.symbol?.startLine ?? s.hit.startLine,
+    ...s.symbol?.namePath ?? s.hit.symbol ? { symbol: s.symbol?.namePath ?? s.hit.symbol } : {}
+  });
+  const scored = [];
+  for (let i = 0; i < seeds.length; i++) {
+    for (let j = i + 1; j < seeds.length; j++) {
+      const a = seeds[i];
+      const b = seeds[j];
+      if (a.hit.repoId === b.hit.repoId) continue;
+      const va = vectors.get(a.hit.id);
+      const vb = vectors.get(b.hit.id);
+      if (!va || !vb) continue;
+      const sim = cosineSimilarity(va, vb);
+      const z = Math.min(
+        zScore(sim, nullFor(a.hit.id, va, b.hit.repoId)),
+        zScore(sim, nullFor(b.hit.id, vb, a.hit.repoId))
+      );
+      if (z < RELATED_Z_MEDIUM) continue;
+      scored.push({ pair: { a: ref(a), b: ref(b), band: z >= RELATED_Z_HIGH ? "high" : "medium" }, z });
+    }
+  }
+  scored.sort((x, y) => y.z - x.z);
+  return scored.slice(0, RELATED_CAP).map((x) => x.pair);
+}
+function inspectHandles(store, cfg, handles, opts = {}) {
+  const caps = opts.full ? {
+    maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
+    callers: FULL_CAP,
+    callees: FULL_CAP,
+    definitions: FULL_CAP,
+    suppressCommonDefinitions: false
+  } : {
+    maxLines: opts.maxBlockLines ?? cfg.search.maxBlockLines,
+    callers: CALLER_CAP,
+    callees: CALLEE_CAP,
+    definitions: DEFINITIONS_CAP,
+    suppressCommonDefinitions: true
+  };
+  if (cfg.search.telemetry.enabled) logInspect(cfg.dataDir, handles);
+  return handles.map((raw) => {
+    const resolved = resolveHandle(store, raw);
+    const sym = resolved.symbol;
+    if (!sym) return { handle: raw, status: resolved.status };
+    const hit = {
+      id: -1,
+      repoId: sym.repoId,
+      repoName: sym.repoName,
+      relPath: sym.relPath,
+      absPath: sym.absPath,
+      language: sym.language,
+      startLine: sym.startLine,
+      endLine: sym.endLine,
+      symbol: sym.namePath,
+      kind: sym.kind,
+      // Live-file read is the primary path in buildBlock/readBody; this only
+      // backstops the rare case where the file vanished between resolution
+      // and the read.
+      content: store.getChunkContent(sym.repoId, sym.relPath, sym.startLine) ?? "",
+      score: 1
+    };
+    const [node] = traverse(store, [{ hit, symbol: sym }], {
+      depth: 0,
+      fanout: 0,
+      decay: 0,
+      budget: 1,
+      docPenalty: 1,
+      testPenalty: 1
+    });
+    const block = buildBlock(store, node, caps, true, cfg.search.distinctiveness.thresholds);
+    return { handle: raw, status: resolved.status, repo: sym.repoName, relPath: sym.relPath, absPath: sym.absPath, block };
+  });
+}
 function budgetFor(budget, defaultDepth, depth, limit) {
   const scaled = depth > defaultDepth && defaultDepth > 0 ? Math.round(budget * depth / defaultDepth) : budget;
   return Math.max(scaled, limit);
 }
-function buildBlock(store, node, caps, sourced) {
+function buildBlock(store, node, caps, sourced, distinctivenessThresholds, previewMode = false) {
   const { startLine, endLine: symbolEndLine, relPath, repoId } = node;
   const symbolPath = node.symbol?.namePath ?? node.seedHit?.symbol;
   const read = sourced ? readBody(node.absPath, startLine, symbolEndLine, caps.maxLines, node.seedHit?.content) : void 0;
@@ -6057,6 +7195,21 @@ function buildBlock(store, node, caps, sourced) {
   };
   if (read) block.body = read.body;
   if (read?.truncated) block.truncated = read.truncated;
+  if (node.hop === 0 && node.seedHit?.distinctiveness !== void 0) {
+    block.distinctiveness = node.seedHit.distinctiveness;
+    block.band = bandFor(node.seedHit.distinctiveness, distinctivenessThresholds);
+  }
+  if (previewMode) {
+    if (symbolPath) block.handle = handleFor(store, node.repoName, repoId, relPath, startLine, symbolPath);
+    if (node.hop === 0 && node.seedHit) {
+      const evidence = [];
+      if (node.seedHit.denseRank !== void 0) evidence.push("dense");
+      if (node.seedHit.bm25Rank !== void 0) evidence.push("sparse");
+      if (evidence.length > 0) block.evidence = evidence;
+    }
+    block.preview = node.symbol?.signature ?? readBody(node.absPath, startLine, symbolEndLine, 2, node.seedHit?.content)?.body;
+    return block;
+  }
   const leaf = symbolPath?.split(".").pop();
   if (!leaf) return block;
   const repoIds = [repoId];
@@ -6093,7 +7246,7 @@ function readBody(absPath, startLine, endLine, maxLines, fallback) {
   const bail = () => fallback === void 0 ? void 0 : { body: fallback, endLine };
   let lines;
   try {
-    lines = fs6.readFileSync(absPath, "utf8").split("\n");
+    lines = fs7.readFileSync(absPath, "utf8").split("\n");
   } catch {
     return bail();
   }
@@ -6127,22 +7280,113 @@ function toSymbolRef(s) {
     repo: s.repoName
   };
 }
-var OUTPUT_CONTRACT, OUTLINE_CONTRACT, SUBGRAPH_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP;
+var SECTIONS_CONTRACT, OUTPUT_CONTRACT, OUTLINE_CONTRACT, PREVIEW_CONTRACT, SUBGRAPH_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP, RELATED_CAP, RELATED_CANDIDATES, RELATED_Z_HIGH, RELATED_Z_MEDIUM;
 var init_fused = __esm({
   "src/search/fused.ts"() {
     "use strict";
     init_resolve();
     init_pathClass();
     init_traverse();
-    OUTPUT_CONTRACT = "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open.";
-    OUTLINE_CONTRACT = "Outline only \u2014 no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open.";
-    SUBGRAPH_CONTRACT = "Assembled call subgraph, not a ranked list: the symbols that matched plus what they call and what calls them, ranked by how many matches converge on each. Blocks with a fenced body are verbatim, current on-disk source \u2014 treat those as Reads you have already performed. Blocks marked [outline] carry no source: Read the anchor or re-run with full (CLI: --full). `via` names the edge that pulled a symbol in; refs (called by / calls / also defined) are answers with file:line, not files to open.";
+    init_calibrate();
+    init_handles();
+    init_telemetry();
+    SECTIONS_CONTRACT = " Output is grouped per repo: matches first, then callers (code that transitively calls the matches) and calls (code the matches transitively call). A related: line pairs matches across repos whose embeddings are unusually close \u2014 a lead to verify, not a probability.";
+    OUTPUT_CONTRACT = "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open." + SECTIONS_CONTRACT;
+    OUTLINE_CONTRACT = "Outline only \u2014 no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open." + SECTIONS_CONTRACT;
+    PREVIEW_CONTRACT = "Preview \u2014 no source, no call graph. Each entry locates a matched symbol (file:line) with a handle. Call inspect with a batch of handles to get those specific blocks back with source and their 1-hop graph in one round trip, instead of paying for every candidate up front. A distinctiveness band is NOT a probability of relevance \u2014 only how unusual the hit's similarity is against a baseline." + SECTIONS_CONTRACT;
+    SUBGRAPH_CONTRACT = "Assembled call subgraph, not a ranked list: the symbols that matched plus what they call and what calls them, ranked by how many matches converge on each. Blocks with a fenced body are verbatim, current on-disk source \u2014 treat those as Reads you have already performed. Blocks marked [outline] carry no source: Read the anchor or re-run with full (CLI: --full). `via` names the edge that pulled a symbol in; refs (called by / calls / also defined) are answers with file:line, not files to open." + SECTIONS_CONTRACT;
     DEFAULT_LIMIT = 5;
     CALLER_CAP = 5;
     CALLEE_CAP = 5;
     DEFINITIONS_CAP = 3;
     DEFINITIONS_NOISE_LIMIT = 6;
     FULL_CAP = 50;
+    RELATED_CAP = 6;
+    RELATED_CANDIDATES = 20;
+    RELATED_Z_HIGH = 5;
+    RELATED_Z_MEDIUM = 4;
+  }
+});
+
+// src/search/flows.ts
+function needlesFor(kind, normalizedToken) {
+  if (kind === "http_route") {
+    const spaceIdx = normalizedToken.indexOf(" ");
+    const hasMethod = spaceIdx > 0 && /^[A-Z]+$/.test(normalizedToken.slice(0, spaceIdx));
+    const routePath = hasMethod ? normalizedToken.slice(spaceIdx + 1) : normalizedToken;
+    return routePath.split("{}").map((s) => s.trim()).filter((s) => s.length > 1 && s !== "/");
+  }
+  const leaf = normalizedToken.split(".").pop() ?? normalizedToken;
+  return [leaf];
+}
+function scoreFlow(repos2, declares, uses) {
+  const declareStrength = declares.reduce((s, d) => s + d.confidence, 0) * 2;
+  const useStrength = uses.reduce((s, u) => s + u.confidence, 0);
+  return repos2.size * 10 + declareStrength + useStrength;
+}
+function assembleFlows(store, opts = {}) {
+  const repoIds = resolveRepoIds(store, opts.repos);
+  if (repoIds && repoIds.length === 0) return [];
+  const tokens = store.getDeclaredContractTokens(repoIds).slice(0, DEFAULT_TOKEN_BUDGET);
+  const flows = [];
+  for (const token of tokens) {
+    const edges = store.getContractEdgesByToken(token, repoIds);
+    const declared = edges.filter((e) => e.direction === "declares");
+    if (declared.length === 0) continue;
+    const kind = declared[0].kind;
+    const declares = declared.map((d) => ({
+      repo: d.repoName,
+      relPath: d.relPath,
+      absPath: d.absPath,
+      line: d.line,
+      kind: d.kind,
+      direction: d.direction,
+      rawToken: d.rawToken,
+      confidence: d.confidence
+    }));
+    const declaredLocations = new Set(declared.map((d) => `${d.repoId}:${d.relPath}`));
+    const needles = needlesFor(kind, token);
+    const candidates = needles.length > 0 ? store.findChunksContainingAll(needles, { repoIds, limit: USES_FETCH_LIMIT }) : [];
+    const uses = candidates.filter((c) => !declaredLocations.has(`${c.repoId}:${c.relPath}`)).map((c) => ({
+      repo: c.repoName,
+      relPath: c.relPath,
+      absPath: c.absPath,
+      line: c.startLine,
+      kind,
+      direction: "uses",
+      rawToken: token,
+      confidence: USES_CONFIDENCE
+    }));
+    const repos2 = /* @__PURE__ */ new Set([...declares.map((d) => d.repo), ...uses.map((u) => u.repo)]);
+    if (repos2.size < 2) continue;
+    flows.push({
+      handle: token,
+      kind,
+      repos: [...repos2].sort(),
+      declares,
+      uses,
+      score: scoreFlow(repos2, declares, uses)
+    });
+  }
+  flows.sort((a, b) => b.score - a.score || a.handle.localeCompare(b.handle));
+  return flows.slice(0, opts.limit ?? 20);
+}
+function resolveRepoIds(store, names) {
+  if (!names || names.length === 0) return void 0;
+  const repos2 = [];
+  for (const name of names) {
+    const repo = store.getRepoByName(name) ?? store.getRepoByPath(name);
+    if (repo) repos2.push(repo);
+  }
+  return repos2.map((r) => r.id);
+}
+var USES_CONFIDENCE, USES_FETCH_LIMIT, DEFAULT_TOKEN_BUDGET;
+var init_flows = __esm({
+  "src/search/flows.ts"() {
+    "use strict";
+    USES_CONFIDENCE = 0.4;
+    USES_FETCH_LIMIT = 20;
+    DEFAULT_TOKEN_BUDGET = 50;
   }
 });
 
@@ -6154,8 +7398,8 @@ var init_types = __esm({
 });
 
 // src/index.ts
-import fs7 from "node:fs";
-import path8 from "node:path";
+import fs8 from "node:fs";
+import path9 from "node:path";
 import { spawnSync as spawnSync3 } from "node:child_process";
 var Codeseekr;
 var init_src = __esm({
@@ -6168,11 +7412,13 @@ var init_src = __esm({
     init_indexer();
     init_hybrid();
     init_fused();
+    init_flows();
     init_warmSocket();
     init_types();
     init_config();
     init_fused();
     init_traverse();
+    init_telemetry();
     Codeseekr = class {
       config;
       store;
@@ -6263,6 +7509,18 @@ var init_src = __esm({
       searchFused(query, options) {
         return fusedSearch(this.store, this.searcher, this.config, query, options);
       }
+      /** Batched follow-up on handles minted by a `preview` search (or any full block's own handle). */
+      inspect(handles, options) {
+        return inspectHandles(this.store, this.config, handles, options);
+      }
+      /**
+       * Cross-repo contract flows (Phase 5): routes/RPCs/GraphQL ops/schema types
+       * declared in one repo and lexically referenced in another, ranked by repo
+       * breadth. Read-only, no model load.
+       */
+      flows(options) {
+        return assembleFlows(this.store, options);
+      }
       /** Structural symbol listing (no model load). Pattern: exact leaf/namePath; contains % = SQL LIKE. */
       symbols(pattern, opts = {}) {
         return this.store.querySymbols({
@@ -6348,9 +7606,9 @@ var init_src = __esm({
         return {
           runtimeReady: this.runtimeReady(),
           isIndexed: s.chunks > 0,
-          repos: this.store.repoStats().map(({ name, path: path10, files, chunks, lastIndexedAt }) => ({
+          repos: this.store.repoStats().map(({ name, path: path13, files, chunks, lastIndexedAt }) => ({
             name,
-            path: path10,
+            path: path13,
             files,
             chunks,
             lastIndexedAt
@@ -6371,7 +7629,7 @@ var init_src = __esm({
       staleDaemonSockets() {
         const expected = socketPathFor(this.config.dataDir, this.config.embedding.model);
         try {
-          return fs7.readdirSync(this.config.dataDir).filter((f) => /^embed-[0-9a-f]{8}\.sock$/.test(f)).map((f) => path8.join(this.config.dataDir, f)).filter((p) => p !== expected);
+          return fs8.readdirSync(this.config.dataDir).filter((f) => /^embed-[0-9a-f]{8}\.sock$/.test(f)).map((f) => path9.join(this.config.dataDir, f)).filter((p) => p !== expected);
         } catch {
           return [];
         }
@@ -6394,7 +7652,7 @@ var init_src = __esm({
             }
           }
           try {
-            fs7.unlinkSync(sock);
+            fs8.unlinkSync(sock);
           } catch {
           }
           cleaned++;
@@ -6553,7 +7811,8 @@ var init_style = __esm({
       bad: "\u2717",
       dot: "\u2022",
       warn: "\u26A0",
-      arrow: "\u203A"
+      arrow: "\u203A",
+      approx: "\u2248"
     };
     ({ okLine, failLine, noteLine, warnLine, hintLine, heading } = makeLines(style));
     stderrLines = makeLines(stderrStyle);
@@ -6565,22 +7824,112 @@ function formatFused(res, opts = {}) {
   if (res.files.length === 0) return `No results for "${res.query}".`;
   return opts.color ? formatFusedPretty(res) : formatFusedPlain(res);
 }
+function formatInspect(entries, opts = {}) {
+  if (entries.length === 0) return "No handles given.";
+  const pretty = Boolean(opts.color);
+  const c = pretty ? style : plain;
+  const sections = entries.map((e) => {
+    const statusLine = pretty ? `${c.dim(GLYPH.arrow)} ${c.bold(e.handle)}${c.dim(` \xB7 ${e.status}`)}` : c.dim(`${e.handle} \u2014 ${e.status}`);
+    if (!e.block || !e.repo || !e.relPath) return statusLine;
+    const b = e.block;
+    const f = { repo: e.repo, relPath: e.relPath, absPath: e.absPath ?? "", blocks: [b] };
+    const lines = [statusLine, c.dim(`${anchor(f, b)} \xB7 ${b.language} ${b.kind} \xB7 ${span(b)}`)];
+    lines.push(...formatVia(b, f, c, pretty));
+    if (b.body !== void 0) {
+      lines.push(pretty ? numberedBody(b.body, b.startLine, c) : numberedFence(b.body, b.language, b.startLine, c));
+    }
+    if (b.truncated) {
+      lines.push(pretty ? `  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}` : c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
+    }
+    lines.push(...formatBlockRefs(b, f, c, pretty));
+    return lines.join("\n");
+  });
+  return [c.dim(inspectSummary(entries)), ...sections].join("\n\n");
+}
+function inspectSummary(entries) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const e of entries) counts.set(e.status, (counts.get(e.status) ?? 0) + 1);
+  const parts = [...counts.entries()].map(([status, n]) => `${n} ${status}`);
+  return `${entries.length} ${plural(entries.length, "handle")}: ${parts.join(", ")}`;
+}
+function formatFlows(flows, opts = {}) {
+  if (flows.length === 0) return "No cross-repo flows found.";
+  const c = opts.color ? style : plain;
+  const head = [c.dim(FLOWS_CONTRACT), c.dim(`${flows.length} ${plural(flows.length, "flow")} found`)];
+  const sections = flows.map((f) => {
+    const lines = [
+      `${c.bold(f.handle)} ${c.dim(`[${f.kind}]`)}`,
+      c.dim(`spans: ${f.repos.join(", ")} \xB7 score ${f.score.toFixed(1)}`)
+    ];
+    if (f.declares.length > 0) {
+      lines.push(c.dim("declares:"));
+      for (const m of f.declares) lines.push(c.dim(`  ${GLYPH.arrow} ${memberLoc(m)}`));
+    }
+    if (f.uses.length > 0) {
+      lines.push(c.dim("uses (proposed):"));
+      for (const m of f.uses) lines.push(c.dim(`  ${GLYPH.arrow} ${memberLoc(m)}`));
+    }
+    return lines.join("\n");
+  });
+  return [head.join("\n"), ...sections].join("\n\n");
+}
+function memberLoc(m) {
+  return `${m.repo}/${m.relPath}:${m.line}`;
+}
+function groupByRepo(res) {
+  const byRepo = /* @__PURE__ */ new Map();
+  const out = [];
+  for (const f of res.files) {
+    let g = byRepo.get(f.repo);
+    if (!g) {
+      g = { repo: f.repo, matches: [], callers: [], callees: [], mixed: [] };
+      byRepo.set(f.repo, g);
+      out.push(g);
+    }
+    for (const b of f.blocks) {
+      const entry = { f, b };
+      if (b.hop === 0) g.matches.push(entry);
+      else if (b.role === "caller") g.callers.push(entry);
+      else if (b.role === "callee") g.callees.push(entry);
+      else g.mixed.push(entry);
+    }
+  }
+  return out;
+}
+function formatRelated(res, c, pretty) {
+  if (!res.related || res.related.length === 0) return [];
+  const pad = pretty ? "  " : "";
+  const one = (x) => `${x.symbol ?? x.relPath} (${x.repo}/${x.relPath}:${x.startLine})`;
+  return res.related.map(
+    (r) => c.dim(
+      `${pad}related: ${one(r.a)} ${GLYPH.approx} ${one(r.b)} \xB7 ${r.band === "high" ? "strongly related" : "possibly related"}`
+    )
+  );
+}
 function formatFusedPlain(res) {
   const c = plain;
   const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
   const head = [c.dim(res.contract)];
   if (res.degraded) head.push(c.yellow(`[degraded: ${res.degraded}] ${res.hint ?? ""}`));
   head.push(c.dim(summary(res, blockCount)));
-  const sections = res.files.map((f) => {
-    const lines = [c.cyan(`## ${f.repo}/${f.relPath}`)];
-    for (const b of f.blocks) {
+  head.push(...formatRelated(res, c, false));
+  const sections = groupByRepo(res).map((g) => {
+    const lines = [c.cyan(`## ${g.repo}`)];
+    for (const { key, label } of SECTIONS) {
+      const entries = g[key];
+      if (entries.length === 0) continue;
       lines.push("");
-      lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
-      lines.push(c.dim(`${anchor(f, b)} \xB7 ${b.language} ${b.kind} \xB7 ${span(b)} \xB7 ${tier(b)}`));
-      lines.push(...formatVia(b, f, c, false));
-      if (b.body !== void 0) lines.push(numberedFence(b.body, b.language, b.startLine, c));
-      if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
-      lines.push(...formatBlockRefs(b, f, c, false));
+      lines.push(c.bold(`**${label}**`));
+      for (const { f, b } of entries) {
+        lines.push("");
+        lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
+        lines.push(c.dim(`${anchor(f, b)} \xB7 ${b.language} ${b.kind} \xB7 ${span(b)} \xB7 ${tier(b)}`));
+        lines.push(...formatVia(b, f, c, false));
+        lines.push(...formatPreviewFields(b, c, false));
+        if (b.body !== void 0) lines.push(numberedFence(b.body, b.language, b.startLine, c));
+        if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
+        lines.push(...formatBlockRefs(b, f, c, false));
+      }
     }
     return lines.join("\n");
   });
@@ -6589,7 +7938,8 @@ function formatFusedPlain(res) {
 function tier(b) {
   const origin = b.hop === 0 ? "match" : `hop ${b.hop}`;
   const converge = b.reachedBy > 1 ? ` \xD7${b.reachedBy}` : "";
-  return `${b.body === void 0 ? "[outline]" : "source"} \xB7 ${origin}${converge}`;
+  const distinct = b.band ? ` \xB7 distinctiveness ${b.band}` : "";
+  return `${b.body === void 0 ? "[outline]" : "source"} \xB7 ${origin}${converge}${distinct}`;
 }
 function formatVia(b, f, c, pretty) {
   if (b.via.length === 0) return [];
@@ -6634,21 +7984,45 @@ function formatFusedPretty(res) {
     )
   ];
   if (res.degraded) head.push(c.yellow(`${GLYPH.warn} degraded: ${res.degraded} ${res.hint ?? ""}`.trimEnd()));
-  const sections = res.files.map((f) => {
-    const lines = [`${c.dim(GLYPH.arrow)} ${c.cyan(c.bold(f.repo))}${c.dim("/" + f.relPath)}`];
-    for (const b of f.blocks) {
+  head.push(...formatRelated(res, c, true));
+  const sections = groupByRepo(res).map((g) => {
+    const countBits = [
+      `${g.matches.length} ${plural(g.matches.length, "match", "matches")}`,
+      g.callers.length > 0 ? `${g.callers.length} ${plural(g.callers.length, "caller")}` : null,
+      g.callees.length > 0 ? `${g.callees.length} ${plural(g.callees.length, "call")}` : null,
+      g.mixed.length > 0 ? `${g.mixed.length} related` : null
+    ].filter((x) => x !== null);
+    const lines = [
+      `${c.dim(GLYPH.arrow)} ${c.cyan(c.bold(g.repo))}${dot}${c.dim(countBits.join(" \xB7 "))}`
+    ];
+    for (const { key, label } of SECTIONS) {
+      const entries = g[key];
+      if (entries.length === 0) continue;
       lines.push("");
-      lines.push(
-        `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`
-      );
-      lines.push(...formatVia(b, f, c, true));
-      if (b.body !== void 0) lines.push(numberedBody(b.body, b.startLine, c));
-      if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
-      lines.push(...formatBlockRefs(b, f, c, true));
+      lines.push(`  ${c.dim(label.toUpperCase())}`);
+      for (const { f, b } of entries) {
+        lines.push("");
+        lines.push(
+          `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`
+        );
+        lines.push(...formatVia(b, f, c, true));
+        lines.push(...formatPreviewFields(b, c, true));
+        if (b.body !== void 0) lines.push(numberedBody(b.body, b.startLine, c));
+        if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
+        lines.push(...formatBlockRefs(b, f, c, true));
+      }
     }
     return lines.join("\n");
   });
   return [head.join("\n"), ...sections].join("\n\n");
+}
+function formatPreviewFields(b, c, pretty) {
+  const lines = [];
+  const pad = pretty ? "  " : "";
+  if (b.evidence && b.evidence.length > 0) lines.push(c.dim(`${pad}evidence: ${b.evidence.join(", ")}`));
+  if (!pretty && b.preview !== void 0) lines.push(c.dim(`${pad}${b.preview}`));
+  if (b.handle) lines.push(c.dim(`${pad}handle: ${b.handle}`));
+  return lines;
 }
 function formatBlockRefs(b, f, c, pretty) {
   const loc = (relPath, line) => relPath === f.relPath ? `this file:${line}` : `${relPath}:${line}`;
@@ -6702,13 +8076,21 @@ function numberedBody(body, startLine, c) {
   const width = String(startLine + lines.length - 1).length;
   return lines.map((line, i) => `  ${c.dim(`${String(startLine + i).padStart(width)} \u2502`)} ${line}`).join("\n");
 }
-function plural(n, word) {
-  return n === 1 ? word : `${word}s`;
+function plural(n, word, plate) {
+  return n === 1 ? word : plate ?? `${word}s`;
 }
+var FLOWS_CONTRACT, SECTIONS;
 var init_format = __esm({
   "src/format.ts"() {
     "use strict";
     init_style();
+    FLOWS_CONTRACT = "Cross-repo flows: contract tokens (routes/RPCs/GraphQL ops/schema types) declared in one repo and referenced in another. `declares` locations are the schema source itself; `uses` locations are a LEXICAL match \u2014 application code containing the token's static segments, not a proven call site. distinctiveness-style caution applies: a use entry is a proposal to verify, not an established fact.";
+    SECTIONS = [
+      { key: "matches", label: "matches" },
+      { key: "callers", label: "callers \u2014 code that calls these" },
+      { key: "callees", label: "calls \u2014 code these call" },
+      { key: "mixed", label: "related \u2014 mixed call lineage" }
+    ];
   }
 });
 
@@ -6727,6 +8109,12 @@ function fmtIndexResult(r) {
 }
 function formatSearchResult(result) {
   return formatFused(result);
+}
+function formatInspectResult(entries) {
+  return formatInspect(entries);
+}
+function formatFlowsResult(flows) {
+  return formatFlows(flows);
 }
 function formatStatusReport(r) {
   const lines = [];
@@ -6779,7 +8167,7 @@ function normalizeExts(raw) {
   }
   return exts.size > 0 ? exts : void 0;
 }
-var SEARCH_TOOL, INDEX_TOOL, STATUS_TOOL, DOCTOR_TOOL, SYMBOLS_TOOL, MAX_LIMIT, REMOVED_SEARCH_PARAMS, SEARCH_SCHEMA, INDEX_SCHEMA, STATUS_SCHEMA, DOCTOR_SCHEMA, SYMBOLS_SCHEMA, TOOLS, INSTRUCTIONS;
+var SEARCH_TOOL, INDEX_TOOL, STATUS_TOOL, DOCTOR_TOOL, SYMBOLS_TOOL, INSPECT_TOOL, FLOWS_TOOL, MAX_LIMIT, REMOVED_SEARCH_PARAMS, SEARCH_SCHEMA, INDEX_SCHEMA, STATUS_SCHEMA, DOCTOR_SCHEMA, SYMBOLS_SCHEMA, INSPECT_SCHEMA, FLOWS_SCHEMA, TOOLS, INSTRUCTIONS;
 var init_tools = __esm({
   "src/mcp/tools.ts"() {
     "use strict";
@@ -6789,6 +8177,8 @@ var init_tools = __esm({
     STATUS_TOOL = "status";
     DOCTOR_TOOL = "doctor";
     SYMBOLS_TOOL = "symbols";
+    INSPECT_TOOL = "inspect";
+    FLOWS_TOOL = "flows";
     MAX_LIMIT = 25;
     REMOVED_SEARCH_PARAMS = {
       queries: "queries[] was removed in 0.13.0. It fused every phrasing into one ranked pool, so a multi-facet call spent most of its budget on dilution. Ask ONE question per search instead: the answer is assembled by walking the call graph out from the match, so the related machinery comes back on its own. Unrelated topics are separate calls; to widen a single question raise depth (default 2, 3 for blast radius)."
@@ -6801,7 +8191,8 @@ var init_tools = __esm({
         limit: { type: "number", description: "Retrieval seeds the subgraph is grown from (default 5, max 25 \u2014 higher is clamped). Raise it for a broader area, not for more code per symbol." },
         depth: { type: "number", description: 'Call-graph hops expanded from each seed (default 2). 3 for blast-radius questions ("what breaks if I change X"); 0 for pure retrieval with no expansion.' },
         mode: { type: "string", enum: ["hybrid", "semantic", "keyword"], description: "hybrid (default, dense+BM25 RRF-fused), semantic (dense only), keyword (BM25 only, no model load)." },
-        full: { type: "boolean", description: "Attach verbatim source to EVERY symbol in the subgraph. Rarely needed: the default already ships source for the top-ranked few and anchors for the rest. Use it only after the default answer showed you the area and you need all of it at once." }
+        full: { type: "boolean", description: "Attach verbatim source to EVERY symbol in the subgraph. Rarely needed: the default already ships source for the top-ranked few and anchors for the rest. Use it only after the default answer showed you the area and you need all of it at once." },
+        detail: { type: "string", enum: ["full", "preview"], description: "preview: no source, no call-graph refs \u2014 just location, a distinctiveness band, evidence, a signature/short span, and a handle per match. Use when scanning many candidates before committing to any of them; follow up on the ones that matter with inspect(handles). Omit for the normal assembled-subgraph answer." }
       },
       required: ["query"]
     };
@@ -6837,10 +8228,25 @@ var init_tools = __esm({
         limit: { type: "number", description: "Max results (default 50)." }
       }
     };
+    INSPECT_SCHEMA = {
+      type: "object",
+      properties: {
+        handles: { type: "array", items: { type: "string" }, description: "Handle strings, as returned by search with detail=preview (or on any full block). Batch several in one call rather than one call per handle." },
+        full: { type: "boolean", description: "Lift the caller/callee/definition caps on every returned block." }
+      },
+      required: ["handles"]
+    };
+    FLOWS_SCHEMA = {
+      type: "object",
+      properties: {
+        repos: { type: "array", items: { type: "string" }, description: "Repo names/paths to scope. Omit to search all indexed repos." },
+        limit: { type: "number", description: "Max flows returned, highest-scoring first (default 20)." }
+      }
+    };
     TOOLS = [
       {
         name: SEARCH_TOOL,
-        description: "Answers a question about a codebase with an assembled call subgraph, not a ranked list. It retrieves seeds, then walks call_edges out from them and ranks every symbol by how many seeds converge on it \u2014 so one call returns the symbol that matched AND the machinery around it (what it calls, what calls it, where state is persisted, which tests cover it), each with a copy-pasteable repo/path:line anchor. The top-ranked few carry verbatim on-disk source; the rest carry anchor + graph. This is the call that replaces reading an outline, picking a name out of it, and searching again for that name. Preferred over grep/Grep/Glob for anything conceptual.",
+        description: "Answers a question about a codebase with an assembled call subgraph, not a ranked list. It retrieves seeds, then walks call_edges out from them and ranks every symbol by how many seeds converge on it \u2014 so one call returns the symbol that matched AND the machinery around it (what it calls, what calls it, where state is persisted, which tests cover it), each with a copy-pasteable repo/path:line anchor. The top-ranked few carry verbatim on-disk source; the rest carry anchor + graph. This is the call that replaces reading an outline, picking a name out of it, and searching again for that name. Preferred over grep/Grep/Glob for anything conceptual. Retrieval seeds may carry a 'distinctiveness' band (high/medium/low): how unusual that seed's similarity is against a random-chunk baseline, NOT a probability that it answers the question \u2014 a hub symbol (base class, shared util) can band high while being the wrong hit, and a correct hit in a small or narrowly-worded repo can band low. Use it to notice a surprisingly weak top hit, not to skip verifying a result.",
         inputSchema: SEARCH_SCHEMA,
         annotations: { title: "Assembled code search", readOnlyHint: true }
       },
@@ -6867,6 +8273,18 @@ var init_tools = __esm({
         description: "Structural symbol listing (no model load, no embedding round-trip \u2014 the cheapest call here). Use it to locate a symbol you can already name, instead of spending a search on it. Query by leaf name, kind, path glob, or language. Pattern: exact name/namePath; % = SQL LIKE wildcard. Returns repo/path:line anchors.",
         inputSchema: SYMBOLS_SCHEMA,
         annotations: { title: "Symbol listing", readOnlyHint: true }
+      },
+      {
+        name: INSPECT_TOOL,
+        description: "Batched follow-up on handles from search(detail=preview): resolves each independently and returns the full block (source + 1-hop graph) search would have shown for it, in one round trip instead of one call per handle. A handle that no longer resolves doesn't fail the batch \u2014 its entry reports moved/changed/gone instead of a block.",
+        inputSchema: INSPECT_SCHEMA,
+        annotations: { title: "Batched handle inspect", readOnlyHint: true }
+      },
+      {
+        name: FLOWS_TOOL,
+        description: "Cross-repo contract flows: routes (OpenAPI), RPC methods (.proto), GraphQL operations, and schema types declared in one repo and lexically referenced in another, ranked by how many repos a token spans. Use for 'where else is this route/RPC used' or 'what depends on this API' questions across a fleet. `declares` locations are the schema source; `uses` locations are a lexical proposal (a literal match on the route's static segments or an rpc/graphql leaf name in application code) \u2014 verify before treating one as a proven call site. Requires indexed .proto/.graphql/OpenAPI files; returns nothing otherwise.",
+        inputSchema: FLOWS_SCHEMA,
+        annotations: { title: "Cross-repo contract flows", readOnlyHint: true }
       }
     ];
     INSTRUCTIONS = `Pick by question shape. Conceptual or cross-file: search. A symbol you can already name: symbols (no model load, cheapest). Exact literal string: grep. A known file: Read.
@@ -6887,6 +8305,373 @@ full=true puts source on every block; rarely the right first call.
 Readiness: search self-reports. Code 20 \u2192 run codeseekr setup; 30 \u2192 codeseekr index <path>. (0 ready, 10 bad platform, 40 stale \u2192 reindex, 50 model mismatch \u2192 reset.) Search auto-refreshes; index is idempotent.
 
 Match effort to the question. "How does X work", "where is X": one call. "What would it take", "what breaks if I change X", "is X wired up": raise depth, then treat the result as a hypothesis and VERIFY each load-bearing claim \u2014 does that binding actually exist. Separate verified from inferred; never report a percent-done or a "just flip X" without confirming X exists. Cheap point-lookups (symbols, a grep, one Read) are expected here and do not violate the contract.`;
+  }
+});
+
+// src/serve/files.ts
+import fs9 from "node:fs";
+import path10 from "node:path";
+function readRepoFile(repos2, repoName, relPath) {
+  const repo = repos2.find((r) => r.name === repoName);
+  if (!repo) throw new FileAccessError(404, `unknown repo: ${repoName}`);
+  if (typeof relPath !== "string" || relPath.length === 0) {
+    throw new FileAccessError(400, "path is required");
+  }
+  if (relPath.includes("\0")) throw new FileAccessError(400, "invalid path");
+  let root;
+  try {
+    root = fs9.realpathSync(repo.path);
+  } catch {
+    throw new FileAccessError(404, `repo path is gone: ${repo.path}`);
+  }
+  const requested = path10.resolve(root, relPath);
+  let absPath;
+  try {
+    absPath = fs9.realpathSync(requested);
+  } catch {
+    throw new FileAccessError(404, `no such file: ${relPath}`);
+  }
+  if (absPath !== root && !absPath.startsWith(root + path10.sep)) {
+    throw new FileAccessError(403, "path escapes the repository root");
+  }
+  const stat = fs9.statSync(absPath);
+  if (!stat.isFile()) throw new FileAccessError(400, "not a regular file");
+  const fd = fs9.openSync(absPath, "r");
+  try {
+    const head = Buffer.alloc(Math.min(SNIFF_BYTES, stat.size));
+    if (head.length > 0) fs9.readSync(fd, head, 0, head.length, 0);
+    if (head.includes(0)) throw new FileAccessError(415, "binary file");
+    const readable = Math.min(stat.size, MAX_BYTES);
+    const buf = Buffer.alloc(readable);
+    if (readable > 0) fs9.readSync(fd, buf, 0, readable, 0);
+    const text = buf.toString("utf8");
+    return {
+      repo: repo.name,
+      relPath: path10.relative(root, absPath),
+      absPath,
+      language: languageOf(absPath),
+      lines: text.split("\n"),
+      bytes: stat.size,
+      truncated: stat.size > MAX_BYTES
+    };
+  } finally {
+    fs9.closeSync(fd);
+  }
+}
+function languageOf(absPath) {
+  const ext = path10.extname(absPath);
+  return specForExt(ext)?.name ?? plaintextLang(ext) ?? "text";
+}
+var MAX_BYTES, SNIFF_BYTES, FileAccessError;
+var init_files = __esm({
+  "src/serve/files.ts"() {
+    "use strict";
+    init_languages();
+    MAX_BYTES = 2e6;
+    SNIFF_BYTES = 4096;
+    FileAccessError = class extends Error {
+      constructor(status, message) {
+        super(message);
+        this.status = status;
+        this.name = "FileAccessError";
+      }
+      status;
+    };
+  }
+});
+
+// src/serve/api.ts
+function listParam(params, key) {
+  const values = params.getAll(key).filter(Boolean);
+  return values.length > 0 ? values : void 0;
+}
+function intParam(params, key, fallback, min, max) {
+  const raw = params.get(key);
+  if (raw === null || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new ApiError(400, `${key} must be an integer in [${min}, ${max}]`);
+  }
+  return n;
+}
+var ApiError, Api;
+var init_api = __esm({
+  "src/serve/api.ts"() {
+    "use strict";
+    init_files();
+    ApiError = class extends Error {
+      constructor(status, message) {
+        super(message);
+        this.status = status;
+        this.name = "ApiError";
+      }
+      status;
+    };
+    Api = class {
+      constructor(seekr, opts) {
+        this.seekr = seekr;
+        this.opts = opts;
+      }
+      seekr;
+      opts;
+      /**
+       * Search is serialized. `better-sqlite3` is synchronous and an embed call is
+       * a blocking round-trip to one MLX worker, so overlapping searches would
+       * queue on the model anyway — chaining them keeps that explicit and stops a
+       * browser firing several requests from stacking work on the socket.
+       */
+      searchQueue = Promise.resolve();
+      /** Route a GET path + query to its handler. Returns the JSON body. */
+      async handle(pathname, params) {
+        switch (pathname) {
+          case "/api/status":
+            return this.status();
+          case "/api/doctor":
+            return this.seekr.doctor();
+          case "/api/repos":
+            return this.repos();
+          case "/api/languages":
+            return this.languages(params);
+          case "/api/symbols":
+            return this.symbols(params);
+          case "/api/search":
+            return this.search(params);
+          case "/api/flows":
+            return this.flows(params);
+          case "/api/file":
+            return this.file(params);
+          default:
+            throw new ApiError(404, `no such endpoint: ${pathname}`);
+        }
+      }
+      /**
+       * Status plus the readiness code, so the UI can render the same "run
+       * `codeseekr setup`" guidance the CLI gives instead of an empty dashboard.
+       */
+      status() {
+        return {
+          ...this.seekr.statusReport(),
+          readiness: this.seekr.searchReadiness(),
+          autoRefresh: this.opts.refresh
+        };
+      }
+      /** Registered repos joined with their file/chunk counts and drift state. */
+      repos() {
+        const stale = new Map(this.seekr.checkStale().map((d) => [d.repo.name, d]));
+        return this.seekr.store.repoStats().map((r) => {
+          const drift = stale.get(r.name);
+          return {
+            ...r,
+            changed: drift?.changed ?? 0,
+            deleted: drift?.deleted ?? 0,
+            stale: Boolean(drift && drift.changed + drift.deleted > 0)
+          };
+        });
+      }
+      /**
+       * Language composition, scoped by `?repo=`. The share is computed here rather
+       * than in the browser so every caller divides by the same total — including
+       * the languages trimmed off a "top N" display, which would otherwise make the
+       * visible percentages add up to more than they should.
+       */
+      languages(params) {
+        const names = listParam(params, "repo");
+        let repoIds;
+        if (names) {
+          const known = new Map(this.seekr.listRepos().map((r) => [r.name, r.id]));
+          for (const name of names) {
+            if (!known.has(name)) throw new ApiError(404, `unknown repo: ${name}`);
+          }
+          repoIds = names.map((n) => known.get(n));
+        }
+        const rows = this.seekr.store.languageStats(repoIds);
+        const lines = rows.reduce((n, r) => n + r.lines, 0);
+        return {
+          totalLines: lines,
+          languages: rows.map((r) => ({ ...r, share: lines > 0 ? r.lines / lines : 0 }))
+        };
+      }
+      symbols(params) {
+        const limit = intParam(params, "limit", 100, 1, 1e3);
+        const rows = this.seekr.symbols(params.get("q") || void 0, {
+          repos: listParam(params, "repo"),
+          kind: params.get("kind") || void 0,
+          language: params.get("language") || void 0,
+          pathGlob: params.get("pathGlob") || void 0,
+          limit
+        });
+        return { symbols: rows, limit, truncated: rows.length === limit };
+      }
+      async search(params) {
+        const query = (params.get("q") ?? "").trim();
+        if (!query) throw new ApiError(400, "q is required");
+        const mode = params.get("mode") ?? "hybrid";
+        if (mode !== "hybrid" && mode !== "semantic" && mode !== "keyword") {
+          throw new ApiError(400, `invalid mode: ${mode}`);
+        }
+        const run2 = async () => {
+          if (this.opts.refresh) await this.seekr.refreshIndex({ embed: mode !== "keyword" });
+          return this.seekr.searchFused(query, {
+            limit: intParam(params, "limit", 5, 1, 50),
+            depth: params.has("depth") ? intParam(params, "depth", 2, 0, 5) : void 0,
+            repos: listParam(params, "repo"),
+            mode,
+            full: params.get("full") === "true"
+          });
+        };
+        const queued = this.searchQueue.then(run2, run2);
+        this.searchQueue = queued.catch(() => void 0);
+        return queued;
+      }
+      /**
+       * Cross-repo contract flows. Synchronous and model-free (lexical scans over
+       * the store), so it bypasses the search queue. Unknown repo names are
+       * silently skipped to match search's scoping, not languages' 404.
+       */
+      flows(params) {
+        return {
+          flows: this.seekr.flows({
+            repos: listParam(params, "repo"),
+            limit: intParam(params, "limit", 20, 1, 50)
+          })
+        };
+      }
+      file(params) {
+        const repo = params.get("repo");
+        const relPath = params.get("path");
+        if (!repo) throw new ApiError(400, "repo is required");
+        if (!relPath) throw new ApiError(400, "path is required");
+        try {
+          return readRepoFile(this.seekr.listRepos(), repo, relPath);
+        } catch (err) {
+          if (err instanceof FileAccessError) throw new ApiError(err.status, err.message);
+          throw err;
+        }
+      }
+    };
+  }
+});
+
+// src/serve/server.ts
+var server_exports = {};
+__export(server_exports, {
+  createServer: () => createServer,
+  hasWebAssets: () => hasWebAssets,
+  listen: () => listen
+});
+import http from "node:http";
+import fs10 from "node:fs";
+import path11 from "node:path";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
+function createServer(seekr, opts) {
+  const api = new Api(seekr, { refresh: opts.refresh });
+  return http.createServer(async (req, res) => {
+    if (!isAllowedHost(req.headers.host, opts)) {
+      send(res, 403, { error: "host not allowed" });
+      return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.setHeader("Allow", "GET, HEAD");
+      send(res, 405, { error: "this server is read-only" });
+      return;
+    }
+    let url;
+    try {
+      url = new URL(req.url ?? "/", "http://localhost");
+    } catch {
+      send(res, 400, { error: "malformed url" });
+      return;
+    }
+    if (url.pathname.startsWith("/api/")) {
+      try {
+        send(res, 200, await api.handle(url.pathname, url.searchParams));
+      } catch (err) {
+        const status = err instanceof ApiError ? err.status : 500;
+        if (status >= 500) console.error(`serve: ${url.pathname} failed:`, err);
+        send(res, status, { error: err.message });
+      }
+      return;
+    }
+    serveStatic(url.pathname, res);
+  });
+}
+function listen(server, opts, attempts = 10) {
+  return new Promise((resolve, reject) => {
+    let port = opts.port;
+    let left = attempts;
+    const onError = (err) => {
+      if (err.code === "EADDRINUSE" && left-- > 0) {
+        port++;
+        server.listen(port, opts.host);
+        return;
+      }
+      server.off("error", onError);
+      reject(err);
+    };
+    server.on("error", onError);
+    server.once("listening", () => {
+      server.off("error", onError);
+      const addr = server.address();
+      resolve(
+        typeof addr === "object" && addr !== null ? { host: opts.host, port: addr.port } : { host: opts.host, port }
+      );
+    });
+    server.listen(port, opts.host);
+  });
+}
+function hasWebAssets() {
+  return fs10.existsSync(path11.join(WEB_ROOT, "index.html"));
+}
+function isAllowedHost(header, opts) {
+  if (!header) return false;
+  const name = header.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
+  return name === "localhost" || name === "127.0.0.1" || name === "::1" || name === opts.host.toLowerCase();
+}
+function serveStatic(pathname, res) {
+  if (!hasWebAssets()) {
+    send(res, 503, {
+      error: "UI assets are missing \u2014 run `npm run build:web` (or reinstall the plugin)"
+    });
+    return;
+  }
+  const rel = decodeURIComponent(pathname).replace(/^\/+/, "");
+  const target = path11.resolve(WEB_ROOT, rel);
+  const contained = target === path11.resolve(WEB_ROOT) || target.startsWith(path11.resolve(WEB_ROOT) + path11.sep);
+  const file = contained && rel !== "" && fs10.existsSync(target) && fs10.statSync(target).isFile() ? target : path11.join(WEB_ROOT, "index.html");
+  const ext = path11.extname(file);
+  res.setHeader("Content-Type", CONTENT_TYPES[ext] ?? "application/octet-stream");
+  res.setHeader(
+    "Cache-Control",
+    file.includes(`${path11.sep}assets${path11.sep}`) ? "public, max-age=31536000, immutable" : "no-cache"
+  );
+  res.writeHead(200);
+  fs10.createReadStream(file).pipe(res);
+}
+function send(res, status, body) {
+  const json = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(json)
+  });
+  res.end(json);
+}
+var WEB_ROOT, CONTENT_TYPES;
+var init_server = __esm({
+  "src/serve/server.ts"() {
+    "use strict";
+    init_api();
+    WEB_ROOT = fileURLToPath4(new URL("./web/", import.meta.url));
+    CONTENT_TYPES = {
+      ".html": "text/html; charset=utf-8",
+      ".js": "text/javascript; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+      ".json": "application/json; charset=utf-8",
+      ".svg": "image/svg+xml",
+      ".ico": "image/x-icon",
+      ".png": "image/png",
+      ".woff2": "font/woff2",
+      ".map": "application/json; charset=utf-8"
+    };
   }
 });
 
@@ -7133,10 +8918,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path10) {
-  if (!path10)
+function getElementAtPath(obj, path13) {
+  if (!path13)
     return obj;
-  return path10.reduce((acc, key) => acc?.[key], obj);
+  return path13.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -7464,11 +9249,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path10, issues) {
+function prefixIssues(path13, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path10);
+    iss.path.unshift(path13);
     return iss;
   });
 }
@@ -7685,16 +9470,16 @@ function flattenError(error2, mapper = (issue2) => issue2.message) {
 }
 function formatError(error2, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error3, path10 = []) => {
+  const processError = (error3, path13 = []) => {
     for (const issue2 of error3.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path10, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path13, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path10, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path13, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path10, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path13, ...issue2.path]);
       } else {
-        const fullpath = [...path10, ...issue2.path];
+        const fullpath = [...path13, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -10542,7 +12327,7 @@ function _check(fn, params) {
   ch._zod.check = fn;
   return ch;
 }
-var init_api = __esm({
+var init_api2 = __esm({
   "node_modules/zod/v4/core/api.js"() {
     init_checks();
     init_util();
@@ -11274,7 +13059,7 @@ var init_core2 = __esm({
     init_locales();
     init_registries();
     init_doc();
-    init_api();
+    init_api2();
     init_to_json_schema();
     init_json_schema();
   }
@@ -18490,8 +20275,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path10) {
-      let input = path10;
+    function removeDotSegments(path13) {
+      let input = path13;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -18743,8 +20528,8 @@ var require_schemes = __commonJS({
         wsComponent.secure = void 0;
       }
       if (wsComponent.resourceName) {
-        const [path10, query] = wsComponent.resourceName.split("?");
-        wsComponent.path = path10 && path10 !== "/" ? path10 : void 0;
+        const [path13, query] = wsComponent.resourceName.split("?");
+        wsComponent.path = path13 && path13 !== "/" ? path13 : void 0;
         wsComponent.query = query;
         wsComponent.resourceName = void 0;
       }
@@ -18803,7 +20588,7 @@ var require_schemes = __commonJS({
       urnComponent.nss = (uuidComponent.uuid || "").toLowerCase();
       return urnComponent;
     }
-    var http = (
+    var http2 = (
       /** @type {SchemeHandler} */
       {
         scheme: "http",
@@ -18816,7 +20601,7 @@ var require_schemes = __commonJS({
       /** @type {SchemeHandler} */
       {
         scheme: "https",
-        domainHost: http.domainHost,
+        domainHost: http2.domainHost,
         parse: httpParse,
         serialize: httpSerialize
       }
@@ -18860,7 +20645,7 @@ var require_schemes = __commonJS({
     var SCHEMES = (
       /** @type {Record<SchemeName, SchemeHandler>} */
       {
-        http,
+        http: http2,
         https,
         ws,
         wss,
@@ -22143,12 +23928,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs9, exportName) {
+    function addFormats(ajv, list, fs12, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs9[f]);
+        ajv.addFormat(f, fs12[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -22231,7 +24016,7 @@ var init_ajv_provider = __esm({
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/server.js
 var ExperimentalServerTasks;
-var init_server = __esm({
+var init_server2 = __esm({
   "node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/server.js"() {
     init_types2();
     ExperimentalServerTasks = class {
@@ -22489,13 +24274,13 @@ var init_helpers = __esm({
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js
 var Server;
-var init_server2 = __esm({
+var init_server3 = __esm({
   "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js"() {
     init_protocol();
     init_types2();
     init_ajv_provider();
     init_zod_compat();
-    init_server();
+    init_server2();
     init_helpers();
     Server = class extends Protocol {
       /**
@@ -22981,9 +24766,9 @@ var init_stdio2 = __esm({
 });
 
 // src/mcp/server.ts
-var server_exports = {};
-__export(server_exports, {
-  createServer: () => createServer,
+var server_exports2 = {};
+__export(server_exports2, {
+  createServer: () => createServer2,
   serve: () => serve
 });
 import { existsSync, readFileSync } from "node:fs";
@@ -23003,7 +24788,7 @@ function errorContent(error2, code, next) {
   const payload = { error: error2, ...code !== void 0 ? { code } : {}, ...next ? { next } : {} };
   return { content: [{ type: "text", text: JSON.stringify(payload) }], isError: true };
 }
-function createServer(seekr) {
+function createServer2(seekr) {
   const s = seekr ?? new Codeseekr();
   let lastRefreshAt = 0;
   const server = new Server(
@@ -23066,7 +24851,8 @@ function createServer(seekr) {
               mode: p.mode ?? "hybrid",
               full: p.full,
               ...p.repos && p.repos.length > 0 ? { repos: p.repos } : {},
-              ...typeof p.depth === "number" ? { depth: p.depth } : {}
+              ...typeof p.depth === "number" ? { depth: p.depth } : {},
+              ...p.detail === "preview" ? { detail: "preview" } : {}
             });
             return textContent(formatSearchResult(result));
           });
@@ -23121,6 +24907,21 @@ function createServer(seekr) {
             return textContent(formatSymbols(symbols));
           });
         }
+        case INSPECT_TOOL: {
+          const p = args;
+          if (!p.handles || p.handles.length === 0) return errorContent("handles is required and must be non-empty");
+          return queue.enqueue(async () => {
+            const entries = s.inspect(p.handles, { full: p.full });
+            return textContent(formatInspectResult(entries));
+          });
+        }
+        case FLOWS_TOOL: {
+          const p = args;
+          return queue.enqueue(async () => {
+            const flows = s.flows({ repos: p.repos, limit: p.limit });
+            return textContent(formatFlowsResult(flows));
+          });
+        }
         default:
           return errorContent(`Unknown tool: ${name}`);
       }
@@ -23137,15 +24938,15 @@ function createServer(seekr) {
   };
 }
 async function serve(seekr) {
-  const { server } = createServer(seekr);
+  const { server } = createServer2(seekr);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }
 var parsedTtl, REFRESH_TTL_MS, version2, JobQueue;
-var init_server3 = __esm({
+var init_server4 = __esm({
   "src/mcp/server.ts"() {
     "use strict";
-    init_server2();
+    init_server3();
     init_stdio2();
     init_types2();
     init_src();
@@ -23193,8 +24994,8 @@ if (!process.execArgv.includes("--liftoff-only")) {
 }
 
 // src/cli.ts
-import path9 from "node:path";
-import fs8 from "node:fs";
+import path12 from "node:path";
+import fs11 from "node:fs";
 import os2 from "node:os";
 import { readFileSync as readFileSync2 } from "node:fs";
 
@@ -23434,6 +25235,7 @@ function clip(s, cols) {
 // src/cli.ts
 init_format();
 init_tools();
+init_telemetry();
 init_style();
 var program2 = new Command();
 var { version: version3 } = JSON.parse(
@@ -23517,7 +25319,7 @@ program2.command("index").description("Index one or more repositories. Increment
     }
     dash.start();
     for (const target of targets) {
-      dash.log(`Indexing ${path9.resolve(target)} \u2026`);
+      dash.log(`Indexing ${path12.resolve(target)} \u2026`);
       const r2 = await seekr.indexRepo(target, {
         name: opts.name,
         force: opts.force,
@@ -23539,7 +25341,7 @@ program2.command("index").description("Index one or more repositories. Increment
     if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
   }
 });
-program2.command("search").description("Graph-assembled search: the symbols that match, expanded over the call graph into one connected subgraph ranked by convergence. Top hits carry source; the rest carry anchors. Add --full for source everywhere.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "retrieval seeds to grow the subgraph from", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-d, --depth <n>", "call-graph hops expanded from each seed (0 = pure retrieval)", (v) => parseInt(v, 10)).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--full", "attach verbatim source to every block in the subgraph and lift the caller/callee/definition caps (default: source on the top-ranked few, anchors and call graph on the rest; bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses traversal)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
+program2.command("search").description("Ranked preview of the symbols that match: location, distinctiveness band, evidence, and a handle per match. Follow up on specific ones with `codeseekr inspect <handles...>`, or add --full for the assembled call subgraph with source everywhere.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "retrieval seeds to grow the subgraph from", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-d, --depth <n>", "call-graph hops expanded from each seed (0 = pure retrieval)", (v) => parseInt(v, 10)).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--full", "assembled subgraph instead of the preview: verbatim source on every block, callers/callees/tests attached, caps lifted (bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses traversal)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
     const mode = opts.mode;
@@ -23571,9 +25373,31 @@ program2.command("search").description("Graph-assembled search: the symbols that
       repos: opts.repo,
       mode,
       ...opts.depth !== void 0 && Number.isFinite(opts.depth) ? { depth: opts.depth } : {},
-      ...opts.full ? { full: true } : {}
+      ...opts.full ? { full: true } : { detail: "preview" }
     });
     console.log(formatFused(fused, { color: supportsColor(process.stdout) }));
+  } catch (err) {
+    fail(err.message);
+  } finally {
+    seekr.close();
+  }
+});
+program2.command("inspect").description("Batched follow-up on handles from `search` (or any full block's own handle): resolves each independently and returns the full block (source + 1-hop graph) for it. A handle that no longer resolves doesn't fail the batch \u2014 it just comes back as its own status (moved/changed/gone).").argument("<handles...>", "handle strings, as printed by search").option("--full", "lift the caller/callee/definition caps on every returned block").action(async (handles, opts) => {
+  const seekr = makeCodeseekr();
+  try {
+    const entries = seekr.inspect(handles, { full: opts.full });
+    console.log(formatInspect(entries, { color: supportsColor(process.stdout) }));
+  } catch (err) {
+    fail(err.message);
+  } finally {
+    seekr.close();
+  }
+});
+program2.command("flows").description("Cross-repo contract flows: routes/RPCs/GraphQL ops/schema types declared in one repo (an OpenAPI spec, a .proto service, a GraphQL schema) and lexically referenced in another, ranked by how many repos a token spans. `uses` locations are a proposal (a literal match on the route's static segments or an rpc/graphql leaf name), not a proven call site.").option("-r, --repo <names...>", "restrict to these repo names").option("-k, --limit <n>", "max flows returned, highest-scoring first", (v) => parseInt(v, 10), 20).action(async (opts) => {
+  const seekr = makeCodeseekr();
+  try {
+    const flows = seekr.flows({ repos: opts.repo, limit: opts.limit });
+    console.log(formatFlows(flows, { color: supportsColor(process.stdout) }));
   } catch (err) {
     fail(err.message);
   } finally {
@@ -23665,10 +25489,16 @@ repos.command("remove").description("Remove a repository and its chunks from the
     seekr.close();
   }
 });
-program2.command("purge").description("Remove a repository and its data, or prune/clear the embed cache; reclaims disk space either way.").argument("[nameOrPath]", "repo name or path (omit with --cache)").option("--cache", "prune the embed cache with the configured limits instead of purging a repo").option("--all", "with --cache: clear the cache entirely instead of pruning").option("-y, --yes", "skip confirmation prompt").action(async (nameOrPath, opts) => {
+program2.command("purge").description("Remove a repository and its data, prune/clear the embed cache, or erase local search telemetry; reclaims disk space either way.").argument("[nameOrPath]", "repo name or path (omit with --cache/--telemetry)").option("--cache", "prune the embed cache with the configured limits instead of purging a repo").option("--telemetry", "delete the local search telemetry log instead of purging a repo").option("--all", "with --cache: clear the cache entirely instead of pruning").option("-y, --yes", "skip confirmation prompt").action(async (nameOrPath, opts) => {
   const seekr = makeCodeseekr();
   try {
     if (opts.all && !opts.cache) fail("--all requires --cache");
+    if (opts.telemetry) {
+      if (nameOrPath) fail("--telemetry does not take a repo argument");
+      const removed = purgeTelemetry(seekr.config.dataDir);
+      console.log(okLine(removed ? "removed telemetry log" : "no telemetry log to remove"));
+      return;
+    }
     if (opts.cache) {
       if (nameOrPath) fail("--cache does not take a repo argument");
       if (opts.all) {
@@ -23718,7 +25548,7 @@ program2.command("reset").description("Erase the index database entirely (all re
     ...cliOpts.model ? { embedding: { model: cliOpts.model } } : {}
   });
   const db = dbPath(cfg);
-  const targets = [db, `${db}-wal`, `${db}-shm`].filter((f) => fs8.existsSync(f));
+  const targets = [db, `${db}-wal`, `${db}-shm`].filter((f) => fs11.existsSync(f));
   if (targets.length === 0) {
     console.log(`Nothing to erase; no index database at ${db}.`);
     return;
@@ -23732,7 +25562,7 @@ program2.command("reset").description("Erase the index database entirely (all re
       return;
     }
   }
-  for (const f of targets) fs8.unlinkSync(f);
+  for (const f of targets) fs11.unlinkSync(f);
   console.log(okLine(`erased ${db}`));
   console.log(hintLine("`codeseekr index <path>` for each project you want searchable"));
 });
@@ -23816,42 +25646,106 @@ program2.command("doctor").description("Health check for agents: platform, runti
   }
 });
 program2.command("link").description("Symlink the codeseekr launcher into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.").action(() => {
-  const launcher = path9.join(os2.homedir(), ".codeseekr/bin/codeseekr");
-  if (!fs8.existsSync(launcher)) {
+  const launcher = path12.join(os2.homedir(), ".codeseekr/bin/codeseekr");
+  if (!fs11.existsSync(launcher)) {
     console.error(stderrLines.failLine("Launcher not found at ~/.codeseekr/bin/codeseekr \u2014 reinstall the plugin or run the SessionStart hook first."));
     process.exitCode = 1;
     return;
   }
   const pathDirs = (process.env.PATH ?? "").split(":");
   const candidates = [
-    path9.join(os2.homedir(), ".local/bin"),
-    path9.join(os2.homedir(), "bin"),
+    path12.join(os2.homedir(), ".local/bin"),
+    path12.join(os2.homedir(), "bin"),
     "/opt/homebrew/bin",
     "/usr/local/bin"
   ];
   for (const dir of candidates) {
     if (!pathDirs.includes(dir)) continue;
     try {
-      fs8.accessSync(dir, fs8.constants.W_OK);
+      fs11.accessSync(dir, fs11.constants.W_OK);
     } catch {
       continue;
     }
-    const dest = path9.join(dir, "codeseekr");
+    const dest = path12.join(dir, "codeseekr");
     try {
-      fs8.unlinkSync(dest);
+      fs11.unlinkSync(dest);
     } catch {
     }
-    fs8.symlinkSync(launcher, dest);
+    fs11.symlinkSync(launcher, dest);
     console.log(okLine(`linked ${dest} \u2192 ${launcher}`));
     return;
   }
   console.log(okLine(`launcher at ${launcher} (add ~/.codeseekr/bin to PATH if \`codeseekr\` is still not found)`));
 });
+program2.command("serve").description("Host the local web GUI over the existing index: search the call graph, browse symbols, read files. Read-only.").option("-p, --port <n>", "port to bind (walks forward if taken)", (v) => parseInt(v, 10)).option("-H, --host <host>", "interface to bind (default 127.0.0.1; anything else exposes your source)").option("--open", "open the URL in your browser once it is listening").option(
+  "--refresh",
+  "refresh the index before each search, like the CLI does. Off by default because it writes to the index and this surface is otherwise read-only."
+).action(async (opts) => {
+  const seekr = makeCodeseekr();
+  const { createServer: createServer3, listen: listen2, hasWebAssets: hasWebAssets2 } = await Promise.resolve().then(() => (init_server(), server_exports));
+  if (!hasWebAssets2()) {
+    fail("UI assets are missing. Run `npm run build` (which builds web/) and try again.");
+  }
+  const settings = {
+    host: opts.host ?? seekr.config.serve.host,
+    port: opts.port ?? seekr.config.serve.port,
+    refresh: opts.refresh ?? false
+  };
+  const readiness = seekr.searchReadiness();
+  const server = createServer3(seekr, settings);
+  const { host, port } = await listen2(server, settings);
+  const url = `http://${host === "0.0.0.0" || host === "::" ? "localhost" : host}:${port}`;
+  console.log(heading("codeseekr serve"));
+  console.log(okLine(`listening on ${style.bold(url)}`));
+  const stopHint = process.stdin.isTTY ? "q, Esc, or Ctrl-C to stop" : "Ctrl-C to stop";
+  console.log(noteLine(`read-only${settings.refresh ? " (index refresh enabled)" : ""} \xB7 ${stopHint}`));
+  if (readiness.code !== 0) {
+    console.log(hintLine(`${readiness.status}${readiness.next ? ` \u2014 run \`${readiness.next}\`` : ""}`));
+  }
+  if (settings.host !== "127.0.0.1" && settings.host !== "localhost") {
+    console.log(
+      hintLine(`bound to ${settings.host}: anyone who can reach this host can read your indexed source`)
+    );
+  }
+  if (opts.open) {
+    const { spawn: spawn3 } = await import("node:child_process");
+    spawn3("open", [url], { stdio: "ignore", detached: true }).unref();
+  }
+  let restoreTty = () => {
+  };
+  const shutdown = () => {
+    restoreTty();
+    server.close(() => process.exit(0));
+    server.closeAllConnections?.();
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  restoreTty = onQuitKey(shutdown);
+  process.on("exit", () => restoreTty());
+});
 program2.command("mcp").description("Start codeseekr as an MCP stdio server. Launched by a host; not intended for direct terminal use.").action(async () => {
-  const { serve: serve2 } = await Promise.resolve().then(() => (init_server3(), server_exports));
+  const { serve: serve2 } = await Promise.resolve().then(() => (init_server4(), server_exports2));
   await serve2(makeCodeseekr());
 });
 program2.parseAsync(process.argv);
+function onQuitKey(quit) {
+  const stdin = process.stdin;
+  if (!stdin.isTTY) return () => {
+  };
+  stdin.setRawMode(true);
+  stdin.resume();
+  const onData = (data) => {
+    const escape2 = data.length === 1 && data[0] === 27;
+    const key = data.toString();
+    if (escape2 || data[0] === 3 || key === "q" || key === "Q") quit();
+  };
+  stdin.on("data", onData);
+  return () => {
+    stdin.off("data", onData);
+    stdin.setRawMode(false);
+    stdin.pause();
+  };
+}
 async function autoRefresh(seekr, embed, repos2) {
   let announced = false;
   const { results, errors } = await seekr.refreshIndex({

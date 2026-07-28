@@ -9,8 +9,9 @@ import { Codeseekr, loadConfig, dbPath } from "./index.js";
 import type { IndexResult, IndexProgress, SearchMode } from "./index.js";
 import { ensurePythonEnv } from "./embedding/pyenv.js";
 import { IndexDashboard } from "./ui/progress.js";
-import { formatFused } from "./format.js";
+import { formatFused, formatInspect, formatFlows } from "./format.js";
 import { formatSymbols } from "./mcp/tools.js";
+import { purgeTelemetry } from "./telemetry.js";
 import {
   supportsColor,
   style,
@@ -178,13 +179,13 @@ program
 
 program
   .command("search")
-  .description("Graph-assembled search: the symbols that match, expanded over the call graph into one connected subgraph ranked by convergence. Top hits carry source; the rest carry anchors. Add --full for source everywhere.")
+  .description("Ranked preview of the symbols that match: location, distinctiveness band, evidence, and a handle per match. Follow up on specific ones with `codeseekr inspect <handles...>`, or add --full for the assembled call subgraph with source everywhere.")
   .argument("<query...>", "natural-language or keyword query")
   .option("-k, --limit <n>", "retrieval seeds to grow the subgraph from", (v) => parseInt(v, 10), 5)
   .option("-r, --repo <names...>", "restrict to these repo names")
   .option("-d, --depth <n>", "call-graph hops expanded from each seed (0 = pure retrieval)", (v) => parseInt(v, 10))
   .option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid")
-  .option("--full", "attach verbatim source to every block in the subgraph and lift the caller/callee/definition caps (default: source on the top-ranked few, anchors and call graph on the rest; bodies truncate at the configured cap with a continuation hint)")
+  .option("--full", "assembled subgraph instead of the preview: verbatim source on every block, callers/callees/tests attached, caps lifted (bodies truncate at the configured cap with a continuation hint)")
   .option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses traversal)")
   .option("--no-refresh", "skip the automatic incremental index refresh before searching")
   .action(async (queryParts: string[], opts: { limit: number; repo?: string[]; depth?: number; mode: string; full?: boolean; debug?: boolean; refresh?: boolean }) => {
@@ -233,18 +234,55 @@ program
         return;
       }
 
+      // Preview is the default: a scannable ranked list with handles, with
+      // `inspect` as the follow-up. --full is the one escape hatch (assembled
+      // subgraph, source everywhere); the old middle tier is gone.
       const fused = await seekr.searchFused(primaryQuery, {
         limit: opts.limit,
         repos: opts.repo,
         mode,
         ...(opts.depth !== undefined && Number.isFinite(opts.depth) ? { depth: opts.depth } : {}),
-        ...(opts.full ? { full: true } : {}),
+        ...(opts.full ? { full: true } : { detail: "preview" as const }),
       });
       // Single output: pretty on a TTY, stable Markdown contract when piped.
       // The Markdown itself is the agent/script contract (a body-bearing block
       // is a verbatim on-disk Read, with its 1-hop graph), so there is no
       // separate JSON mode to parse.
       console.log(formatFused(fused, { color: supportsColor(process.stdout) }));
+    } catch (err) {
+      fail((err as Error).message);
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
+  .command("inspect")
+  .description("Batched follow-up on handles from `search` (or any full block's own handle): resolves each independently and returns the full block (source + 1-hop graph) for it. A handle that no longer resolves doesn't fail the batch — it just comes back as its own status (moved/changed/gone).")
+  .argument("<handles...>", "handle strings, as printed by search")
+  .option("--full", "lift the caller/callee/definition caps on every returned block")
+  .action(async (handles: string[], opts: { full?: boolean }) => {
+    const seekr = makeCodeseekr();
+    try {
+      const entries = seekr.inspect(handles, { full: opts.full });
+      console.log(formatInspect(entries, { color: supportsColor(process.stdout) }));
+    } catch (err) {
+      fail((err as Error).message);
+    } finally {
+      seekr.close();
+    }
+  });
+
+program
+  .command("flows")
+  .description("Cross-repo contract flows: routes/RPCs/GraphQL ops/schema types declared in one repo (an OpenAPI spec, a .proto service, a GraphQL schema) and lexically referenced in another, ranked by how many repos a token spans. `uses` locations are a proposal (a literal match on the route's static segments or an rpc/graphql leaf name), not a proven call site.")
+  .option("-r, --repo <names...>", "restrict to these repo names")
+  .option("-k, --limit <n>", "max flows returned, highest-scoring first", (v) => parseInt(v, 10), 20)
+  .action(async (opts: { repo?: string[]; limit: number }) => {
+    const seekr = makeCodeseekr();
+    try {
+      const flows = seekr.flows({ repos: opts.repo, limit: opts.limit });
+      console.log(formatFlows(flows, { color: supportsColor(process.stdout) }));
     } catch (err) {
       fail((err as Error).message);
     } finally {
@@ -364,15 +402,22 @@ repos
 
 program
   .command("purge")
-  .description("Remove a repository and its data, or prune/clear the embed cache; reclaims disk space either way.")
-  .argument("[nameOrPath]", "repo name or path (omit with --cache)")
+  .description("Remove a repository and its data, prune/clear the embed cache, or erase local search telemetry; reclaims disk space either way.")
+  .argument("[nameOrPath]", "repo name or path (omit with --cache/--telemetry)")
   .option("--cache", "prune the embed cache with the configured limits instead of purging a repo")
+  .option("--telemetry", "delete the local search telemetry log instead of purging a repo")
   .option("--all", "with --cache: clear the cache entirely instead of pruning")
   .option("-y, --yes", "skip confirmation prompt")
-  .action(async (nameOrPath: string | undefined, opts: { cache?: boolean; all?: boolean; yes?: boolean }) => {
+  .action(async (nameOrPath: string | undefined, opts: { cache?: boolean; telemetry?: boolean; all?: boolean; yes?: boolean }) => {
     const seekr = makeCodeseekr();
     try {
       if (opts.all && !opts.cache) fail("--all requires --cache");
+      if (opts.telemetry) {
+        if (nameOrPath) fail("--telemetry does not take a repo argument");
+        const removed = purgeTelemetry(seekr.config.dataDir);
+        console.log(okLine(removed ? "removed telemetry log" : "no telemetry log to remove"));
+        return;
+      }
       if (opts.cache) {
         if (nameOrPath) fail("--cache does not take a repo argument");
         if (opts.all) {
@@ -584,6 +629,72 @@ program
   });
 
 program
+  .command("serve")
+  .description("Host the local web GUI over the existing index: search the call graph, browse symbols, read files. Read-only.")
+  .option("-p, --port <n>", "port to bind (walks forward if taken)", (v) => parseInt(v, 10))
+  .option("-H, --host <host>", "interface to bind (default 127.0.0.1; anything else exposes your source)")
+  .option("--open", "open the URL in your browser once it is listening")
+  .option(
+    "--refresh",
+    "refresh the index before each search, like the CLI does. Off by default because it writes to the index and this surface is otherwise read-only.",
+  )
+  .action(async (opts: { port?: number; host?: string; open?: boolean; refresh?: boolean }) => {
+    const seekr = makeCodeseekr();
+    const { createServer, listen, hasWebAssets } = await import("./serve/server.js");
+
+    if (!hasWebAssets()) {
+      fail("UI assets are missing. Run `npm run build` (which builds web/) and try again.");
+    }
+
+    const settings = {
+      host: opts.host ?? seekr.config.serve.host,
+      port: opts.port ?? seekr.config.serve.port,
+      refresh: opts.refresh ?? false,
+    };
+
+    const readiness = seekr.searchReadiness();
+    const server = createServer(seekr, settings);
+    const { host, port } = await listen(server, settings);
+    const url = `http://${host === "0.0.0.0" || host === "::" ? "localhost" : host}:${port}`;
+
+    console.log(heading("codeseekr serve"));
+    console.log(okLine(`listening on ${style.bold(url)}`));
+    const stopHint = process.stdin.isTTY ? "q, Esc, or Ctrl-C to stop" : "Ctrl-C to stop";
+    console.log(noteLine(`read-only${settings.refresh ? " (index refresh enabled)" : ""} · ${stopHint}`));
+    // Serving is useful on a not-quite-ready index (keyword-only still works),
+    // so this informs rather than blocks — same call the CLI makes.
+    if (readiness.code !== 0) {
+      console.log(hintLine(`${readiness.status}${readiness.next ? ` — run \`${readiness.next}\`` : ""}`));
+    }
+    if (settings.host !== "127.0.0.1" && settings.host !== "localhost") {
+      console.log(
+        hintLine(`bound to ${settings.host}: anyone who can reach this host can read your indexed source`),
+      );
+    }
+
+    if (opts.open) {
+      const { spawn } = await import("node:child_process");
+      spawn("open", [url], { stdio: "ignore", detached: true }).unref();
+    }
+
+    // Assigned below, once `shutdown` exists to hand to the key listener.
+    let restoreTty = () => {};
+    const shutdown = () => {
+      restoreTty();
+      server.close(() => process.exit(0));
+      // Keep-alive connections would otherwise hold the process open past the
+      // user's Ctrl-C.
+      server.closeAllConnections?.();
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+    restoreTty = onQuitKey(shutdown);
+    // Raw mode outlives a crash, and a terminal left in it has no echo and no
+    // line editing. Cheap insurance on every exit path, not just the clean one.
+    process.on("exit", () => restoreTty());
+  });
+
+program
   .command("mcp")
   .description("Start codeseekr as an MCP stdio server. Launched by a host; not intended for direct terminal use.")
   .action(async () => {
@@ -592,6 +703,43 @@ program
   });
 
 program.parseAsync(process.argv);
+
+/**
+ * Quit a long-running foreground command on `q` or Esc, not just Ctrl-C.
+ *
+ * Raw mode is what makes a single keypress readable without Enter, but it also
+ * disables the terminal's signal processing: Ctrl-C stops being translated into
+ * SIGINT and arrives as a plain 0x03 byte instead. Handling that byte here is
+ * therefore not an extra — it is what keeps Ctrl-C working at all once raw mode
+ * is on.
+ *
+ * Returns the function that puts the terminal back; the caller must run it on
+ * every exit path.
+ */
+function onQuitKey(quit: () => void): () => void {
+  const stdin = process.stdin;
+  // Piped, backgrounded, or run under a supervisor: no TTY to put into raw mode
+  // and no keypresses to read. SIGINT/SIGTERM still apply.
+  if (!stdin.isTTY) return () => {};
+
+  stdin.setRawMode(true);
+  stdin.resume();
+
+  const onData = (data: Buffer) => {
+    // Esc is also the first byte of every arrow and function key sequence, so
+    // only a lone 0x1b is the user pressing Escape — `\x1b[A` is Up.
+    const escape = data.length === 1 && data[0] === 0x1b;
+    const key = data.toString();
+    if (escape || data[0] === 0x03 || key === "q" || key === "Q") quit();
+  };
+  stdin.on("data", onData);
+
+  return () => {
+    stdin.off("data", onData);
+    stdin.setRawMode(false);
+    stdin.pause();
+  };
+}
 
 // ---- output helpers -------------------------------------------------------
 

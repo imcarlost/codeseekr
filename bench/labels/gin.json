@@ -1,0 +1,106 @@
+{
+  "_comment": "Candidate-level relevance judgments for a sample of queries/gin.json. See bench/README.md 'Candidate-level labels' for the schema, the sampling rule and the labeling convention. Locators are `relPath#symbolPath` (exact, full symbol path as the index reports it) or a bare `relPath` for a symbol-less gap block. Unlike `expected` in queries/*.json, which is a loose any-one-of hit test, these are exact per-symbol judgments.",
+  "repo": "gin",
+  "pin": "4ea0e648e38a63d6caff14100f5eab5c50912bcd",
+  "queries": [
+    {
+      "id": "gin-01",
+      "query": "how are panics recovered in middleware",
+      "candidates": [
+        { "at": "recovery.go#CustomRecoveryWithWriter", "label": "relevant", "rationale": "the actual implementation: defer + recover() inside the returned HandlerFunc, around c.Next()" },
+        { "at": "recovery.go#Recovery", "label": "relevant", "rationale": "the public middleware constructor" },
+        { "at": "recovery.go#CustomRecovery", "label": "relevant", "rationale": "public constructor taking a custom handler" },
+        { "at": "recovery.go#RecoveryWithWriter", "label": "relevant", "rationale": "public constructor taking a log writer" },
+        { "at": "recovery.go", "label": "irrelevant", "rationale": "comment-only gap block carrying no symbol" },
+        { "at": "recovery.go#stack", "label": "irrelevant", "rationale": "stack-trace formatting for the log line, not the recovery mechanism" },
+        { "at": "recovery.go#source", "label": "irrelevant", "rationale": "source-line helper for stack()" },
+        { "at": "recovery.go#function", "label": "irrelevant", "rationale": "symbol-name helper for stack()" },
+        { "at": "gin.go#New", "label": "irrelevant", "rationale": "New() installs no middleware; Default() is what adds Recovery()" },
+        { "at": "recovery_test.go#TestCustomRecoveryWithWriter", "label": "irrelevant", "rationale": "test; exercises the behavior but does not explain the mechanism" },
+        { "at": "context.go#AbortWithStatus", "label": "irrelevant", "rationale": "generic abort helper reached only via defaultHandleRecovery" }
+      ]
+    },
+    {
+      "id": "gin-02",
+      "query": "how is the routing radix tree structured and searched",
+      "candidates": [
+        { "at": "tree.go#node", "label": "relevant", "rationale": "the radix node struct itself (path, indices, wildChild, children) is the structure" },
+        { "at": "tree.go#get", "label": "relevant", "rationale": "methodTrees.get selects the per-method tree root, the first step of every lookup" },
+        { "at": "tree.go#findCaseInsensitivePath", "label": "relevant", "rationale": "a documented tree search entry point" },
+        { "at": "tree.go#findCaseInsensitivePathRec", "label": "relevant", "rationale": "the recursive tree walk that implements that search" },
+        { "at": "gin.go#addRoute", "label": "relevant", "rationale": "Engine.addRoute picks/creates the method tree and inserts into it, i.e. how the tree gets structured" },
+        { "at": "gin.go#handleHTTPRequest", "label": "relevant", "rationale": "calls root.getValue(rPath, ...) — the hot search path" },
+        { "at": "tree.go#min", "label": "irrelevant", "rationale": "integer helper" },
+        { "at": "tree.go#shiftNRuneBytes", "label": "irrelevant", "rationale": "byte-shifting helper for the case-insensitive walk" },
+        { "at": "gin.go#Routes", "label": "irrelevant", "rationale": "introspection listing of registered routes" },
+        { "at": "context.go#GetQueryMap", "label": "irrelevant", "rationale": "query-string access, unrelated to the tree" },
+        { "at": "context.go#GetPostFormMap", "label": "irrelevant", "rationale": "form access, unrelated to the tree" },
+        { "at": "gin_test.go#TestAddRoute", "label": "irrelevant", "rationale": "test" }
+      ]
+    },
+    {
+      "id": "gin-09",
+      "query": "CustomRecoveryWithWriter",
+      "candidates": [
+        { "at": "recovery.go#CustomRecoveryWithWriter", "label": "relevant", "rationale": "the definition, which is the whole answer to a bare-symbol query" },
+        { "at": "recovery.go", "label": "irrelevant", "rationale": "comment-only gap block carrying no symbol" },
+        { "at": "recovery.go#RecoveryFunc", "label": "irrelevant", "rationale": "the handler type it accepts, not the queried symbol" },
+        { "at": "recovery.go#CustomRecovery", "label": "irrelevant", "rationale": "a caller with a similar name" },
+        { "at": "recovery.go#RecoveryWithWriter", "label": "irrelevant", "rationale": "a caller with a similar name" },
+        { "at": "recovery.go#stack", "label": "irrelevant", "rationale": "callee helper" },
+        { "at": "recovery.go#source", "label": "irrelevant", "rationale": "callee helper" },
+        { "at": "recovery.go#function", "label": "irrelevant", "rationale": "callee helper" },
+        { "at": "gin.go#New", "label": "irrelevant", "rationale": "unrelated constructor" },
+        { "at": "recovery_test.go#TestCustomRecoveryWithWriter", "label": "irrelevant", "rationale": "test; the bench convention for `exact` queries is that the definition is the answer" },
+        { "at": "context.go#AbortWithStatus", "label": "irrelevant", "rationale": "unrelated helper" }
+      ]
+    },
+    {
+      "id": "gin-10",
+      "query": "longestCommonPrefix",
+      "candidates": [
+        { "at": "tree.go#longestCommonPrefix", "label": "relevant", "rationale": "the definition" },
+        { "at": "tree.go#min", "label": "irrelevant", "rationale": "callee helper" },
+        { "at": "tree.go#addChild", "label": "irrelevant", "rationale": "neighbouring tree helper" },
+        { "at": "tree.go#incrementChildPrio", "label": "irrelevant", "rationale": "neighbouring tree helper" },
+        { "at": "tree.go#addRoute", "label": "irrelevant", "rationale": "a call site" },
+        { "at": "tree.go#insertChild", "label": "irrelevant", "rationale": "neighbouring tree helper" },
+        { "at": "tree.go#findCaseInsensitivePath", "label": "irrelevant", "rationale": "unrelated search entry point" },
+        { "at": "tree.go#findCaseInsensitivePathRec", "label": "irrelevant", "rationale": "unrelated search walk" },
+        { "at": "binding/form_mapping.go#tryToSetValue", "label": "irrelevant", "rationale": "form binding, different package" },
+        { "at": "binding/form_mapping.go#head", "label": "irrelevant", "rationale": "string prefix helper in a different package; vocabulary collision only" },
+        { "at": "routergroup.go#handle", "label": "irrelevant", "rationale": "route registration" },
+        { "at": "gin.go#addRoute", "label": "irrelevant", "rationale": "route registration" }
+      ]
+    },
+    {
+      "id": "gin-13",
+      "query": "where is the router engine type defined",
+      "candidates": [
+        { "at": "gin.go#Engine", "label": "relevant", "rationale": "type Engine struct at gin.go:84 is the answer" },
+        { "at": "gin.go#Use", "label": "irrelevant", "rationale": "a method on Engine, not its definition" },
+        { "at": "routergroup.go#RouterGroup", "label": "irrelevant", "rationale": "a different type that Engine embeds; the query names the engine" },
+        { "at": "routergroup.go#Use", "label": "irrelevant", "rationale": "route-group method" },
+        { "at": "routergroup.go#handle", "label": "irrelevant", "rationale": "route-group method" },
+        { "at": "routergroup.go#Any", "label": "irrelevant", "rationale": "route-group method" },
+        { "at": "routergroup.go#Match", "label": "irrelevant", "rationale": "route-group method" },
+        { "at": "routergroup.go#staticFileHandler", "label": "irrelevant", "rationale": "static-file serving" },
+        { "at": "routergroup.go#StaticFS", "label": "irrelevant", "rationale": "static-file serving" },
+        { "at": "routergroup.go#returnObj", "label": "irrelevant", "rationale": "internal fluent-API helper" },
+        { "at": "binding/validate_test.go#TestValidatorEngine", "label": "irrelevant", "rationale": "'Engine' here is the validator engine; a name collision" },
+        { "at": "binding/default_validator.go#Error", "label": "irrelevant", "rationale": "validation error formatting" }
+      ]
+    },
+    {
+      "id": "gin-14",
+      "query": "what defines and handles route groups",
+      "candidates": [
+        { "at": "routergroup.go#RouterGroup", "label": "relevant", "rationale": "type RouterGroup struct is the answer to 'defines'" },
+        { "at": "routergroup.go#Handle", "label": "relevant", "rationale": "the group's registration method, the answer to 'handles'" },
+        { "at": "routergroup.go#IRouter", "label": "relevant", "rationale": "its own doc says it covers 'single and group router'" },
+        { "at": "routergroup.go#IRoutes", "label": "relevant", "rationale": "the route-handle interface RouterGroup implements" },
+        { "at": "gin.go#RouteInfo", "label": "irrelevant", "rationale": "a per-route introspection record, not group definition or handling" }
+      ]
+    }
+  ]
+}

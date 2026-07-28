@@ -61,6 +61,7 @@ export const GLYPH = {
   dot: "•",
   warn: "⚠",
   arrow: "›",
+  approx: "≈",
 } as const;
 
 function makeLines(c: Styler) {

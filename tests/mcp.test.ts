@@ -82,13 +82,13 @@ test("MCP: serverInfo.version matches package.json", async () => {
   assert.equal(serverInfo!.version, pkg.version, "serverInfo.version must match package.json");
 });
 
-test("MCP: tools/list returns exactly the five locked tools", async () => {
+test("MCP: tools/list returns exactly the seven locked tools", async () => {
   const { client } = await connectPair();
   const result = await client.listTools();
 
   const names = toolNames(result.tools);
-  assert.deepEqual(names, ["doctor", "index", "search", "status", "symbols"],
-    `expected 5 tools, got [${names.join(", ")}]`);
+  assert.deepEqual(names, ["doctor", "flows", "index", "inspect", "search", "status", "symbols"],
+    `expected 7 tools, got [${names.join(", ")}]`);
 
   // Verify schemas match locked shapes
   const search = result.tools.find((t) => t.name === "search");
@@ -263,6 +263,75 @@ test("MCP: index a fixture repo and search it", { skip: !nativeOK }, async () =>
   assert.match(fullText, /Treat each block as a Read/);
   assert.match(fullText, /```/, "full must emit code fences");
   assert.equal(fullResult.isError, undefined, "full search should not be an error");
+});
+
+test("MCP: search(detail=preview) yields a handle that inspect resolves to the same block", { skip: !nativeOK }, async () => {
+  const proj = makeFixtureProject();
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+
+  await client.callTool({ name: "index", arguments: { paths: [proj], structuralOnly: true } });
+
+  const previewResult = await client.callTool({
+    name: "search",
+    arguments: { query: "alphaOmega", mode: "keyword", detail: "preview" },
+  });
+  const previewText = textOf(previewResult);
+  assert.equal(previewResult.isError, undefined);
+  assert.doesNotMatch(previewText, /```/, "preview never carries a source fence");
+  assert.match(previewText, /handle: /);
+
+  const handle = previewText.match(/handle: (\S+)/)?.[1];
+  assert.ok(handle, "preview block prints a followable handle");
+
+  const inspectResult = await client.callTool({ name: "inspect", arguments: { handles: [handle] } });
+  const inspectText = textOf(inspectResult);
+  assert.equal(inspectResult.isError, undefined);
+  assert.match(inspectText, /exact/);
+  assert.match(inspectText, /alphaOmega/);
+  assert.match(inspectText, /```/, "inspect gives back the source preview withheld");
+});
+
+test("MCP: inspect with an empty handles array is an error, not a silent no-op", { skip: !nativeOK }, async () => {
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+  const result = await client.callTool({ name: "inspect", arguments: { handles: [] } });
+  assert.equal(result.isError, true);
+});
+
+test("MCP: flows surfaces a route declared in one repo and referenced in another", { skip: !nativeOK }, async () => {
+  const serverRepo = fs.mkdtempSync(path.join(os.tmpdir(), "cs-mcp-flows-server-"));
+  fs.writeFileSync(
+    path.join(serverRepo, "openapi.yaml"),
+    "openapi: 3.0.0\npaths:\n  /users/{id}:\n    get:\n      summary: get a user\n",
+  );
+  const clientRepo = fs.mkdtempSync(path.join(os.tmpdir(), "cs-mcp-flows-client-"));
+  fs.writeFileSync(
+    path.join(clientRepo, "api.ts"),
+    "export function getUser(id: string) {\n  return fetch(\"/users/\" + id);\n}\n",
+  );
+
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+
+  await client.callTool({ name: "index", arguments: { paths: [serverRepo], structuralOnly: true } });
+  await client.callTool({ name: "index", arguments: { paths: [clientRepo], structuralOnly: true } });
+
+  const result = await client.callTool({ name: "flows", arguments: {} });
+  const text = textOf(result);
+  assert.equal(result.isError, undefined);
+  assert.match(text, /GET \/users\/\{\}/);
+  assert.match(text, /declares:/);
+  assert.match(text, /uses \(proposed\):/);
+});
+
+test("MCP: flows on an index with no contract sources returns the explicit empty message", { skip: !nativeOK }, async () => {
+  const proj = makeFixtureProject();
+  const seekr = new Codeseekr({ dataDir: freshDataDir() });
+  const { client } = await connectPair(seekr);
+  await client.callTool({ name: "index", arguments: { paths: [proj], structuralOnly: true } });
+  const result = await client.callTool({ name: "flows", arguments: {} });
+  assert.match(textOf(result), /No cross-repo flows found\./);
 });
 
 test("MCP: one search returns the call chain around a match", { skip: !nativeOK }, async () => {

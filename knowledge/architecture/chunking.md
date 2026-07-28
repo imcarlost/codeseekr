@@ -27,6 +27,10 @@ The chunker degrades gracefully to **line windows** in three cases:
 
 Line chunking windows the text into blocks of `<= maxChars`, breaking only on line boundaries, so line numbers stay accurate.
 
+## Contract sources
+
+Schema and IDL files get a second, structural treatment on top of chunking: `.proto`, `.graphql`/`.gql`, and OpenAPI `.json`/`.yaml`/`.yml` files are scanned for **contract edges** — the routes, RPC methods, GraphQL operations and schema types they declare. Those edges are what `codeseekr flows` uses to bridge repos. Extraction fails soft: an unrecognised or malformed file yields no edges rather than a failed index run, and the file is still chunked normally. See [Contracts & Flows](contracts-and-flows.md).
+
 ## Size bounds
 
 Two config knobs (see [Configuration](../usage/configuration.md)) govern chunk size:

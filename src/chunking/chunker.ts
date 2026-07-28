@@ -3,6 +3,7 @@ import v8 from "node:v8";
 import { createRequire } from "node:module";
 import Parser from "web-tree-sitter";
 import { specForExt, plaintextLang, type LangSpec } from "./languages.js";
+import { extractContractEdges } from "./contracts.js";
 import type { Chunk, ChunkResult, SymbolDef, CallSite } from "../types.js";
 
 const require = createRequire(import.meta.url);
@@ -96,9 +97,15 @@ export async function chunkFile(
   }
 
   const langTag = spec?.name ?? plaintextLang(ext) ?? "text";
+  // Contract sources (.proto/.graphql/OpenAPI yaml|json) have no tree-sitter
+  // grammar, so they always land here — extraction runs alongside the
+  // ordinary line-window chunking, never instead of it (the file stays
+  // searchable either way).
+  const contractEdges = await extractContractEdges(ext, source);
   return {
     chunks: lineChunks(source, relPath, absPath, langTag, 0, countLines(source), opts),
     ...EMPTY_STRUCTURE,
+    ...(contractEdges.length > 0 ? { contractEdges } : {}),
   };
 }
 
