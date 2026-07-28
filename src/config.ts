@@ -67,12 +67,26 @@ const DEFAULTS: CodeseekrConfig = {
     // symbols — so the assembled answer is not a more expensive call than the
     // survey it replaces. Above 12 the extra symbols measurably cost tokens
     // without changing whether the question got answered.
+    //
+    // `bodies` matches `budget` — source on every block — because withholding
+    // it was never a saving. A block without source ships an anchor, and the
+    // MCP instructions then forbid reasoning from an anchor alone ("Read the
+    // anchor if it matters"), so each outline block is a scheduled Read of the
+    // whole file plus an agent round trip. The asymmetry is structural: a
+    // shipped body is capped at `maxBlockLines`, the Read it induces is not.
+    // bench/transport.mjs measures the trade (`inducedReadCost`); over its 30
+    // fixture queries, bodies 3 → 12 grows responses 75k → 128k tokens and
+    // removes 217 outline blocks worth 2.13M tokens of induced Reads. Break-
+    // even is a 2.5% read rate: if an agent opens more than one anchor in
+    // forty, source-on-everything is cheaper, and at every rate above that the
+    // old default cost multiples. This is not `full` — that additionally lifts
+    // the caller/callee/definition caps, which is ref noise, not source.
     traversal: {
       depth: 2,
       fanout: 8,
       decay: 0.55,
       budget: 12,
-      bodies: 3,
+      bodies: 12,
     },
   },
   serve: {
