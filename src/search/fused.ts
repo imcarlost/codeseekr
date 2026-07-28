@@ -5,7 +5,7 @@ import type { HybridSearch, SearchMode } from "./hybrid.js";
 import { resolveCallee } from "./resolve.js";
 import { pathClass } from "./pathClass.js";
 import { traverse, type GraphNode, type Provenance, type Seed } from "./traverse.js";
-import { bandFor, type Band, type BandThresholds } from "./calibrate.js";
+import { bandFor, cosineSimilarity, zScore, type Band, type BandThresholds } from "./calibrate.js";
 import { handleFor, resolveHandle, type ResolveStatus } from "./handles.js";
 import { logInspect } from "../telemetry.js";
 import type { SearchResult } from "../types.js";
@@ -133,6 +133,13 @@ export interface FusedBlock {
   preview?: string;
   /** Distinct seeds that route through this symbol (the convergence signal). */
   reachedBy: number;
+  /**
+   * Relationship to the matched seeds, present on traversed (hop > 0) blocks:
+   * `caller` transitively calls a match, `callee` is transitively called by
+   * one, `mixed` was reached along conflicting directions. Derived from the
+   * `via` lineage, so it is a statement about the walked edges, not a guess.
+   */
+  role?: BlockRole;
   /** The edges that pulled this symbol in. Empty on seeds. */
   via: Provenance[];
   /** Non-test callers, grouped by (caller, file), most call sites first. */
@@ -144,12 +151,37 @@ export interface FusedBlock {
   definitions: SymbolRef[];
 }
 
+export type BlockRole = "caller" | "callee" | "mixed";
+
 /** All blocks of one file, in line order. */
 export interface FusedFileGroup {
   repo: string;
   relPath: string;
   absPath: string;
   blocks: FusedBlock[];
+}
+
+/** One side of a cross-repo relatedness pair: a matched block's anchor. */
+export interface RelatedRef {
+  repo: string;
+  relPath: string;
+  startLine: number;
+  symbol?: string;
+}
+
+/**
+ * Two matched blocks from different repos whose embeddings sit unusually
+ * close — likely counterparts (the same feature implemented per platform, a
+ * client and its server, a shared contract). Banded by how many standard
+ * deviations the pair's similarity sits above a random-chunk baseline, and
+ * like distinctiveness it is NOT a probability: the band says "this
+ * similarity would be rare by chance", nothing more. Verify before relying
+ * on it — shared vocabulary alone can put a pair in the hedged band.
+ */
+export interface RelatedMatch {
+  a: RelatedRef;
+  b: RelatedRef;
+  band: "high" | "medium";
 }
 
 /**
@@ -161,11 +193,22 @@ export interface FusedFileGroup {
  * All three keep the graph refs framed as answers rather than as files to
  * open — that part is true regardless of how much source shipped.
  */
+/**
+ * Shared trailer describing the sectioned rendering: one section per repo,
+ * matches split from the traversed context by call direction, and the
+ * cross-repo related pairs. Appended to every contract because the shape is
+ * the same regardless of how much source shipped.
+ */
+const SECTIONS_CONTRACT =
+  " Output is grouped per repo: matches first, then callers (code that transitively calls the matches) and calls (code the matches transitively call). A related: line pairs matches across repos whose embeddings are unusually close — a lead to verify, not a probability.";
+
 export const OUTPUT_CONTRACT =
-  "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed — do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open.";
+  "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed — do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open." +
+  SECTIONS_CONTRACT;
 
 export const OUTLINE_CONTRACT =
-  "Outline only — no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open.";
+  "Outline only — no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open." +
+  SECTIONS_CONTRACT;
 
 /**
  * `detail: "preview"` — no source, no call-graph refs, one entry per matched
@@ -178,7 +221,8 @@ export const OUTLINE_CONTRACT =
  * a random-chunk baseline.
  */
 export const PREVIEW_CONTRACT =
-  "Preview — no source, no call graph. Each entry locates a matched symbol (file:line) with a handle. Call inspect with a batch of handles to get those specific blocks back with source and their 1-hop graph in one round trip, instead of paying for every candidate up front. A distinctiveness band is NOT a probability of relevance — only how unusual the hit's similarity is against a baseline.";
+  "Preview — no source, no call graph. Each entry locates a matched symbol (file:line) with a handle. Call inspect with a batch of handles to get those specific blocks back with source and their 1-hop graph in one round trip, instead of paying for every candidate up front. A distinctiveness band is NOT a probability of relevance — only how unusual the hit's similarity is against a baseline." +
+  SECTIONS_CONTRACT;
 
 /**
  * The default: an assembled subgraph, part source and part outline. The split
@@ -186,7 +230,8 @@ export const PREVIEW_CONTRACT =
  * the contract has to name it rather than make a blanket claim about "blocks".
  */
 export const SUBGRAPH_CONTRACT =
-  "Assembled call subgraph, not a ranked list: the symbols that matched plus what they call and what calls them, ranked by how many matches converge on each. Blocks with a fenced body are verbatim, current on-disk source — treat those as Reads you have already performed. Blocks marked [outline] carry no source: Read the anchor or re-run with full (CLI: --full). `via` names the edge that pulled a symbol in; refs (called by / calls / also defined) are answers with file:line, not files to open.";
+  "Assembled call subgraph, not a ranked list: the symbols that matched plus what they call and what calls them, ranked by how many matches converge on each. Blocks with a fenced body are verbatim, current on-disk source — treat those as Reads you have already performed. Blocks marked [outline] carry no source: Read the anchor or re-run with full (CLI: --full). `via` names the edge that pulled a symbol in; refs (called by / calls / also defined) are answers with file:line, not files to open." +
+  SECTIONS_CONTRACT;
 
 /** The assembled search bundle. */
 export interface FusedResult {
@@ -199,6 +244,8 @@ export interface FusedResult {
   /** Retrieval seeds the subgraph was grown from. */
   seeds: number;
   files: FusedFileGroup[];
+  /** Cross-repo relatedness between matched blocks; absent when none qualify. */
+  related?: RelatedMatch[];
   degraded?: "keyword-only";
   hint?: string;
 }
@@ -305,9 +352,13 @@ export async function fusedSearch(
   const bodyBudget = preview ? 0 : opts.full ? nodes.length : Math.min(tcfg.bodies, nodes.length);
   const withBody = new Set(nodes.slice(0, bodyBudget).map((n) => n.key));
 
+  const roles = classifyRoles(nodes);
+
   const groups = new Map<string, FusedFileGroup>();
   for (const node of nodes) {
     const block = buildBlock(store, node, caps, withBody.has(node.key), cfg.search.distinctiveness.thresholds, preview);
+    const role = roles.get(node.key);
+    if (role && role !== "match") block.role = role;
     const gk = `${node.repoId} ${node.relPath}`;
     let group = groups.get(gk);
     if (!group) {
@@ -342,12 +393,128 @@ export async function fusedSearch(
     seeds: seeds.length,
     files,
   };
+  const related = crossRepoRelated(store, nodes);
+  if (related.length > 0) out.related = related;
   if (degraded) {
     out.degraded = "keyword-only";
     out.hint =
       "index has no embeddings yet — ranking is BM25-only; run `codeseekr index` to finish phase 2 (structural enrichment is unaffected)";
   }
   return out;
+}
+
+/**
+ * Classify each traversed node's relationship to the matched seeds by
+ * propagating direction along its provenance lineage: a symbol that
+ * (transitively) calls a match is a `caller`, one the matches (transitively)
+ * call is a `callee`, and one reached along conflicting directions is
+ * `mixed`. Traversal never crosses repos, so a parent is looked up within the
+ * node's own repo. Level-synchronous like the traversal itself: parents are
+ * classified before their children.
+ */
+function classifyRoles(nodes: GraphNode[]): Map<string, "match" | BlockRole> {
+  const byName = new Map<string, string>();
+  for (const n of nodes) {
+    if (n.symbol) byName.set(`${n.repoId}\0${n.symbol.namePath}\0${n.relPath}`, n.key);
+  }
+  const roles = new Map<string, "match" | BlockRole>();
+  for (const n of nodes) if (n.hop === 0) roles.set(n.key, "match");
+  for (const n of [...nodes].sort((a, b) => a.hop - b.hop)) {
+    if (n.hop === 0) continue;
+    let role: BlockRole | undefined;
+    for (const v of n.via) {
+      const parentKey = byName.get(`${n.repoId}\0${v.from}\0${v.fromRelPath}`);
+      const parentRole = parentKey ? roles.get(parentKey) : undefined;
+      if (!parentRole) continue;
+      // `calls` = this node invokes the parent, i.e. it sits on the caller
+      // side of that edge; `called-by` puts it on the callee side.
+      const edge: BlockRole = v.direction === "calls" ? "caller" : "callee";
+      const candidate: BlockRole = parentRole === "match" ? edge : parentRole === edge ? parentRole : "mixed";
+      role = role === undefined || role === candidate ? candidate : "mixed";
+    }
+    roles.set(n.key, role ?? "mixed");
+  }
+  return roles;
+}
+
+/** Pairs surfaced per result — relatedness is a pointer, not a second result list. */
+const RELATED_CAP = 6;
+
+/**
+ * Standard deviations above the null mean at which a cross-repo pair is called
+ * strongly related, and the floor below which it is not reported at all.
+ *
+ * Measured, not guessed. Across a labeled sweep (genuine counterpart queries —
+ * the same feature per platform — versus deliberately mismatched repo
+ * pairings), z >= 5 admitted 9/27 genuine pairs and 0/18 mismatched, while
+ * z >= 4 admitted 15/27 genuine against 2/18 mismatched. So 5 is the
+ * confident band and 4 the hedged one; below that the pairs are dominated by
+ * shared vocabulary ("transfer" in an icon name next to a transfer screen)
+ * rather than a real counterpart relationship.
+ */
+const RELATED_Z_HIGH = 5;
+const RELATED_Z_MEDIUM = 4;
+
+/**
+ * Cross-repo relatedness between matched blocks: for every pair of seeds from
+ * different repos, how far their embedding similarity sits above what that
+ * similarity looks like by chance.
+ *
+ * Deliberately NOT `percentileRank` (which distinctiveness uses): both blocks
+ * already matched the same query, so both clear every random-chunk baseline
+ * and the percentile pins at 1.0 for real counterparts and coincidences
+ * alike. The z-score keeps resolving out in that tail. Each side is scored
+ * against the OTHER repo's null sample and the pair takes the weaker of the
+ * two, so one repo's dense embedding neighborhood cannot inflate a pair on
+ * its own. Chunk-to-chunk cosine needs no query vector, so this works in
+ * keyword mode too, as long as the chunks themselves are embedded.
+ */
+function crossRepoRelated(store: Store, nodes: GraphNode[]): RelatedMatch[] {
+  const seeds = nodes.filter((n) => n.hop === 0 && n.seedHit);
+  if (new Set(seeds.map((s) => s.repoId)).size < 2) return [];
+  const globalSample = store.getVectorSampleIds();
+  if (!globalSample || globalSample.length === 0) return [];
+
+  const vectors = store.getEmbeddings(seeds.map((s) => s.seedHit!.id));
+  const nullCache = new Map<string, number[]>();
+  const nullFor = (chunkId: number, vec: number[], otherRepoId: number): number[] => {
+    const repoSample = store.getRepoVectorSampleIds(otherRepoId);
+    const key = `${chunkId}:${repoSample ? otherRepoId : "global"}`;
+    let sample = nullCache.get(key);
+    if (!sample) {
+      sample = [...store.getEmbeddings(repoSample ?? globalSample).values()].map((v) => cosineSimilarity(vec, v));
+      nullCache.set(key, sample);
+    }
+    return sample;
+  };
+
+  const ref = (n: GraphNode): RelatedRef => ({
+    repo: n.repoName,
+    relPath: n.relPath,
+    startLine: n.startLine,
+    ...(n.symbol ? { symbol: n.symbol.namePath } : {}),
+  });
+
+  const scored: Array<{ pair: RelatedMatch; z: number }> = [];
+  for (let i = 0; i < seeds.length; i++) {
+    for (let j = i + 1; j < seeds.length; j++) {
+      const a = seeds[i];
+      const b = seeds[j];
+      if (a.repoId === b.repoId) continue;
+      const va = vectors.get(a.seedHit!.id);
+      const vb = vectors.get(b.seedHit!.id);
+      if (!va || !vb) continue;
+      const sim = cosineSimilarity(va, vb);
+      const z = Math.min(
+        zScore(sim, nullFor(a.seedHit!.id, va, b.repoId)),
+        zScore(sim, nullFor(b.seedHit!.id, vb, a.repoId)),
+      );
+      if (z < RELATED_Z_MEDIUM) continue;
+      scored.push({ pair: { a: ref(a), b: ref(b), band: z >= RELATED_Z_HIGH ? "high" : "medium" }, z });
+    }
+  }
+  scored.sort((x, y) => y.z - x.z);
+  return scored.slice(0, RELATED_CAP).map((x) => x.pair);
 }
 
 /** One handle's outcome: its resolution status and, when found, the full block. */

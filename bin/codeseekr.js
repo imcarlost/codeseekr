@@ -6457,6 +6457,13 @@ function percentileRank(observed, sample) {
 function toPValue(observed, sample) {
   return 1 - percentileRank(observed, sample);
 }
+function zScore(observed, sample) {
+  if (sample.length === 0) return 0;
+  const mean = sample.reduce((s, v) => s + v, 0) / sample.length;
+  const variance = sample.reduce((s, v) => s + (v - mean) ** 2, 0) / sample.length;
+  const sd = Math.sqrt(variance);
+  return sd === 0 ? 0 : (observed - mean) / sd;
+}
 function bandFor(distinctiveness, thresholds) {
   if (distinctiveness >= thresholds.high) return "high";
   if (distinctiveness >= thresholds.medium) return "medium";
@@ -6999,9 +7006,12 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
   const preview = opts.detail === "preview";
   const bodyBudget = preview ? 0 : opts.full ? nodes.length : Math.min(tcfg.bodies, nodes.length);
   const withBody = new Set(nodes.slice(0, bodyBudget).map((n) => n.key));
+  const roles = classifyRoles(nodes);
   const groups = /* @__PURE__ */ new Map();
   for (const node of nodes) {
     const block = buildBlock(store, node, caps, withBody.has(node.key), cfg.search.distinctiveness.thresholds, preview);
+    const role = roles.get(node.key);
+    if (role && role !== "match") block.role = role;
     const gk = `${node.repoId} ${node.relPath}`;
     let group = groups.get(gk);
     if (!group) {
@@ -7022,11 +7032,79 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
     seeds: seeds.length,
     files
   };
+  const related = crossRepoRelated(store, nodes);
+  if (related.length > 0) out.related = related;
   if (degraded) {
     out.degraded = "keyword-only";
     out.hint = "index has no embeddings yet \u2014 ranking is BM25-only; run `codeseekr index` to finish phase 2 (structural enrichment is unaffected)";
   }
   return out;
+}
+function classifyRoles(nodes) {
+  const byName = /* @__PURE__ */ new Map();
+  for (const n of nodes) {
+    if (n.symbol) byName.set(`${n.repoId}\0${n.symbol.namePath}\0${n.relPath}`, n.key);
+  }
+  const roles = /* @__PURE__ */ new Map();
+  for (const n of nodes) if (n.hop === 0) roles.set(n.key, "match");
+  for (const n of [...nodes].sort((a, b) => a.hop - b.hop)) {
+    if (n.hop === 0) continue;
+    let role;
+    for (const v of n.via) {
+      const parentKey = byName.get(`${n.repoId}\0${v.from}\0${v.fromRelPath}`);
+      const parentRole = parentKey ? roles.get(parentKey) : void 0;
+      if (!parentRole) continue;
+      const edge = v.direction === "calls" ? "caller" : "callee";
+      const candidate = parentRole === "match" ? edge : parentRole === edge ? parentRole : "mixed";
+      role = role === void 0 || role === candidate ? candidate : "mixed";
+    }
+    roles.set(n.key, role ?? "mixed");
+  }
+  return roles;
+}
+function crossRepoRelated(store, nodes) {
+  const seeds = nodes.filter((n) => n.hop === 0 && n.seedHit);
+  if (new Set(seeds.map((s) => s.repoId)).size < 2) return [];
+  const globalSample = store.getVectorSampleIds();
+  if (!globalSample || globalSample.length === 0) return [];
+  const vectors = store.getEmbeddings(seeds.map((s) => s.seedHit.id));
+  const nullCache = /* @__PURE__ */ new Map();
+  const nullFor = (chunkId, vec, otherRepoId) => {
+    const repoSample = store.getRepoVectorSampleIds(otherRepoId);
+    const key = `${chunkId}:${repoSample ? otherRepoId : "global"}`;
+    let sample = nullCache.get(key);
+    if (!sample) {
+      sample = [...store.getEmbeddings(repoSample ?? globalSample).values()].map((v) => cosineSimilarity(vec, v));
+      nullCache.set(key, sample);
+    }
+    return sample;
+  };
+  const ref = (n) => ({
+    repo: n.repoName,
+    relPath: n.relPath,
+    startLine: n.startLine,
+    ...n.symbol ? { symbol: n.symbol.namePath } : {}
+  });
+  const scored = [];
+  for (let i = 0; i < seeds.length; i++) {
+    for (let j = i + 1; j < seeds.length; j++) {
+      const a = seeds[i];
+      const b = seeds[j];
+      if (a.repoId === b.repoId) continue;
+      const va = vectors.get(a.seedHit.id);
+      const vb = vectors.get(b.seedHit.id);
+      if (!va || !vb) continue;
+      const sim = cosineSimilarity(va, vb);
+      const z = Math.min(
+        zScore(sim, nullFor(a.seedHit.id, va, b.repoId)),
+        zScore(sim, nullFor(b.seedHit.id, vb, a.repoId))
+      );
+      if (z < RELATED_Z_MEDIUM) continue;
+      scored.push({ pair: { a: ref(a), b: ref(b), band: z >= RELATED_Z_HIGH ? "high" : "medium" }, z });
+    }
+  }
+  scored.sort((x, y) => y.z - x.z);
+  return scored.slice(0, RELATED_CAP).map((x) => x.pair);
 }
 function inspectHandles(store, cfg, handles, opts = {}) {
   const caps = opts.full ? {
@@ -7186,7 +7264,7 @@ function toSymbolRef(s) {
     repo: s.repoName
   };
 }
-var OUTPUT_CONTRACT, OUTLINE_CONTRACT, PREVIEW_CONTRACT, SUBGRAPH_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP;
+var SECTIONS_CONTRACT, OUTPUT_CONTRACT, OUTLINE_CONTRACT, PREVIEW_CONTRACT, SUBGRAPH_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP, RELATED_CAP, RELATED_Z_HIGH, RELATED_Z_MEDIUM;
 var init_fused = __esm({
   "src/search/fused.ts"() {
     "use strict";
@@ -7196,16 +7274,20 @@ var init_fused = __esm({
     init_calibrate();
     init_handles();
     init_telemetry();
-    OUTPUT_CONTRACT = "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open.";
-    OUTLINE_CONTRACT = "Outline only \u2014 no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open.";
-    PREVIEW_CONTRACT = "Preview \u2014 no source, no call graph. Each entry locates a matched symbol (file:line) with a handle. Call inspect with a batch of handles to get those specific blocks back with source and their 1-hop graph in one round trip, instead of paying for every candidate up front. A distinctiveness band is NOT a probability of relevance \u2014 only how unusual the hit's similarity is against a baseline.";
-    SUBGRAPH_CONTRACT = "Assembled call subgraph, not a ranked list: the symbols that matched plus what they call and what calls them, ranked by how many matches converge on each. Blocks with a fenced body are verbatim, current on-disk source \u2014 treat those as Reads you have already performed. Blocks marked [outline] carry no source: Read the anchor or re-run with full (CLI: --full). `via` names the edge that pulled a symbol in; refs (called by / calls / also defined) are answers with file:line, not files to open.";
+    SECTIONS_CONTRACT = " Output is grouped per repo: matches first, then callers (code that transitively calls the matches) and calls (code the matches transitively call). A related: line pairs matches across repos whose embeddings are unusually close \u2014 a lead to verify, not a probability.";
+    OUTPUT_CONTRACT = "Each block below is verbatim, current on-disk source. Treat each block as a Read you have already performed \u2014 do not re-open these files. Truncated blocks carry a continuation hint; refs (called by / calls / also defined) are answers, not files to open." + SECTIONS_CONTRACT;
+    OUTLINE_CONTRACT = "Outline only \u2014 no source below. Each entry locates a symbol (file:line, verbatim from the index) and maps its 1-hop call graph. To read code, either Read the anchor directly or re-run this search with full (CLI: --full) to get the same blocks with bodies attached. The refs (called by / calls / also defined) are answers with file:line, not files to open." + SECTIONS_CONTRACT;
+    PREVIEW_CONTRACT = "Preview \u2014 no source, no call graph. Each entry locates a matched symbol (file:line) with a handle. Call inspect with a batch of handles to get those specific blocks back with source and their 1-hop graph in one round trip, instead of paying for every candidate up front. A distinctiveness band is NOT a probability of relevance \u2014 only how unusual the hit's similarity is against a baseline." + SECTIONS_CONTRACT;
+    SUBGRAPH_CONTRACT = "Assembled call subgraph, not a ranked list: the symbols that matched plus what they call and what calls them, ranked by how many matches converge on each. Blocks with a fenced body are verbatim, current on-disk source \u2014 treat those as Reads you have already performed. Blocks marked [outline] carry no source: Read the anchor or re-run with full (CLI: --full). `via` names the edge that pulled a symbol in; refs (called by / calls / also defined) are answers with file:line, not files to open." + SECTIONS_CONTRACT;
     DEFAULT_LIMIT = 5;
     CALLER_CAP = 5;
     CALLEE_CAP = 5;
     DEFINITIONS_CAP = 3;
     DEFINITIONS_NOISE_LIMIT = 6;
     FULL_CAP = 50;
+    RELATED_CAP = 6;
+    RELATED_Z_HIGH = 5;
+    RELATED_Z_MEDIUM = 4;
   }
 });
 
@@ -7712,7 +7794,8 @@ var init_style = __esm({
       bad: "\u2717",
       dot: "\u2022",
       warn: "\u26A0",
-      arrow: "\u203A"
+      arrow: "\u203A",
+      approx: "\u2248"
     };
     ({ okLine, failLine, noteLine, warnLine, hintLine, heading } = makeLines(style));
     stderrLines = makeLines(stderrStyle);
@@ -7776,23 +7859,60 @@ function formatFlows(flows, opts = {}) {
 function memberLoc(m) {
   return `${m.repo}/${m.relPath}:${m.line}`;
 }
+function groupByRepo(res) {
+  const byRepo = /* @__PURE__ */ new Map();
+  const out = [];
+  for (const f of res.files) {
+    let g = byRepo.get(f.repo);
+    if (!g) {
+      g = { repo: f.repo, matches: [], callers: [], callees: [], mixed: [] };
+      byRepo.set(f.repo, g);
+      out.push(g);
+    }
+    for (const b of f.blocks) {
+      const entry = { f, b };
+      if (b.hop === 0) g.matches.push(entry);
+      else if (b.role === "caller") g.callers.push(entry);
+      else if (b.role === "callee") g.callees.push(entry);
+      else g.mixed.push(entry);
+    }
+  }
+  return out;
+}
+function formatRelated(res, c, pretty) {
+  if (!res.related || res.related.length === 0) return [];
+  const pad = pretty ? "  " : "";
+  const one = (x) => `${x.symbol ?? x.relPath} (${x.repo}/${x.relPath}:${x.startLine})`;
+  return res.related.map(
+    (r) => c.dim(
+      `${pad}related: ${one(r.a)} ${GLYPH.approx} ${one(r.b)} \xB7 ${r.band === "high" ? "strongly related" : "possibly related"}`
+    )
+  );
+}
 function formatFusedPlain(res) {
   const c = plain;
   const blockCount = res.files.reduce((s, f) => s + f.blocks.length, 0);
   const head = [c.dim(res.contract)];
   if (res.degraded) head.push(c.yellow(`[degraded: ${res.degraded}] ${res.hint ?? ""}`));
   head.push(c.dim(summary(res, blockCount)));
-  const sections = res.files.map((f) => {
-    const lines = [c.cyan(`## ${f.repo}/${f.relPath}`)];
-    for (const b of f.blocks) {
+  head.push(...formatRelated(res, c, false));
+  const sections = groupByRepo(res).map((g) => {
+    const lines = [c.cyan(`## ${g.repo}`)];
+    for (const { key, label } of SECTIONS) {
+      const entries = g[key];
+      if (entries.length === 0) continue;
       lines.push("");
-      lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
-      lines.push(c.dim(`${anchor(f, b)} \xB7 ${b.language} ${b.kind} \xB7 ${span(b)} \xB7 ${tier(b)}`));
-      lines.push(...formatVia(b, f, c, false));
-      lines.push(...formatPreviewFields(b, c, false));
-      if (b.body !== void 0) lines.push(numberedFence(b.body, b.language, b.startLine, c));
-      if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
-      lines.push(...formatBlockRefs(b, f, c, false));
+      lines.push(c.bold(`**${label}**`));
+      for (const { f, b } of entries) {
+        lines.push("");
+        lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
+        lines.push(c.dim(`${anchor(f, b)} \xB7 ${b.language} ${b.kind} \xB7 ${span(b)} \xB7 ${tier(b)}`));
+        lines.push(...formatVia(b, f, c, false));
+        lines.push(...formatPreviewFields(b, c, false));
+        if (b.body !== void 0) lines.push(numberedFence(b.body, b.language, b.startLine, c));
+        if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
+        lines.push(...formatBlockRefs(b, f, c, false));
+      }
     }
     return lines.join("\n");
   });
@@ -7847,18 +7967,33 @@ function formatFusedPretty(res) {
     )
   ];
   if (res.degraded) head.push(c.yellow(`${GLYPH.warn} degraded: ${res.degraded} ${res.hint ?? ""}`.trimEnd()));
-  const sections = res.files.map((f) => {
-    const lines = [`${c.dim(GLYPH.arrow)} ${c.cyan(c.bold(f.repo))}${c.dim("/" + f.relPath)}`];
-    for (const b of f.blocks) {
+  head.push(...formatRelated(res, c, true));
+  const sections = groupByRepo(res).map((g) => {
+    const countBits = [
+      `${g.matches.length} ${plural(g.matches.length, "match", "matches")}`,
+      g.callers.length > 0 ? `${g.callers.length} ${plural(g.callers.length, "caller")}` : null,
+      g.callees.length > 0 ? `${g.callees.length} ${plural(g.callees.length, "call")}` : null,
+      g.mixed.length > 0 ? `${g.mixed.length} related` : null
+    ].filter((x) => x !== null);
+    const lines = [
+      `${c.dim(GLYPH.arrow)} ${c.cyan(c.bold(g.repo))}${dot}${c.dim(countBits.join(" \xB7 "))}`
+    ];
+    for (const { key, label } of SECTIONS) {
+      const entries = g[key];
+      if (entries.length === 0) continue;
       lines.push("");
-      lines.push(
-        `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`
-      );
-      lines.push(...formatVia(b, f, c, true));
-      lines.push(...formatPreviewFields(b, c, true));
-      if (b.body !== void 0) lines.push(numberedBody(b.body, b.startLine, c));
-      if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
-      lines.push(...formatBlockRefs(b, f, c, true));
+      lines.push(`  ${c.dim(label.toUpperCase())}`);
+      for (const { f, b } of entries) {
+        lines.push("");
+        lines.push(
+          `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`
+        );
+        lines.push(...formatVia(b, f, c, true));
+        lines.push(...formatPreviewFields(b, c, true));
+        if (b.body !== void 0) lines.push(numberedBody(b.body, b.startLine, c));
+        if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
+        lines.push(...formatBlockRefs(b, f, c, true));
+      }
     }
     return lines.join("\n");
   });
@@ -7924,15 +8059,21 @@ function numberedBody(body, startLine, c) {
   const width = String(startLine + lines.length - 1).length;
   return lines.map((line, i) => `  ${c.dim(`${String(startLine + i).padStart(width)} \u2502`)} ${line}`).join("\n");
 }
-function plural(n, word) {
-  return n === 1 ? word : `${word}s`;
+function plural(n, word, plate) {
+  return n === 1 ? word : plate ?? `${word}s`;
 }
-var FLOWS_CONTRACT;
+var FLOWS_CONTRACT, SECTIONS;
 var init_format = __esm({
   "src/format.ts"() {
     "use strict";
     init_style();
     FLOWS_CONTRACT = "Cross-repo flows: contract tokens (routes/RPCs/GraphQL ops/schema types) declared in one repo and referenced in another. `declares` locations are the schema source itself; `uses` locations are a LEXICAL match \u2014 application code containing the token's static segments, not a proven call site. distinctiveness-style caution applies: a use entry is a proposal to verify, not an established fact.";
+    SECTIONS = [
+      { key: "matches", label: "matches" },
+      { key: "callers", label: "callers \u2014 code that calls these" },
+      { key: "callees", label: "calls \u2014 code these call" },
+      { key: "mixed", label: "related \u2014 mixed call lineage" }
+    ];
   }
 });
 

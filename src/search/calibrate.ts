@@ -50,6 +50,27 @@ export function toPValue(observed: number, sample: number[]): number {
   return 1 - percentileRank(observed, sample);
 }
 
+/**
+ * How many standard deviations `observed` sits above the sample's mean.
+ *
+ * Where `percentileRank` saturates, this keeps resolving. Comparing two hits
+ * from the same query against a random-chunk baseline puts both far past every
+ * sampled value — percentile pins at 1.0 and a genuine counterpart becomes
+ * indistinguishable from a coincidence that merely shares a word. Measured in
+ * sd units the two separate cleanly, and because the scale comes from the
+ * sample itself it does not need retuning per embedding model.
+ *
+ * Returns 0 for a degenerate (empty or zero-variance) sample rather than
+ * dividing by zero — no sample means no evidence, not infinite evidence.
+ */
+export function zScore(observed: number, sample: number[]): number {
+  if (sample.length === 0) return 0;
+  const mean = sample.reduce((s, v) => s + v, 0) / sample.length;
+  const variance = sample.reduce((s, v) => s + (v - mean) ** 2, 0) / sample.length;
+  const sd = Math.sqrt(variance);
+  return sd === 0 ? 0 : (observed - mean) / sd;
+}
+
 export type Band = "high" | "medium" | "low";
 
 export interface BandThresholds {

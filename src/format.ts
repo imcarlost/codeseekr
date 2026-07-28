@@ -1,5 +1,5 @@
 import type { SearchResult, RepoResults } from "./index.js";
-import type { FusedResult, FusedBlock, FusedFileGroup, InspectEntry } from "./search/fused.js";
+import type { FusedResult, FusedBlock, FusedFileGroup, InspectEntry, RelatedRef } from "./search/fused.js";
 import type { Flow, FlowMember } from "./search/flows.js";
 import { style, plain, GLYPH, type Styler } from "./ui/style.js";
 
@@ -153,6 +153,69 @@ function memberLoc(m: FlowMember): string {
   return `${m.repo}/${m.relPath}:${m.line}`;
 }
 
+/** One block plus the file group it lives in — the unit the renderers walk. */
+interface RepoEntry {
+  f: FusedFileGroup;
+  b: FusedBlock;
+}
+
+interface RepoGroup {
+  repo: string;
+  matches: RepoEntry[];
+  callers: RepoEntry[];
+  callees: RepoEntry[];
+  mixed: RepoEntry[];
+}
+
+/**
+ * Regroup the file-grouped payload for rendering: one section per repo (in
+ * rank order of each repo's first appearance), matches split from the
+ * traversed context by the role the engine derived from provenance. Hop
+ * distance stays visible per block via `tier`; the sections carry direction,
+ * which is the part a reader actually acts on.
+ */
+function groupByRepo(res: FusedResult): RepoGroup[] {
+  const byRepo = new Map<string, RepoGroup>();
+  const out: RepoGroup[] = [];
+  for (const f of res.files) {
+    let g = byRepo.get(f.repo);
+    if (!g) {
+      g = { repo: f.repo, matches: [], callers: [], callees: [], mixed: [] };
+      byRepo.set(f.repo, g);
+      out.push(g);
+    }
+    for (const b of f.blocks) {
+      const entry = { f, b };
+      if (b.hop === 0) g.matches.push(entry);
+      else if (b.role === "caller") g.callers.push(entry);
+      else if (b.role === "callee") g.callees.push(entry);
+      else g.mixed.push(entry);
+    }
+  }
+  return out;
+}
+
+const SECTIONS: Array<{ key: keyof Omit<RepoGroup, "repo">; label: string }> = [
+  { key: "matches", label: "matches" },
+  { key: "callers", label: "callers — code that calls these" },
+  { key: "callees", label: "calls — code these call" },
+  { key: "mixed", label: "related — mixed call lineage" },
+];
+
+/** The cross-repo related pairs, one line each. Same wording in both renderings. */
+function formatRelated(res: FusedResult, c: Styler, pretty: boolean): string[] {
+  if (!res.related || res.related.length === 0) return [];
+  const pad = pretty ? "  " : "";
+  const one = (x: RelatedRef) => `${x.symbol ?? x.relPath} (${x.repo}/${x.relPath}:${x.startLine})`;
+  return res.related.map((r) =>
+    c.dim(
+      `${pad}related: ${one(r.a)} ${GLYPH.approx} ${one(r.b)} · ${
+        r.band === "high" ? "strongly related" : "possibly related"
+      }`,
+    ),
+  );
+}
+
 /** Agent/pipe rendering: stable Markdown, the treat-as-Read output contract. */
 function formatFusedPlain(res: FusedResult): string {
   const c = plain;
@@ -160,18 +223,25 @@ function formatFusedPlain(res: FusedResult): string {
   const head: string[] = [c.dim(res.contract)];
   if (res.degraded) head.push(c.yellow(`[degraded: ${res.degraded}] ${res.hint ?? ""}`));
   head.push(c.dim(summary(res, blockCount)));
+  head.push(...formatRelated(res, c, false));
 
-  const sections = res.files.map((f) => {
-    const lines: string[] = [c.cyan(`## ${f.repo}/${f.relPath}`)];
-    for (const b of f.blocks) {
+  const sections = groupByRepo(res).map((g) => {
+    const lines: string[] = [c.cyan(`## ${g.repo}`)];
+    for (const { key, label } of SECTIONS) {
+      const entries = g[key];
+      if (entries.length === 0) continue;
       lines.push("");
-      lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
-      lines.push(c.dim(`${anchor(f, b)} · ${b.language} ${b.kind} · ${span(b)} · ${tier(b)}`));
-      lines.push(...formatVia(b, f, c, false));
-      lines.push(...formatPreviewFields(b, c, false));
-      if (b.body !== undefined) lines.push(numberedFence(b.body, b.language, b.startLine, c));
-      if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
-      lines.push(...formatBlockRefs(b, f, c, false));
+      lines.push(c.bold(`**${label}**`));
+      for (const { f, b } of entries) {
+        lines.push("");
+        lines.push(c.bold(`### ${b.symbol ?? "(top-level)"}`));
+        lines.push(c.dim(`${anchor(f, b)} · ${b.language} ${b.kind} · ${span(b)} · ${tier(b)}`));
+        lines.push(...formatVia(b, f, c, false));
+        lines.push(...formatPreviewFields(b, c, false));
+        if (b.body !== undefined) lines.push(numberedFence(b.body, b.language, b.startLine, c));
+        if (b.truncated) lines.push(c.yellow(`${GLYPH.warn} ${b.truncated.hint}`));
+        lines.push(...formatBlockRefs(b, f, c, false));
+      }
     }
     return lines.join("\n");
   });
@@ -265,24 +335,38 @@ function formatFusedPretty(res: FusedResult): string {
     ),
   ];
   if (res.degraded) head.push(c.yellow(`${GLYPH.warn} degraded: ${res.degraded} ${res.hint ?? ""}`.trimEnd()));
+  head.push(...formatRelated(res, c, true));
 
-  const sections = res.files.map((f) => {
-    // Repo name pops (cyan bold); the path recedes (dim), like the dashboard's
-    // "bold repo · dim rest" header.
-    const lines: string[] = [`${c.dim(GLYPH.arrow)} ${c.cyan(c.bold(f.repo))}${c.dim("/" + f.relPath)}`];
-    for (const b of f.blocks) {
+  const sections = groupByRepo(res).map((g) => {
+    const countBits = [
+      `${g.matches.length} ${plural(g.matches.length, "match", "matches")}`,
+      g.callers.length > 0 ? `${g.callers.length} ${plural(g.callers.length, "caller")}` : null,
+      g.callees.length > 0 ? `${g.callees.length} ${plural(g.callees.length, "call")}` : null,
+      g.mixed.length > 0 ? `${g.mixed.length} related` : null,
+    ].filter((x): x is string => x !== null);
+    const lines: string[] = [
+      `${c.dim(GLYPH.arrow)} ${c.cyan(c.bold(g.repo))}${dot}${c.dim(countBits.join(" · "))}`,
+    ];
+    for (const { key, label } of SECTIONS) {
+      const entries = g[key];
+      if (entries.length === 0) continue;
       lines.push("");
-      // No path here on purpose: the file-group header two lines up already
-      // names repo/relPath, and span() carries the line numbers.
-      lines.push(
-        `  ${c.bold(b.symbol ?? "(top-level)")}${dot}` +
-          `${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`,
-      );
-      lines.push(...formatVia(b, f, c, true));
-      lines.push(...formatPreviewFields(b, c, true));
-      if (b.body !== undefined) lines.push(numberedBody(b.body, b.startLine, c));
-      if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
-      lines.push(...formatBlockRefs(b, f, c, true));
+      lines.push(`  ${c.dim(label.toUpperCase())}`);
+      for (const { f, b } of entries) {
+        lines.push("");
+        // The block names its own file: with repo-level sections there is no
+        // per-file header to lean on anymore.
+        lines.push(
+          `  ${c.bold(b.symbol ?? "(top-level)")}${dot}` +
+            `${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}` +
+            `${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`,
+        );
+        lines.push(...formatVia(b, f, c, true));
+        lines.push(...formatPreviewFields(b, c, true));
+        if (b.body !== undefined) lines.push(numberedBody(b.body, b.startLine, c));
+        if (b.truncated) lines.push(`  ${c.yellow(GLYPH.warn)} ${c.dim(b.truncated.hint)}`);
+        lines.push(...formatBlockRefs(b, f, c, true));
+      }
     }
     return lines.join("\n");
   });
@@ -373,8 +457,8 @@ function numberedBody(body: string, startLine: number, c: Styler): string {
     .join("\n");
 }
 
-function plural(n: number, word: string): string {
-  return n === 1 ? word : `${word}s`;
+function plural(n: number, word: string, plate?: string): string {
+  return n === 1 ? word : (plate ?? `${word}s`);
 }
 
 /** First `n` lines of content, with an elision marker when truncated. */
