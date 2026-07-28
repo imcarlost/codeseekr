@@ -1,7 +1,7 @@
 {
   "name": "codeseekr",
   "description": "Local-first semantic code search for AI agents. Ships an MCP server (AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, native MLX embeddings on Apple Silicon) so Claude can index and search one or many repos in natural language, fully on-device.",
-  "version": "0.13.2",
+  "version": "0.20.0",
   "author": {
     "name": "bcilabs"
   },

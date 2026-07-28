@@ -7,7 +7,7 @@
     {
       "name": "codeseekr",
       "description": "Local-first semantic code search for AI agents. Drives a prebuilt codeseekr CLI (AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, native MLX embeddings) so Claude can index and search one or many repos in natural language, fully on-device. Apple Silicon (macOS) only.",
-      "version": "0.13.2",
+      "version": "0.20.0",
       "author": { "name": "Carlos Martino" },
       "source": ".",
       "category": "code-search",
