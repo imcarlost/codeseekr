@@ -3,10 +3,16 @@ import type { FusedResult } from "@/lib/api";
 import { basename, leafName } from "@/lib/anchors";
 import { cn } from "@/lib/utils";
 
-const NODE_W = 210;
-const NODE_H = 54;
-const COL_GAP = 90;
-const ROW_GAP = 14;
+interface Metrics {
+  nodeW: number;
+  nodeH: number;
+  colGap: number;
+  rowGap: number;
+}
+
+/** Full-width layout, and the compact variant for the results sidebar. */
+const FULL: Metrics = { nodeW: 210, nodeH: 54, colGap: 90, rowGap: 14 };
+const COMPACT: Metrics = { nodeW: 136, nodeH: 40, colGap: 40, rowGap: 10 };
 
 interface Node {
   id: string;
@@ -32,6 +38,8 @@ export interface SubgraphProps {
   result: FusedResult;
   selectedId: string | null;
   onSelect: (id: string) => void;
+  /** Narrow-column variant: smaller nodes, single-line labels. */
+  compact?: boolean;
 }
 
 /** Stable identity for a block, matching the engine's `repo:relPath:startLine`. */
@@ -53,10 +61,11 @@ export function blockId(repo: string, relPath: string, startLine: number): strin
  * Nodes are HTML positioned over an SVG edge layer rather than SVG `<text>`,
  * which buys real text truncation and hover states for free.
  */
-export function Subgraph({ result, selectedId, onSelect }: SubgraphProps) {
+export function Subgraph({ result, selectedId, onSelect, compact = false }: SubgraphProps) {
   const [hovered, setHovered] = useState<string | null>(null);
 
-  const { nodes, edges, width, height } = useMemo(() => buildGraph(result), [result]);
+  const m = compact ? COMPACT : FULL;
+  const { nodes, edges, width, height } = useMemo(() => buildGraph(result, m), [result, m]);
   if (nodes.length === 0) return null;
 
   const active = hovered ?? selectedId;
@@ -89,7 +98,7 @@ export function Subgraph({ result, selectedId, onSelect }: SubgraphProps) {
             return (
               <path
                 key={i}
-                d={edgePath(a, b)}
+                d={edgePath(a, b, m)}
                 fill="none"
                 stroke="currentColor"
                 strokeWidth={lit ? 1.75 : 1}
@@ -111,13 +120,14 @@ export function Subgraph({ result, selectedId, onSelect }: SubgraphProps) {
               onClick={() => onSelect(n.id)}
               onMouseEnter={() => setHovered(n.id)}
               onMouseLeave={() => setHovered(null)}
-              style={{ left: n.x, top: n.y, width: NODE_W, height: NODE_H, borderLeftColor: hopColor(n.hop) }}
+              style={{ left: n.x, top: n.y, width: m.nodeW, height: m.nodeH, borderLeftColor: hopColor(n.hop) }}
               className={cn(
                 "bg-card absolute flex flex-col justify-center gap-0.5 rounded-md border border-l-3 px-2.5 text-left transition-all",
                 "hover:border-foreground/30 hover:shadow-md",
                 selectedId === n.id && "ring-ring/60 ring-2",
                 dim && "opacity-35",
               )}
+              title={compact ? `${n.label} · ${n.file}` : undefined}
             >
               <div className="flex items-center gap-1.5">
                 <span className="truncate font-mono text-xs font-medium">{n.label}</span>
@@ -131,10 +141,12 @@ export function Subgraph({ result, selectedId, onSelect }: SubgraphProps) {
                   </span>
                 )}
               </div>
-              <div className="text-muted-foreground flex items-center gap-1 truncate text-[10px]">
-                <span className="truncate">{n.file}</span>
-                {!n.hasBody && <span className="shrink-0 opacity-70">· outline</span>}
-              </div>
+              {!compact && (
+                <div className="text-muted-foreground flex items-center gap-1 truncate text-[10px]">
+                  <span className="truncate">{n.file}</span>
+                  {!n.hasBody && <span className="shrink-0 opacity-70">· outline</span>}
+                </div>
+              )}
             </button>
           );
         })}
@@ -162,12 +174,12 @@ function hopColor(hop: number): string {
  * (a `calls` edge points from a deeper symbol to the shallower one it invokes),
  * so the exit side is chosen per edge rather than assumed to be the right one.
  */
-function edgePath(a: Node, b: Node): string {
+function edgePath(a: Node, b: Node, m: Metrics): string {
   const forward = b.x >= a.x;
-  const x1 = forward ? a.x + NODE_W : a.x;
-  const x2 = forward ? b.x : b.x + NODE_W;
-  const y1 = a.y + NODE_H / 2;
-  const y2 = b.y + NODE_H / 2;
+  const x1 = forward ? a.x + m.nodeW : a.x;
+  const x2 = forward ? b.x : b.x + m.nodeW;
+  const y1 = a.y + m.nodeH / 2;
+  const y2 = b.y + m.nodeH / 2;
   const dx = Math.max(30, Math.abs(x2 - x1) * 0.5) * (forward ? 1 : -1);
   return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
 }
@@ -178,7 +190,13 @@ function edgePath(a: Node, b: Node): string {
  * up through an index keyed the same way; an edge whose parent fell outside the
  * traversal budget simply doesn't render.
  */
-function buildGraph(result: FusedResult): { nodes: Node[]; edges: Edge[]; width: number; height: number } {
+/** Node and edge counts for a results header, without paying for a layout. */
+export function graphCounts(result: FusedResult): { nodes: number; edges: number } {
+  const { raw, edges } = collectGraph(result);
+  return { nodes: raw.length, edges: edges.length };
+}
+
+function collectGraph(result: FusedResult): { raw: Omit<Node, "col" | "row" | "x" | "y">[]; edges: Edge[] } {
   const raw: Omit<Node, "col" | "row" | "x" | "y">[] = [];
   /** `namePath\0relPath` → node id, for resolving Provenance.from. */
   const bySymbol = new Map<string, string>();
@@ -216,6 +234,15 @@ function buildGraph(result: FusedResult): { nodes: Node[]; edges: Edge[]; width:
     }
   }
 
+  return { raw, edges };
+}
+
+function buildGraph(
+  result: FusedResult,
+  m: Metrics,
+): { nodes: Node[]; edges: Edge[]; width: number; height: number } {
+  const { raw, edges } = collectGraph(result);
+
   // Column by hop, ordered within a column by the order the engine emitted
   // (already best-first), so the strongest symbols sit at the top of each ring.
   const rows = new Map<number, number>();
@@ -226,8 +253,8 @@ function buildGraph(result: FusedResult): { nodes: Node[]; edges: Edge[]; width:
       ...n,
       col: n.hop,
       row,
-      x: n.hop * (NODE_W + COL_GAP),
-      y: row * (NODE_H + ROW_GAP),
+      x: n.hop * (m.nodeW + m.colGap),
+      y: row * (m.nodeH + m.rowGap),
     };
   });
 
@@ -236,7 +263,7 @@ function buildGraph(result: FusedResult): { nodes: Node[]; edges: Edge[]; width:
   return {
     nodes,
     edges,
-    width: cols * NODE_W + (cols - 1) * COL_GAP,
-    height: maxRows * NODE_H + (maxRows - 1) * ROW_GAP,
+    width: cols * m.nodeW + (cols - 1) * m.colGap,
+    height: maxRows * m.nodeH + (maxRows - 1) * m.rowGap,
   };
 }

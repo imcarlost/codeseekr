@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Loader2, Search, TriangleAlert } from "lucide-react";
-import { api, type FusedResult, type RepoRow } from "@/lib/api";
+import { Braces, CircleCheck, Loader2, Search, TriangleAlert } from "lucide-react";
+import { api, type FlowsResponse, type FusedBlock, type FusedResult, type RepoRow } from "@/lib/api";
 import type { Anchor } from "@/lib/anchors";
-import { dirname, basename } from "@/lib/anchors";
 import { useAsync } from "@/lib/useAsync";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,9 +10,11 @@ import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Subgraph, blockId } from "@/components/Subgraph";
-import { BlockCard } from "@/components/BlockCard";
+import { Subgraph, blockId, graphCounts } from "@/components/Subgraph";
+import { ResultRow } from "@/components/ResultRow";
 import { ScopeSelect } from "@/components/ScopeSelect";
+import { FlowCard } from "@/components/FlowCard";
+import { AgentOutputCard, copyResultJson } from "@/components/AgentOutputCard";
 
 export interface SearchViewProps {
   repos: RepoRow[] | null;
@@ -34,6 +35,28 @@ interface Query {
 
 const INITIAL: Query = { q: "", depth: 2, limit: 5, mode: "hybrid", full: false };
 
+/** Ranked rows shown before the "+N more results" affordance. */
+const VISIBLE = 5;
+
+const MODE_LABEL: Record<Query["mode"], string> = {
+  hybrid: "Hybrid search",
+  semantic: "Semantic only",
+  keyword: "Keyword only",
+};
+const MODE_SUB: Record<Query["mode"], string> = {
+  hybrid: "Semantic + BM25",
+  semantic: "Dense retrieval",
+  keyword: "BM25",
+};
+
+interface Row {
+  block: FusedBlock;
+  repo: string;
+  relPath: string;
+  absPath: string;
+  id: string;
+}
+
 export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewProps) {
   const [draft, setDraft] = useState<Query>(() => ({ ...INITIAL, ...readHash() }));
   const [committed, setCommitted] = useState<Query | null>(() => {
@@ -41,6 +64,8 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
     return fromHash.q ? { ...INITIAL, ...fromHash } : null;
   });
   const [selected, setSelected] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [showAll, setShowAll] = useState(false);
 
   // Searches are expensive (model load, graph walk), so they are explicitly
   // submitted rather than debounced off the input — and the committed query
@@ -49,12 +74,20 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
     if (committed) writeHash(committed, scope);
   }, [committed, scope]);
 
-  // Scope is a dependency of the search, not of the form: narrowing the sidebar
-  // re-runs the committed query against the new scope rather than leaving
-  // results on screen that no longer match what the sidebar says is selected.
-  const { data, error, loading } = useAsync<FusedResult>(
+  // Scope is a dependency of the search, not of the form: narrowing the scope
+  // re-runs the committed query against the new selection rather than leaving
+  // results on screen that no longer match what the dropdown says is selected.
+  const { data, error, loading, elapsedMs } = useAsync<FusedResult>(
     (signal) => api.search({ ...committed!, repos: scope }, signal),
     [committed, scope.join(",")],
+    { skip: !committed },
+  );
+
+  // Flows are query-independent contract bridges, so they refetch on scope
+  // changes only — which also keeps their per-call lexical scans bounded.
+  const { data: flowsData } = useAsync<FlowsResponse>(
+    (signal) => api.flows(scope.length ? scope : undefined, 8, signal),
+    [scope.join(",")],
     { skip: !committed },
   );
 
@@ -63,19 +96,68 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
     if (draft.q.trim()) setCommitted({ ...draft, q: draft.q.trim() });
   };
 
-  const blockCount = useMemo(
-    () => data?.files.reduce((n, f) => n + f.blocks.length, 0) ?? 0,
-    [data],
-  );
+  // One ranked list rather than file groups: hop first (seeds before context),
+  // then score, which the engine only makes comparable within a hop tier.
+  const rows = useMemo<Row[]>(() => {
+    if (!data) return [];
+    const flat = data.files.flatMap((f) =>
+      f.blocks.map((block) => ({
+        block,
+        repo: f.repo,
+        relPath: f.relPath,
+        absPath: f.absPath,
+        id: blockId(f.repo, f.relPath, block.startLine),
+      })),
+    );
+    flat.sort((a, b) => a.block.hop - b.block.hop || b.block.score - a.block.score);
+    return flat;
+  }, [data]);
+
+  // Each new result starts with the top hit open and the tail collapsed.
+  useEffect(() => {
+    setExpanded(new Set(rows.length > 0 ? [rows[0].id] : []));
+    setShowAll(false);
+    setSelected(null);
+  }, [rows]);
+
+  const counts = useMemo(() => (data ? graphCounts(data) : { nodes: 0, edges: 0 }), [data]);
+
+  const flows = useMemo(() => {
+    const all = flowsData?.flows ?? [];
+    if (all.length === 0) return [];
+    // Bridges touching the current result surface first, the rest capped.
+    const inResults = new Set(data?.files.map((f) => `${f.repo}:${f.relPath}`) ?? []);
+    const touches = (f: FlowsResponse["flows"][number]) =>
+      [...f.declares, ...f.uses].some((m) => inResults.has(`${m.repo}:${m.relPath}`));
+    const related = all.filter(touches);
+    const other = all.filter((f) => !related.includes(f)).slice(0, 3);
+    return [...related, ...other];
+  }, [flowsData, data]);
+
+  const setRowOpen = (id: string, open: boolean) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
 
   const onSelectNode = (id: string) => {
     setSelected(id);
-    document.getElementById(`block-${id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setExpanded((prev) => new Set(prev).add(id));
+    if (!showAll && rows.findIndex((r) => r.id === id) >= VISIBLE) setShowAll(true);
+    // The row may not be mounted until the state above lands.
+    requestAnimationFrame(() =>
+      document.getElementById(`block-${id}`)?.scrollIntoView({ behavior: "smooth", block: "center" }),
+    );
   };
 
+  const visible = showAll ? rows : rows.slice(0, VISIBLE);
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <form onSubmit={submit} className="space-y-3">
+        <h1 className="text-base font-semibold tracking-tight">Semantic search across your code</h1>
         <div className="flex gap-2">
           <div className="relative flex-1">
             <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
@@ -83,64 +165,80 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
               value={draft.q}
               onChange={(e) => setDraft({ ...draft, q: e.target.value })}
               placeholder="Ask one question in prose — “how does PIN blocking work”"
-              className="h-11 pl-9"
+              className="h-12 pl-9 text-sm"
               autoFocus
             />
           </div>
-          <Button type="submit" className="h-11 px-6" disabled={!draft.q.trim() || loading}>
+          <Button type="submit" className="h-12 px-6" disabled={!draft.q.trim() || loading}>
             {loading ? <Loader2 className="size-4 animate-spin" /> : "Search"}
           </Button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <ScopeSelect repos={repos} selected={scope} onChange={onScopeChange} />
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+          <LabeledControl label="Scope">
+            <ScopeSelect repos={repos} selected={scope} onChange={onScopeChange} />
+          </LabeledControl>
 
-          <Select
-            value={String(draft.depth)}
-            onValueChange={(v) => setDraft({ ...draft, depth: Number(v) })}
-          >
-            <SelectTrigger className="w-[140px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="0">No traversal</SelectItem>
-              <SelectItem value="1">Depth 1</SelectItem>
-              <SelectItem value="2">Depth 2</SelectItem>
-              <SelectItem value="3">Depth 3 · blast radius</SelectItem>
-            </SelectContent>
-          </Select>
+          <LabeledControl label="Mode">
+            <Select
+              value={draft.mode}
+              onValueChange={(v) => setDraft({ ...draft, mode: v as Query["mode"] })}
+            >
+              <SelectTrigger className="min-w-[170px]">
+                <span className="flex flex-col items-start leading-tight">
+                  <span className="text-xs font-medium">{MODE_LABEL[draft.mode]}</span>
+                  <span className="text-muted-foreground text-[10px]">{MODE_SUB[draft.mode]}</span>
+                </span>
+              </SelectTrigger>
+              <SelectContent>
+                {(Object.keys(MODE_LABEL) as Query["mode"][]).map((mode) => (
+                  <SelectItem key={mode} value={mode}>
+                    <span className="flex flex-col items-start leading-tight">
+                      <span>{MODE_LABEL[mode]}</span>
+                      <span className="text-muted-foreground text-[10px]">{MODE_SUB[mode]}</span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </LabeledControl>
 
-          <Select
-            value={draft.mode}
-            onValueChange={(v) => setDraft({ ...draft, mode: v as Query["mode"] })}
-          >
-            <SelectTrigger className="w-[150px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="hybrid">Hybrid</SelectItem>
-              <SelectItem value="semantic">Semantic only</SelectItem>
-              <SelectItem value="keyword">Keyword only</SelectItem>
-            </SelectContent>
-          </Select>
+          <LabeledControl label="Max depth">
+            <Select
+              value={String(draft.depth)}
+              onValueChange={(v) => setDraft({ ...draft, depth: Number(v) })}
+            >
+              <SelectTrigger className="w-[150px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="0">No traversal</SelectItem>
+                <SelectItem value="1">1 level</SelectItem>
+                <SelectItem value="2">2 levels</SelectItem>
+                <SelectItem value="3">3 levels · blast radius</SelectItem>
+              </SelectContent>
+            </Select>
+          </LabeledControl>
 
-          <Select
-            value={String(draft.limit)}
-            onValueChange={(v) => setDraft({ ...draft, limit: Number(v) })}
-          >
-            <SelectTrigger className="w-[120px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {[3, 5, 8, 12, 20].map((n) => (
-                <SelectItem key={n} value={String(n)}>
-                  {n} seeds
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <LabeledControl label="Seeds">
+            <Select
+              value={String(draft.limit)}
+              onValueChange={(v) => setDraft({ ...draft, limit: Number(v) })}
+            >
+              <SelectTrigger className="w-[90px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {[3, 5, 8, 12, 20].map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {n}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </LabeledControl>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 self-end pb-2">
             <Switch
               id="full"
               checked={draft.full}
@@ -177,14 +275,14 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
         </div>
       )}
 
-      {!loading && data && data.files.length === 0 && (
+      {!loading && data && rows.length === 0 && (
         <div className="text-muted-foreground rounded-lg border border-dashed py-16 text-center text-sm">
           Nothing matched “{committed?.q}”.
         </div>
       )}
 
-      {!loading && data && data.files.length > 0 && (
-        <div className="space-y-6">
+      {!loading && data && rows.length > 0 && (
+        <div className="space-y-4">
           {data.degraded === "keyword-only" && (
             <Alert>
               <TriangleAlert className="size-4" />
@@ -195,49 +293,60 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
             </Alert>
           )}
 
-          <div className="bg-card rounded-lg border p-4">
-            <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-sm font-medium">Assembled subgraph</h2>
-              <p className="text-muted-foreground text-xs">
-                {blockCount} symbol{blockCount === 1 ? "" : "s"} · {data.seeds} seed
-                {data.seeds === 1 ? "" : "s"} · depth {data.depth}
-              </p>
-            </div>
-            <Subgraph result={data} selectedId={selected} onSelect={onSelectNode} />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="flex items-center gap-1.5 text-xs">
+              <CircleCheck className="size-3.5 text-(--hop-0)" />
+              Found {rows.length} result{rows.length === 1 ? "" : "s"}
+              {elapsedMs !== null && <span className="text-muted-foreground">in {elapsedMs}ms</span>}
+            </p>
+            <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs" onClick={() => copyResultJson(data)}>
+              <Braces className="size-3" />
+              Export structured result
+            </Button>
           </div>
 
-          <div className="space-y-6">
-            {data.files.map((file) => (
-              <section key={`${file.repo}:${file.relPath}`} className="space-y-2">
-                <button
-                  onClick={() => onOpen({ repo: file.repo, relPath: file.relPath, line: 1 })}
-                  className="text-muted-foreground hover:text-foreground group flex items-baseline gap-2 font-mono text-xs transition-colors"
-                >
-                  <span className="opacity-60">{file.repo}</span>
-                  <span>/</span>
-                  <span>
-                    <span className="opacity-60">{dirname(file.relPath)}</span>
-                    <span className="group-hover:underline">{basename(file.relPath)}</span>
-                  </span>
-                </button>
-                <div className="space-y-3">
-                  {file.blocks.map((block) => {
-                    const id = blockId(file.repo, file.relPath, block.startLine);
-                    return (
-                      <BlockCard
-                        key={id}
-                        id={id}
-                        block={block}
-                        repo={file.repo}
-                        relPath={file.relPath}
-                        selected={selected === id}
-                        onOpen={onOpen}
-                      />
-                    );
-                  })}
+          <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_330px]">
+            <div className="space-y-3">
+              {visible.map((row, i) => (
+                <ResultRow
+                  key={row.id}
+                  rank={i + 1}
+                  block={row.block}
+                  repo={row.repo}
+                  relPath={row.relPath}
+                  absPath={row.absPath}
+                  id={row.id}
+                  open={expanded.has(row.id)}
+                  onOpenChange={(open) => setRowOpen(row.id, open)}
+                  selected={selected === row.id}
+                  onOpen={onOpen}
+                />
+              ))}
+              {!showAll && rows.length > VISIBLE && (
+                <Button variant="outline" className="w-full" onClick={() => setShowAll(true)}>
+                  + {rows.length - VISIBLE} more result{rows.length - VISIBLE === 1 ? "" : "s"}
+                </Button>
+              )}
+            </div>
+
+            <div className="space-y-4 lg:sticky lg:top-[calc(var(--header-h)+1rem)]">
+              <div className="bg-card rounded-lg border p-4">
+                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-sm font-medium">Assembled subgraph</h2>
+                  <p className="text-muted-foreground text-xs">
+                    {counts.nodes} node{counts.nodes === 1 ? "" : "s"} · {counts.edges} edge
+                    {counts.edges === 1 ? "" : "s"}
+                  </p>
                 </div>
-              </section>
-            ))}
+                <Subgraph result={data} selectedId={selected} onSelect={onSelectNode} compact />
+              </div>
+
+              {flows.map((flow) => (
+                <FlowCard key={flow.handle} flow={flow} onOpen={onOpen} />
+              ))}
+
+              <AgentOutputCard data={data} />
+            </div>
           </div>
         </div>
       )}
@@ -245,11 +354,20 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
   );
 }
 
+function LabeledControl({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-muted-foreground text-xs">{label}</span>
+      {children}
+    </div>
+  );
+}
+
 /**
  * Persist the committed query in the location hash so results survive a reload.
- * Scope rides along even though it is owned by the sidebar — a link that
- * reproduces the query but not the repos it ran against reproduces a different
- * result. App reads it back on mount.
+ * Scope rides along even though it is owned by App — a link that reproduces the
+ * query but not the repos it ran against reproduces a different result. App
+ * reads it back on mount.
  */
 function writeHash(q: Query, scope: string[]): void {
   const p = new URLSearchParams({ q: q.q });
