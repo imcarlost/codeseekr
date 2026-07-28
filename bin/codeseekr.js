@@ -7852,7 +7852,7 @@ function formatFusedPretty(res) {
     for (const b of f.blocks) {
       lines.push("");
       lines.push(
-        `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`
+        `  ${c.bold(b.symbol ?? "(top-level)")}${dot}${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`
       );
       lines.push(...formatVia(b, f, c, true));
       lines.push(...formatPreviewFields(b, c, true));
@@ -7868,7 +7868,7 @@ function formatPreviewFields(b, c, pretty) {
   const lines = [];
   const pad = pretty ? "  " : "";
   if (b.evidence && b.evidence.length > 0) lines.push(c.dim(`${pad}evidence: ${b.evidence.join(", ")}`));
-  if (b.preview !== void 0) lines.push(c.dim(`${pad}${b.preview}`));
+  if (!pretty && b.preview !== void 0) lines.push(c.dim(`${pad}${b.preview}`));
   if (b.handle) lines.push(c.dim(`${pad}handle: ${b.handle}`));
   return lines;
 }
@@ -25183,7 +25183,7 @@ program2.command("index").description("Index one or more repositories. Increment
     if (runtimeMissing && !opts.structuralOnly) process.exitCode = 20;
   }
 });
-program2.command("search").description("Graph-assembled search: the symbols that match, expanded over the call graph into one connected subgraph ranked by convergence. Top hits carry source; the rest carry anchors. Add --full for source everywhere.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "retrieval seeds to grow the subgraph from", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-d, --depth <n>", "call-graph hops expanded from each seed (0 = pure retrieval)", (v) => parseInt(v, 10)).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--full", "attach verbatim source to every block in the subgraph and lift the caller/callee/definition caps (default: source on the top-ranked few, anchors and call graph on the rest; bodies truncate at the configured cap with a continuation hint)").option("--preview", "no source, no call-graph refs \u2014 location, distinctiveness band, evidence, a signature/short span, and a handle per match. Follow up on specific ones with `codeseekr inspect <handles...>`").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses traversal)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
+program2.command("search").description("Ranked preview of the symbols that match: location, distinctiveness band, evidence, and a handle per match. Follow up on specific ones with `codeseekr inspect <handles...>`, or add --full for the assembled call subgraph with source everywhere.").argument("<query...>", "natural-language or keyword query").option("-k, --limit <n>", "retrieval seeds to grow the subgraph from", (v) => parseInt(v, 10), 5).option("-r, --repo <names...>", "restrict to these repo names").option("-d, --depth <n>", "call-graph hops expanded from each seed (0 = pure retrieval)", (v) => parseInt(v, 10)).option("-m, --mode <mode>", "retriever: hybrid (default) | semantic (dense only) | keyword (BM25 only, no model load)", "hybrid").option("--full", "assembled subgraph instead of the preview: verbatim source on every block, callers/callees/tests attached, caps lifted (bodies truncate at the configured cap with a continuation hint)").option("--debug", "emit raw ranked chunk objects including internal ranking fields (bypasses traversal)").option("--no-refresh", "skip the automatic incremental index refresh before searching").action(async (queryParts, opts) => {
   const seekr = makeCodeseekr();
   try {
     const mode = opts.mode;
@@ -25210,14 +25210,12 @@ program2.command("search").description("Graph-assembled search: the symbols that
       console.log(JSON.stringify(results, null, 2));
       return;
     }
-    if (opts.full && opts.preview) fail("--full and --preview are mutually exclusive");
     const fused = await seekr.searchFused(primaryQuery, {
       limit: opts.limit,
       repos: opts.repo,
       mode,
       ...opts.depth !== void 0 && Number.isFinite(opts.depth) ? { depth: opts.depth } : {},
-      ...opts.full ? { full: true } : {},
-      ...opts.preview ? { detail: "preview" } : {}
+      ...opts.full ? { full: true } : { detail: "preview" }
     });
     console.log(formatFused(fused, { color: supportsColor(process.stdout) }));
   } catch (err) {
@@ -25226,7 +25224,7 @@ program2.command("search").description("Graph-assembled search: the symbols that
     seekr.close();
   }
 });
-program2.command("inspect").description("Batched follow-up on handles from `search --preview` (or any full block's own handle): resolves each independently and returns the full block (source + 1-hop graph) that `search` would have shown for it. A handle that no longer resolves doesn't fail the batch \u2014 it just comes back as its own status (moved/changed/gone).").argument("<handles...>", "handle strings, as printed by search --preview").option("--full", "lift the caller/callee/definition caps on every returned block").action(async (handles, opts) => {
+program2.command("inspect").description("Batched follow-up on handles from `search` (or any full block's own handle): resolves each independently and returns the full block (source + 1-hop graph) for it. A handle that no longer resolves doesn't fail the batch \u2014 it just comes back as its own status (moved/changed/gone).").argument("<handles...>", "handle strings, as printed by search").option("--full", "lift the caller/callee/definition caps on every returned block").action(async (handles, opts) => {
   const seekr = makeCodeseekr();
   try {
     const entries = seekr.inspect(handles, { full: opts.full });

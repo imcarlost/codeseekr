@@ -272,10 +272,11 @@ function formatFusedPretty(res: FusedResult): string {
     const lines: string[] = [`${c.dim(GLYPH.arrow)} ${c.cyan(c.bold(f.repo))}${c.dim("/" + f.relPath)}`];
     for (const b of f.blocks) {
       lines.push("");
+      // No path here on purpose: the file-group header two lines up already
+      // names repo/relPath, and span() carries the line numbers.
       lines.push(
         `  ${c.bold(b.symbol ?? "(top-level)")}${dot}` +
-          `${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(`${f.relPath}:${b.startLine}`)}` +
-          `${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`,
+          `${c.dim(`${b.language} ${b.kind}`)}${dot}${c.dim(span(b))}${dot}${c.dim(tier(b))}`,
       );
       lines.push(...formatVia(b, f, c, true));
       lines.push(...formatPreviewFields(b, c, true));
@@ -288,12 +289,18 @@ function formatFusedPretty(res: FusedResult): string {
   return [head.join("\n"), ...sections].join("\n\n");
 }
 
-/** Preview-mode-only fields: which retriever(s) surfaced a seed, its short span/signature, and its follow-up handle. */
+/**
+ * Preview-mode-only fields: which retriever(s) surfaced a seed, its short
+ * span/signature, and its follow-up handle. The signature snippet is a piped
+ * contract field (agents scan it before spending an inspect); the pretty TTY
+ * view drops it — a human previewing wants a scannable list, and the snippet
+ * reads as source they'd then wrongly trust.
+ */
 function formatPreviewFields(b: FusedBlock, c: Styler, pretty: boolean): string[] {
   const lines: string[] = [];
   const pad = pretty ? "  " : "";
   if (b.evidence && b.evidence.length > 0) lines.push(c.dim(`${pad}evidence: ${b.evidence.join(", ")}`));
-  if (b.preview !== undefined) lines.push(c.dim(`${pad}${b.preview}`));
+  if (!pretty && b.preview !== undefined) lines.push(c.dim(`${pad}${b.preview}`));
   if (b.handle) lines.push(c.dim(`${pad}handle: ${b.handle}`));
   return lines;
 }
