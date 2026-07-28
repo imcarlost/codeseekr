@@ -1194,33 +1194,38 @@ export class Store {
    */
   findChunksContainingAll(needles: string[], opts: { repoIds?: number[]; limit: number }): StoredChunk[] {
     if (needles.length === 0) return [];
-    const tokens = needles
-      .map((n) => {
-        const matches = n.match(/[\p{L}\p{N}_]{2,}/gu) ?? [];
-        return matches.sort((a, b) => b.length - a.length)[0];
-      })
-      .filter((t): t is string => Boolean(t));
+    // Every alphanumeric run of each needle, not just its longest: FTS is the
+    // only selective filter here, and "credits-home" reduced to `credits`
+    // alone matches hundreds of chunks where `credits AND home` matches a
+    // handful. Deduped, since needles routinely share words.
+    const tokens = [
+      ...new Set(needles.flatMap((n) => n.match(/[\p{L}\p{N}_]{2,}/gu) ?? [])),
+    ];
     if (tokens.length === 0) return [];
 
     const match = tokens.map((t) => `"${t}"*`).join(" AND ");
     const scopeClause = opts.repoIds && opts.repoIds.length ? ` AND c.repo_id IN (${opts.repoIds.map(() => "?").join(",")})` : "";
+    // The exact-substring test runs in SQL rather than over the fetched rows,
+    // so LIMIT applies to rows that actually matched. Filtering afterwards
+    // meant a capped, unordered candidate scan decided the answer: a needle
+    // present in the index returned nothing whenever its chunk fell outside
+    // the first N rows FTS happened to hand back. `instr` (not LIKE) keeps the
+    // original case-sensitive `includes` semantics and needs no escaping.
+    const instrClause = needles.map(() => ` AND instr(c.content, ?) > 0`).join("");
     let rows: any[];
     try {
       rows = this.db
         .prepare(
           `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM fts_chunks f
            JOIN chunks c ON c.id = f.rowid JOIN repos r ON r.id = c.repo_id
-           WHERE fts_chunks MATCH ?${scopeClause}
+           WHERE fts_chunks MATCH ?${instrClause}${scopeClause}
            LIMIT ?`,
         )
-        .all(match, ...(opts.repoIds ?? []), Math.max(opts.limit * 5, 100)) as any[];
+        .all(match, ...needles, ...(opts.repoIds ?? []), opts.limit) as any[];
     } catch {
       return []; // malformed FTS expression after sanitization — treat as no matches
     }
-    return rows
-      .filter((r) => needles.every((n) => (r.content as string).includes(n)))
-      .slice(0, opts.limit)
-      .map((row) => this.rowToStoredChunk(row));
+    return rows.map((row) => this.rowToStoredChunk(row));
   }
 
   stats(): {

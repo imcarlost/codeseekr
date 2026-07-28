@@ -112,6 +112,85 @@ test("assembleFlows scopes to the given repo names", async () => {
   }
 });
 
+test("an authorizer scope map bridges to the client that calls the route", async () => {
+  // The real shape this was built for: an API-gateway authorizer enumerates
+  // its routes in a scope map, and a mobile client calls one of them. Neither
+  // repo has an OpenAPI spec, so before scope maps were a contract source this
+  // pairing was invisible to flows and fell back to embedding similarity
+  // between a config file and application code — which does not clear the bar.
+  const authorizer = tmpRepo({
+    "src/scopes/credits-domain.json": `{
+  "GET:/mobile/credits-home/{version}/eligibility": "cash.out",
+  "GET:/mobile/credits-home/{version}/offers": "cash.out"
+}
+`,
+  });
+  const client = tmpRepo({
+    "HomeRepository.ts": `export class HomeRepository {
+  getEligibility(version: string) {
+    return this.http.get("/mobile/credits-home/" + version + "/eligibility");
+  }
+}
+`,
+  });
+  const { store, indexer } = harness();
+  try {
+    await indexer.indexRepo(authorizer, "authorizer", undefined, { embed: false });
+    await indexer.indexRepo(client, "client", undefined, { embed: false });
+
+    const flows = assembleFlows(store);
+    const eligibility = flows.find((f) => f.handle === "GET /mobile/credits-home/{}/eligibility");
+    assert.ok(eligibility, `expected the eligibility bridge, got ${flows.map((f) => f.handle).join(", ")}`);
+    assert.deepEqual(eligibility.repos, ["authorizer", "client"]);
+    assert.equal(eligibility.declares[0].repo, "authorizer");
+    assert.equal(eligibility.declares[0].relPath, "src/scopes/credits-domain.json");
+    assert.equal(eligibility.uses[0].repo, "client");
+
+    // The unreferenced sibling route stays single-repo, so it is not a flow.
+    assert.equal(flows.some((f) => f.handle === "GET /mobile/credits-home/{}/offers"), false);
+  } finally {
+    store.close();
+  }
+});
+
+test("a needle survives a crowded candidate pool (no truncation before the substring test)", async () => {
+  // The bug this guards: the exact-substring test used to run over a capped,
+  // unordered slice of FTS candidates, so a needle that IS in the index
+  // returned nothing whenever its chunk fell outside the first N rows. It only
+  // shows up at scale — a two-file fixture never fills the cap — which is why
+  // the flows tests above stayed green while real multi-repo indexes silently
+  // lost the `uses` side of every hyphenated route.
+  const decoys: Record<string, string> = {};
+  for (let i = 0; i < 140; i++) {
+    decoys[`decoy${i}.ts`] = `export function credits${i}() {\n  return "credits balance ${i} for the account";\n}\n`;
+  }
+  decoys["scopes.json"] = `{\n  "GET:/mobile/credits-home/{version}/eligibility": "cash.out"\n}\n`;
+
+  const repo = tmpRepo(decoys);
+  const { store, indexer } = harness();
+  try {
+    await indexer.indexRepo(repo, "api", undefined, { embed: false });
+
+    // "credits" alone matches every decoy; only scopes.json has "credits-home".
+    const crowd = store.findChunksContainingAll(["credits"], { limit: 20 });
+    assert.ok(crowd.length > 0, "the crowd exists");
+
+    const hits = store.findChunksContainingAll(["credits-home"], { limit: 20 });
+    assert.equal(hits.length, 1, "the needle is found despite the crowd");
+    assert.equal(hits[0].relPath, "scopes.json");
+
+    // Multi-segment needles (what needlesFor emits for a real route) too.
+    const multi = store.findChunksContainingAll(["/mobile/credits-home/", "/eligibility"], { limit: 20 });
+    assert.equal(multi.length, 1);
+    assert.equal(multi[0].relPath, "scopes.json");
+
+    // A needle that is genuinely absent still returns nothing.
+    assert.deepEqual(store.findChunksContainingAll(["credits-elsewhere"], { limit: 20 }), []);
+  } finally {
+    store.close();
+  }
+});
+
 test("ranking: a route referenced from two client repos outranks one referenced from only one", async () => {
   const server = tmpRepo({
     "openapi.yaml": `openapi: 3.0.0\npaths:\n  /users/{id}:\n    get:\n      summary: get\n  /orders/{id}:\n    get:\n      summary: get\n`,

@@ -4075,25 +4075,25 @@ var init_store = __esm({
        */
       findChunksContainingAll(needles, opts) {
         if (needles.length === 0) return [];
-        const tokens = needles.map((n) => {
-          const matches = n.match(/[\p{L}\p{N}_]{2,}/gu) ?? [];
-          return matches.sort((a, b) => b.length - a.length)[0];
-        }).filter((t) => Boolean(t));
+        const tokens = [
+          ...new Set(needles.flatMap((n) => n.match(/[\p{L}\p{N}_]{2,}/gu) ?? []))
+        ];
         if (tokens.length === 0) return [];
         const match = tokens.map((t) => `"${t}"*`).join(" AND ");
         const scopeClause = opts.repoIds && opts.repoIds.length ? ` AND c.repo_id IN (${opts.repoIds.map(() => "?").join(",")})` : "";
+        const instrClause = needles.map(() => ` AND instr(c.content, ?) > 0`).join("");
         let rows;
         try {
           rows = this.db.prepare(
             `SELECT c.*, r.name AS repo_name, r.path AS repo_path FROM fts_chunks f
            JOIN chunks c ON c.id = f.rowid JOIN repos r ON r.id = c.repo_id
-           WHERE fts_chunks MATCH ?${scopeClause}
+           WHERE fts_chunks MATCH ?${instrClause}${scopeClause}
            LIMIT ?`
-          ).all(match, ...opts.repoIds ?? [], Math.max(opts.limit * 5, 100));
+          ).all(match, ...needles, ...opts.repoIds ?? [], opts.limit);
         } catch {
           return [];
         }
-        return rows.filter((r) => needles.every((n) => r.content.includes(n))).slice(0, opts.limit).map((row) => this.rowToStoredChunk(row));
+        return rows.map((row) => this.rowToStoredChunk(row));
       }
       stats() {
         const count = (t) => this.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n;
@@ -5330,6 +5330,31 @@ function countChar(line, ch) {
   for (const c of line) if (c === ch) n++;
   return n;
 }
+function extractRouteScopeMapEdges(source) {
+  let parsed;
+  try {
+    parsed = JSON.parse(source);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+  const entries = Object.entries(parsed);
+  if (entries.length === 0) return [];
+  const routes = entries.filter(([k, v]) => typeof v === "string" && SCOPE_ROUTE_KEY.test(k));
+  if (routes.length === 0 || routes.length < entries.length * SCOPE_MAP_PURITY) return [];
+  const lines = source.split("\n");
+  return routes.map(([key]) => {
+    const [, method, path13] = SCOPE_ROUTE_KEY.exec(key);
+    const idx = lines.findIndex((l) => l.includes(`"${key}"`));
+    return {
+      line: idx >= 0 ? idx + 1 : 1,
+      kind: "http_route",
+      direction: "declares",
+      token: `${method} ${path13}`,
+      confidence: DECLARED_CONFIDENCE
+    };
+  });
+}
 async function extractContractEdges(ext, source) {
   try {
     switch (ext.toLowerCase()) {
@@ -5341,8 +5366,10 @@ async function extractContractEdges(ext, source) {
       case ".yaml":
       case ".yml":
         return extractOpenApiYamlEdges(source);
-      case ".json":
-        return extractOpenApiJsonEdges(source);
+      case ".json": {
+        const openapi = await extractOpenApiJsonEdges(source);
+        return openapi.length > 0 ? openapi : extractRouteScopeMapEdges(source);
+      }
       default:
         return [];
     }
@@ -5350,13 +5377,15 @@ async function extractContractEdges(ext, source) {
     return [];
   }
 }
-var DECLARED_CONFIDENCE, ROOT_OPERATION_TYPES;
+var DECLARED_CONFIDENCE, ROOT_OPERATION_TYPES, SCOPE_ROUTE_KEY, SCOPE_MAP_PURITY;
 var init_contracts = __esm({
   "src/chunking/contracts.ts"() {
     "use strict";
     init_openapi();
     DECLARED_CONFIDENCE = 1;
     ROOT_OPERATION_TYPES = /* @__PURE__ */ new Set(["Query", "Mutation", "Subscription"]);
+    SCOPE_ROUTE_KEY = /^([A-Z]+):(\/\S*)$/;
+    SCOPE_MAP_PURITY = 0.8;
   }
 });
 
@@ -7369,7 +7398,7 @@ var init_flows = __esm({
     "use strict";
     USES_CONFIDENCE = 0.4;
     USES_FETCH_LIMIT = 20;
-    DEFAULT_TOKEN_BUDGET = 50;
+    DEFAULT_TOKEN_BUDGET = 500;
   }
 });
 
@@ -8515,7 +8544,13 @@ var init_api = __esm({
         return {
           flows: this.seekr.flows({
             repos: listParam(params, "repo"),
-            limit: intParam(params, "limit", 20, 1, 50)
+            // The ceiling is generous because `limit` only slices an
+            // already-assembled list: the scan costs the same whether the caller
+            // keeps 8 rows or 200. Ranking is repo-breadth-dominant, so among the
+            // many two-repo bridges of a large index the top few are close to
+            // arbitrary — a client that wants the bridges touching a specific
+            // result set has to be given enough rows to find them in.
+            limit: intParam(params, "limit", 20, 1, 200)
           })
         };
       }
