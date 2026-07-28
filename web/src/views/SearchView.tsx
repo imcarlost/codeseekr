@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import { CircleCheck, CircleHelp, Loader2, Search, TriangleAlert } from "lucide-react";
-import { api, type FlowsResponse, type FusedBlock, type FusedResult } from "@/lib/api";
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  CircleCheck,
+  CircleHelp,
+  Loader2,
+  Search,
+  Target,
+  TriangleAlert,
+  Waypoints,
+} from "lucide-react";
+import { api, type FlowsResponse, type FusedBlock, type FusedResult, type RelatedRef } from "@/lib/api";
 import type { Anchor } from "@/lib/anchors";
 import { useAsync } from "@/lib/useAsync";
 import { Button } from "@/components/ui/button";
@@ -14,6 +24,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Subgraph, blockId, graphCounts } from "@/components/Subgraph";
 import { ResultRow } from "@/components/ResultRow";
 import { FlowCard } from "@/components/FlowCard";
+import { RelatedCard } from "@/components/RelatedCard";
 
 export interface SearchViewProps {
   /** Repo scope from the sidebar; empty means every registered repo. */
@@ -32,8 +43,8 @@ interface Query {
 
 const INITIAL: Query = { q: "", depth: 2, limit: 5, mode: "hybrid", full: false };
 
-/** Ranked rows shown before the "+N more results" affordance. */
-const VISIBLE = 5;
+/** Traversed rows shown per section before the "+N more" affordance. */
+const SECTION_VISIBLE = 4;
 
 const MODE_LABEL: Record<Query["mode"], string> = {
   hybrid: "Hybrid search",
@@ -53,6 +64,21 @@ interface Row {
   id: string;
 }
 
+interface RepoGroup {
+  repo: string;
+  matches: Row[];
+  callers: Row[];
+  callees: Row[];
+  mixed: Row[];
+}
+
+const SECTION_META = [
+  { key: "matches", label: "Matches", hint: "Symbols that matched the query", icon: Target },
+  { key: "callers", label: "Callers", hint: "Code that calls the matches", icon: ArrowDownLeft },
+  { key: "callees", label: "Calls", hint: "Code the matches call", icon: ArrowUpRight },
+  { key: "mixed", label: "Related", hint: "Reached along mixed call lineage", icon: Waypoints },
+] as const;
+
 export function SearchView({ scope, onOpen }: SearchViewProps) {
   const [draft, setDraft] = useState<Query>(() => ({ ...INITIAL, ...readHash() }));
   const [committed, setCommitted] = useState<Query | null>(() => {
@@ -61,7 +87,8 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
   });
   const [selected, setSelected] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [showAll, setShowAll] = useState(false);
+  /** Sections the user expanded past their cap, keyed `repo:section`. */
+  const [shownAll, setShownAll] = useState<Set<string>>(new Set());
 
   // Searches are expensive (model load, graph walk), so they are explicitly
   // submitted rather than debounced off the input — and the committed query
@@ -92,8 +119,6 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
     if (draft.q.trim()) setCommitted({ ...draft, q: draft.q.trim() });
   };
 
-  // One ranked list rather than file groups: hop first (seeds before context),
-  // then score, which the engine only makes comparable within a hop tier.
   const rows = useMemo<Row[]>(() => {
     if (!data) return [];
     const flat = data.files.flatMap((f) =>
@@ -108,12 +133,35 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
     return flat;
   }, [data]);
 
-  // Each new result starts with the top hit open and the tail collapsed.
-  useEffect(() => {
-    setExpanded(new Set(rows.length > 0 ? [rows[0].id] : []));
-    setShowAll(false);
-    setSelected(null);
+  // One section per repo (repos in rank order of their best match), with the
+  // traversed context split by the call direction the engine derived. Score is
+  // only comparable within a hop tier, so it orders inside a section, never
+  // across them.
+  const groups = useMemo<RepoGroup[]>(() => {
+    const byRepo = new Map<string, RepoGroup>();
+    const out: RepoGroup[] = [];
+    for (const row of rows) {
+      let g = byRepo.get(row.repo);
+      if (!g) {
+        g = { repo: row.repo, matches: [], callers: [], callees: [], mixed: [] };
+        byRepo.set(row.repo, g);
+        out.push(g);
+      }
+      if (row.block.hop === 0) g.matches.push(row);
+      else if (row.block.role === "caller") g.callers.push(row);
+      else if (row.block.role === "callee") g.callees.push(row);
+      else g.mixed.push(row);
+    }
+    return out;
   }, [rows]);
+
+  // Each new result opens the top match of every repo and collapses the rest,
+  // so a multi-repo answer doesn't hide one side behind a chevron.
+  useEffect(() => {
+    setExpanded(new Set(groups.map((g) => g.matches[0]?.id).filter((id): id is string => Boolean(id))));
+    setShownAll(new Set());
+    setSelected(null);
+  }, [groups]);
 
   const counts = useMemo(() => (data ? graphCounts(data) : { nodes: 0, edges: 0 }), [data]);
 
@@ -137,17 +185,22 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
       return next;
     });
 
-  const onSelectNode = (id: string) => {
+  /** Reveal, expand and scroll to a row — from a graph node or a related pair. */
+  const revealRow = (id: string) => {
+    const row = rows.find((r) => r.id === id);
+    if (!row) return;
     setSelected(id);
     setExpanded((prev) => new Set(prev).add(id));
-    if (!showAll && rows.findIndex((r) => r.id === id) >= VISIBLE) setShowAll(true);
+    // Uncap whichever section holds it, or the row stays unmounted.
+    const section = row.block.hop === 0 ? "matches" : (row.block.role ?? "mixed");
+    setShownAll((prev) => new Set(prev).add(`${row.repo}:${section === "caller" ? "callers" : section === "callee" ? "callees" : section}`));
     // The row may not be mounted until the state above lands.
     requestAnimationFrame(() =>
       document.getElementById(`block-${id}`)?.scrollIntoView({ behavior: "smooth", block: "center" }),
     );
   };
 
-  const visible = showAll ? rows : rows.slice(0, VISIBLE);
+  const onSelectRelated = (ref: RelatedRef) => revealRow(blockId(ref.repo, ref.relPath, ref.startLine));
 
   return (
     <div className="space-y-5">
@@ -305,26 +358,70 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
           </p>
 
           <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_330px]">
-            <div className="space-y-3">
-              {visible.map((row, i) => (
-                <ResultRow
-                  key={row.id}
-                  rank={i + 1}
-                  block={row.block}
-                  repo={row.repo}
-                  relPath={row.relPath}
-                  id={row.id}
-                  open={expanded.has(row.id)}
-                  onOpenChange={(open) => setRowOpen(row.id, open)}
-                  selected={selected === row.id}
-                  onOpen={onOpen}
-                />
+            <div className="space-y-6">
+              {groups.map((g) => (
+                <section key={g.repo} className="space-y-3">
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border-b pb-1.5">
+                    <h2 className="font-mono text-sm font-semibold">{g.repo}</h2>
+                    <span className="text-muted-foreground text-xs">
+                      {g.matches.length} match{g.matches.length === 1 ? "" : "es"}
+                      {g.callers.length > 0 && ` · ${g.callers.length} caller${g.callers.length === 1 ? "" : "s"}`}
+                      {g.callees.length > 0 && ` · ${g.callees.length} call${g.callees.length === 1 ? "" : "s"}`}
+                      {g.mixed.length > 0 && ` · ${g.mixed.length} related`}
+                    </span>
+                  </div>
+
+                  {SECTION_META.map(({ key, label, hint, icon: Icon }) => {
+                    const section = g[key];
+                    if (section.length === 0) return null;
+                    const sectionKey = `${g.repo}:${key}`;
+                    // Matches are the answer, so they are never capped; the
+                    // traversed context is, or one hot repo buries the next.
+                    const capped = key !== "matches" && !shownAll.has(sectionKey);
+                    const visible = capped ? section.slice(0, SECTION_VISIBLE) : section;
+                    return (
+                      <div key={key} className="space-y-2">
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <h3 className="text-muted-foreground flex w-fit cursor-help items-center gap-1.5 text-[11px] font-medium tracking-wide uppercase">
+                              <Icon className="size-3" />
+                              {label}
+                              <span className="tabular-nums opacity-60">{section.length}</span>
+                            </h3>
+                          </TooltipTrigger>
+                          <TooltipContent>{hint}</TooltipContent>
+                        </Tooltip>
+                        <div className="space-y-2">
+                          {visible.map((row, i) => (
+                            <ResultRow
+                              key={row.id}
+                              rank={key === "matches" ? i + 1 : undefined}
+                              block={row.block}
+                              repo={row.repo}
+                              relPath={row.relPath}
+                              id={row.id}
+                              open={expanded.has(row.id)}
+                              onOpenChange={(open) => setRowOpen(row.id, open)}
+                              selected={selected === row.id}
+                              onOpen={onOpen}
+                            />
+                          ))}
+                          {capped && section.length > SECTION_VISIBLE && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="text-muted-foreground h-7 w-full text-xs"
+                              onClick={() => setShownAll((prev) => new Set(prev).add(sectionKey))}
+                            >
+                              + {section.length - SECTION_VISIBLE} more
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </section>
               ))}
-              {!showAll && rows.length > VISIBLE && (
-                <Button variant="outline" className="w-full" onClick={() => setShowAll(true)}>
-                  + {rows.length - VISIBLE} more result{rows.length - VISIBLE === 1 ? "" : "s"}
-                </Button>
-              )}
             </div>
 
             <div className="space-y-4 lg:sticky lg:top-[calc(var(--header-h)+1rem)]">
@@ -336,8 +433,12 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
                     {counts.edges === 1 ? "" : "s"}
                   </p>
                 </div>
-                <Subgraph result={data} selectedId={selected} onSelect={onSelectNode} />
+                <Subgraph result={data} selectedId={selected} onSelect={revealRow} />
               </div>
+
+              {data.related && data.related.length > 0 && (
+                <RelatedCard related={data.related} onSelect={onSelectRelated} />
+              )}
 
               {flows.map((flow) => (
                 <FlowCard key={flow.handle} flow={flow} onOpen={onOpen} />

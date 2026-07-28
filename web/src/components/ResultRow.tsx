@@ -12,8 +12,8 @@ import { languageLabel } from "@/lib/languages";
 import { cn } from "@/lib/utils";
 
 export interface ResultRowProps {
-  /** 1-based position in the ranked list. */
-  rank: number;
+  /** 1-based position among a repo's matches; absent on traversed context. */
+  rank?: number;
   block: FusedBlock;
   repo: string;
   relPath: string;
@@ -60,21 +60,25 @@ export function ResultRow({
           onClick={() => onOpenChange(!open)}
           className="hover:bg-muted/40 flex cursor-pointer flex-wrap items-center gap-2 px-4 py-2.5 transition-colors"
         >
-          <span className="text-muted-foreground w-4 shrink-0 text-right font-mono text-xs tabular-nums">
-            {rank}
-          </span>
+          {rank !== undefined && (
+            <span className="text-muted-foreground w-4 shrink-0 text-right font-mono text-xs tabular-nums">
+              {rank}
+            </span>
+          )}
           <span
             className="h-2 w-2 shrink-0 rounded-full"
             style={{ background: `var(--hop-${Math.min(block.hop, 2)})` }}
             title={block.hop === 0 ? "matched the query" : `${block.hop} hop(s) from a match`}
           />
-          <span className="truncate font-mono text-sm font-medium">{name}</span>
-          <Badge variant="secondary" className="text-[10px]">
+          <span className="shrink-0 font-mono text-sm font-medium">{name}</span>
+          <Badge variant="secondary" className="shrink-0 text-[10px]">
             {languageLabel(block.language)}
           </Badge>
-          {!open && block.coverage.covered && <FlaskConical className="text-muted-foreground size-3" />}
+          {!open && block.coverage.covered && <FlaskConical className="text-muted-foreground size-3 shrink-0" />}
 
-          <span className="ml-auto flex shrink-0 items-center gap-3">
+          {/* min-w-0 is what lets the path actually truncate: without it this
+              group keeps its intrinsic width and a deep path runs off the card. */}
+          <span className="ml-auto flex min-w-0 items-center gap-3">
             {!open && <ConfidenceMeter block={block} size="mini" />}
             {/* Plain text while collapsed: the whole row is the expand target,
                 and a nested link here made expanding a game of pixel-hunting.
@@ -85,22 +89,28 @@ export function ResultRow({
                   e.stopPropagation();
                   onOpen(anchor);
                 }}
-                className="text-muted-foreground hover:text-foreground hidden truncate font-mono text-xs transition-colors sm:block"
+                className="text-muted-foreground hover:text-foreground hidden min-w-0 font-mono text-xs transition-colors sm:flex"
                 title={`Open ${relPath}:${block.startLine}`}
               >
-                <span className="opacity-60">{dirname(relPath)}</span>
-                {basename(relPath)}:{block.startLine}
+                <span className="truncate opacity-60">{dirname(relPath)}</span>
+                <span className="shrink-0">
+                  {basename(relPath)}:{block.startLine}
+                </span>
               </button>
             ) : (
               <span
-                className="text-muted-foreground hidden truncate font-mono text-xs sm:block"
+                className="text-muted-foreground hidden min-w-0 font-mono text-xs sm:flex"
                 title={`${relPath}:${block.startLine}`}
               >
-                <span className="opacity-60">{dirname(relPath)}</span>
-                {basename(relPath)}:{block.startLine}
+                <span className="truncate opacity-60">{dirname(relPath)}</span>
+                <span className="shrink-0">
+                  {basename(relPath)}:{block.startLine}
+                </span>
               </span>
             )}
-            <ChevronDown className={cn("text-muted-foreground size-4 transition-transform", open && "rotate-180")} />
+            <ChevronDown
+              className={cn("text-muted-foreground size-4 shrink-0 transition-transform", open && "rotate-180")}
+            />
           </span>
         </div>
 

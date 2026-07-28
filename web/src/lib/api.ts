@@ -8,7 +8,17 @@ import type { StoredSymbol } from "@core/types.js";
  * the GUI from drifting out of sync with what `search` actually returns: if a
  * FusedBlock field changes, this app stops compiling.
  */
-export type { FusedResult, FusedBlock, FusedFileGroup, CallerRef, CalleeRef, SymbolRef } from "@core/search/fused.js";
+export type {
+  FusedResult,
+  FusedBlock,
+  FusedFileGroup,
+  CallerRef,
+  CalleeRef,
+  SymbolRef,
+  BlockRole,
+  RelatedMatch,
+  RelatedRef,
+} from "@core/search/fused.js";
 export type { Provenance } from "@core/search/traverse.js";
 export type { Diagnostic, StatusReport, Flow, FlowMember } from "@core/index.js";
 export type { StoredSymbol } from "@core/types.js";
