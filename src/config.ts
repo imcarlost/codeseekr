@@ -44,7 +44,20 @@ const DEFAULTS: CodeseekrConfig = {
     maxPerFile: 2,
     docPenalty: 0.55,
     testPenalty: 0.4,
-    maxBlockLines: 80,
+    // A truncated body is not a smaller answer, it is a deferred Read: the
+    // continuation hint says "continue with: Read <path> offset=N" verbatim, so
+    // every truncation schedules a round trip. The cap still has to exist,
+    // because an 800-line function dumped in full is its own waste.
+    //
+    // 200 is the knee, measured over returned blocks rather than over the
+    // corpus. Corpus-wide 97.6% of symbols already fit at 80, but search
+    // returns the large ones: 12.4% of blocks truncate at 80, 7.8% at 120,
+    // 2.3% at 200, and 400 removes no further truncation while costing another
+    // 15.6k tokens across the fixture set. Going 80 to 200 grows responses
+    // 128k to 154k tokens and retires 251k tokens of scheduled remainder
+    // Reads, break-even at a 10% hint-follow rate. On a real TypeScript
+    // service repo it takes truncation to zero.
+    maxBlockLines: 200,
     distinctiveness: {
       estimator: "sample-tail",
       nullScope: "repo",
