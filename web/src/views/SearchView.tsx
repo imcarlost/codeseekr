@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Loader2, Search, TriangleAlert } from "lucide-react";
-import { api, type FusedResult } from "@/lib/api";
+import { api, type FusedResult, type RepoRow } from "@/lib/api";
 import type { Anchor } from "@/lib/anchors";
 import { dirname, basename } from "@/lib/anchors";
 import { useAsync } from "@/lib/useAsync";
@@ -13,10 +13,13 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Subgraph, blockId } from "@/components/Subgraph";
 import { BlockCard } from "@/components/BlockCard";
+import { ScopeSelect } from "@/components/ScopeSelect";
 
 export interface SearchViewProps {
-  /** Repo scope from the sidebar; empty means every registered repo. */
+  repos: RepoRow[] | null;
+  /** Repo scope, app-level; empty means every registered repo. */
   scope: string[];
+  onScopeChange: (next: string[]) => void;
   onOpen: (anchor: Anchor) => void;
 }
 
@@ -31,7 +34,7 @@ interface Query {
 
 const INITIAL: Query = { q: "", depth: 2, limit: 5, mode: "hybrid", full: false };
 
-export function SearchView({ scope, onOpen }: SearchViewProps) {
+export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewProps) {
   const [draft, setDraft] = useState<Query>(() => ({ ...INITIAL, ...readHash() }));
   const [committed, setCommitted] = useState<Query | null>(() => {
     const fromHash = readHash();
@@ -90,6 +93,8 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <ScopeSelect repos={repos} selected={scope} onChange={onScopeChange} />
+
           <Select
             value={String(draft.depth)}
             onValueChange={(v) => setDraft({ ...draft, depth: Number(v) })}

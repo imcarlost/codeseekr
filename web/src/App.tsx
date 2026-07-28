@@ -7,7 +7,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { Sidebar } from "@/components/Sidebar";
 import { SearchView } from "@/views/SearchView";
 import { SymbolsView } from "@/views/SymbolsView";
 import { DashboardView } from "@/views/DashboardView";
@@ -85,31 +84,29 @@ export default function App() {
         </div>
       </header>
 
-      <div className="flex items-start">
-        <Sidebar repos={repos} selected={scope} onChange={setScope} />
+      <main className="min-w-0 px-6 py-6">
+        <div className="mx-auto max-w-7xl">
+          {error && (
+            <p className="text-destructive mb-4 text-sm">
+              Cannot reach the codeseekr server: {error}
+            </p>
+          )}
 
-        <main className="min-w-0 flex-1 px-6 py-6">
-          <div className="mx-auto max-w-6xl">
-            {error && (
-              <p className="text-destructive mb-4 text-sm">
-                Cannot reach the codeseekr server: {error}
-              </p>
-            )}
-
-            {file ? (
-              <FileView anchor={file} onBack={() => setFile(null)} />
-            ) : (
-              <>
-                <div className={tab === "search" ? "" : "hidden"}>
-                  <SearchView scope={scope} onOpen={openFile} />
-                </div>
-                {tab === "symbols" && <SymbolsView scope={scope} onOpen={openFile} />}
-                {tab === "index" && <DashboardView status={status} repos={repos} />}
-              </>
-            )}
-          </div>
-        </main>
-      </div>
+          {file ? (
+            <FileView anchor={file} onBack={() => setFile(null)} />
+          ) : (
+            <>
+              <div className={tab === "search" ? "" : "hidden"}>
+                <SearchView repos={repos} scope={scope} onScopeChange={setScope} onOpen={openFile} />
+              </div>
+              {tab === "symbols" && (
+                <SymbolsView repos={repos} scope={scope} onScopeChange={setScope} onOpen={openFile} />
+              )}
+              {tab === "index" && <DashboardView status={status} repos={repos} />}
+            </>
+          )}
+        </div>
+      </main>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, type RepoRow } from "@/lib/api";
 import type { Anchor } from "@/lib/anchors";
 import { basename, dirname } from "@/lib/anchors";
 import { useAsync, useDebounced } from "@/lib/useAsync";
@@ -9,12 +9,15 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ScopeSelect } from "@/components/ScopeSelect";
 
 const ANY = "__any__";
 
 export interface SymbolsViewProps {
-  /** Repo scope from the sidebar; empty means every registered repo. */
+  repos: RepoRow[] | null;
+  /** Repo scope, app-level; empty means every registered repo. */
   scope: string[];
+  onScopeChange: (next: string[]) => void;
   onOpen: (anchor: Anchor) => void;
 }
 
@@ -23,7 +26,7 @@ export interface SymbolsViewProps {
  * embedding round-trip — so unlike search it can safely run on every keystroke
  * (debounced) rather than on submit.
  */
-export function SymbolsView({ scope, onOpen }: SymbolsViewProps) {
+export function SymbolsView({ repos, scope, onScopeChange, onOpen }: SymbolsViewProps) {
   const [q, setQ] = useState("");
   const [pathGlob, setPathGlob] = useState("");
   const [kind, setKind] = useState(ANY);
@@ -81,6 +84,7 @@ export function SymbolsView({ scope, onOpen }: SymbolsViewProps) {
         />
         <FacetSelect value={kind} onChange={setKind} options={kinds} label="Any kind" />
         <FacetSelect value={language} onChange={setLanguage} options={languages} label="Any language" />
+        <ScopeSelect repos={repos} selected={scope} onChange={onScopeChange} />
       </div>
 
       {error && <p className="text-destructive text-sm">{error}</p>}
