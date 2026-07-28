@@ -55,20 +55,8 @@ export interface Flow {
 const USES_CONFIDENCE = 0.4;
 /** How many candidate uses-chunks to fetch per token before dedup/exclusion. */
 const USES_FETCH_LIMIT = 20;
-/**
- * How many candidate tokens to build flows for per call — bounds the
- * lexical-scan cost.
- *
- * 50 was calibrated when `findChunksContainingAll` reduced each needle to its
- * longest word and scanned a capped, unordered candidate pool: every token was
- * both expensive and unreliable, so scanning few was the only option. With the
- * needle's own words ANDed in FTS and the substring test pushed into SQL, a
- * token costs ~1.7ms against a 165k-chunk index (measured: 495 tokens across
- * three real repos in ~820ms). The old budget silently truncated an
- * authorizer's route list at a tenth of its size, so which routes could form a
- * flow came down to their arbitrary position in the token list.
- */
-const DEFAULT_TOKEN_BUDGET = 500;
+/** How many cross-repo candidate tokens to build flows for per call — bounds the lexical-scan cost. */
+const DEFAULT_TOKEN_BUDGET = 50;
 
 export interface AssembleFlowsOptions {
   /** Restrict to these repo names/paths; empty/undefined scopes to all registered repos. */

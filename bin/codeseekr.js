@@ -5330,31 +5330,6 @@ function countChar(line, ch) {
   for (const c of line) if (c === ch) n++;
   return n;
 }
-function extractRouteScopeMapEdges(source) {
-  let parsed;
-  try {
-    parsed = JSON.parse(source);
-  } catch {
-    return [];
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
-  const entries = Object.entries(parsed);
-  if (entries.length === 0) return [];
-  const routes = entries.filter(([k, v]) => typeof v === "string" && SCOPE_ROUTE_KEY.test(k));
-  if (routes.length === 0 || routes.length < entries.length * SCOPE_MAP_PURITY) return [];
-  const lines = source.split("\n");
-  return routes.map(([key]) => {
-    const [, method, path13] = SCOPE_ROUTE_KEY.exec(key);
-    const idx = lines.findIndex((l) => l.includes(`"${key}"`));
-    return {
-      line: idx >= 0 ? idx + 1 : 1,
-      kind: "http_route",
-      direction: "declares",
-      token: `${method} ${path13}`,
-      confidence: DECLARED_CONFIDENCE
-    };
-  });
-}
 async function extractContractEdges(ext, source) {
   try {
     switch (ext.toLowerCase()) {
@@ -5366,10 +5341,8 @@ async function extractContractEdges(ext, source) {
       case ".yaml":
       case ".yml":
         return extractOpenApiYamlEdges(source);
-      case ".json": {
-        const openapi = await extractOpenApiJsonEdges(source);
-        return openapi.length > 0 ? openapi : extractRouteScopeMapEdges(source);
-      }
+      case ".json":
+        return extractOpenApiJsonEdges(source);
       default:
         return [];
     }
@@ -5377,15 +5350,13 @@ async function extractContractEdges(ext, source) {
     return [];
   }
 }
-var DECLARED_CONFIDENCE, ROOT_OPERATION_TYPES, SCOPE_ROUTE_KEY, SCOPE_MAP_PURITY;
+var DECLARED_CONFIDENCE, ROOT_OPERATION_TYPES;
 var init_contracts = __esm({
   "src/chunking/contracts.ts"() {
     "use strict";
     init_openapi();
     DECLARED_CONFIDENCE = 1;
     ROOT_OPERATION_TYPES = /* @__PURE__ */ new Set(["Query", "Mutation", "Subscription"]);
-    SCOPE_ROUTE_KEY = /^([A-Z]+):(\/\S*)$/;
-    SCOPE_MAP_PURITY = 0.8;
   }
 });
 
@@ -7398,7 +7369,7 @@ var init_flows = __esm({
     "use strict";
     USES_CONFIDENCE = 0.4;
     USES_FETCH_LIMIT = 20;
-    DEFAULT_TOKEN_BUDGET = 500;
+    DEFAULT_TOKEN_BUDGET = 50;
   }
 });
 
@@ -8544,13 +8515,7 @@ var init_api = __esm({
         return {
           flows: this.seekr.flows({
             repos: listParam(params, "repo"),
-            // The ceiling is generous because `limit` only slices an
-            // already-assembled list: the scan costs the same whether the caller
-            // keeps 8 rows or 200. Ranking is repo-breadth-dominant, so among the
-            // many two-repo bridges of a large index the top few are close to
-            // arbitrary — a client that wants the bridges touching a specific
-            // result set has to be given enough rows to find them in.
-            limit: intParam(params, "limit", 20, 1, 200)
+            limit: intParam(params, "limit", 20, 1, 50)
           })
         };
       }

@@ -166,13 +166,7 @@ export class Api {
     return {
       flows: this.seekr.flows({
         repos: listParam(params, "repo"),
-        // The ceiling is generous because `limit` only slices an
-        // already-assembled list: the scan costs the same whether the caller
-        // keeps 8 rows or 200. Ranking is repo-breadth-dominant, so among the
-        // many two-repo bridges of a large index the top few are close to
-        // arbitrary — a client that wants the bridges touching a specific
-        // result set has to be given enough rows to find them in.
-        limit: intParam(params, "limit", 20, 1, 200),
+        limit: intParam(params, "limit", 20, 1, 50),
       }),
     };
   }

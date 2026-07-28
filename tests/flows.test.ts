@@ -112,47 +112,6 @@ test("assembleFlows scopes to the given repo names", async () => {
   }
 });
 
-test("an authorizer scope map bridges to the client that calls the route", async () => {
-  // The real shape this was built for: an API-gateway authorizer enumerates
-  // its routes in a scope map, and a mobile client calls one of them. Neither
-  // repo has an OpenAPI spec, so before scope maps were a contract source this
-  // pairing was invisible to flows and fell back to embedding similarity
-  // between a config file and application code — which does not clear the bar.
-  const authorizer = tmpRepo({
-    "src/scopes/credits-domain.json": `{
-  "GET:/mobile/credits-home/{version}/eligibility": "cash.out",
-  "GET:/mobile/credits-home/{version}/offers": "cash.out"
-}
-`,
-  });
-  const client = tmpRepo({
-    "HomeRepository.ts": `export class HomeRepository {
-  getEligibility(version: string) {
-    return this.http.get("/mobile/credits-home/" + version + "/eligibility");
-  }
-}
-`,
-  });
-  const { store, indexer } = harness();
-  try {
-    await indexer.indexRepo(authorizer, "authorizer", undefined, { embed: false });
-    await indexer.indexRepo(client, "client", undefined, { embed: false });
-
-    const flows = assembleFlows(store);
-    const eligibility = flows.find((f) => f.handle === "GET /mobile/credits-home/{}/eligibility");
-    assert.ok(eligibility, `expected the eligibility bridge, got ${flows.map((f) => f.handle).join(", ")}`);
-    assert.deepEqual(eligibility.repos, ["authorizer", "client"]);
-    assert.equal(eligibility.declares[0].repo, "authorizer");
-    assert.equal(eligibility.declares[0].relPath, "src/scopes/credits-domain.json");
-    assert.equal(eligibility.uses[0].repo, "client");
-
-    // The unreferenced sibling route stays single-repo, so it is not a flow.
-    assert.equal(flows.some((f) => f.handle === "GET /mobile/credits-home/{}/offers"), false);
-  } finally {
-    store.close();
-  }
-});
-
 test("a needle survives a crowded candidate pool (no truncation before the substring test)", async () => {
   // The bug this guards: the exact-substring test used to run over a capped,
   // unordered slice of FTS candidates, so a needle that IS in the index

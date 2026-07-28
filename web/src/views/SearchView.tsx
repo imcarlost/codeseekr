@@ -108,12 +108,8 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
 
   // Flows are query-independent contract bridges, so they refetch on scope
   // changes only — which also keeps their per-call lexical scans bounded.
-  // Fetched wide, then narrowed below to the bridges touching these results.
-  // Asking for a handful instead would take the top of a repo-breadth-ranked
-  // list, where a route relevant to this query loses to unrelated ones that
-  // merely have more call sites.
   const { data: flowsData } = useAsync<FlowsResponse>(
-    (signal) => api.flows(scope.length ? scope : undefined, 150, signal),
+    (signal) => api.flows(scope.length ? scope : undefined, 8, signal),
     [scope.join(",")],
     { skip: !committed },
   );
@@ -176,11 +172,9 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
     const inResults = new Set(data?.files.map((f) => `${f.repo}:${f.relPath}`) ?? []);
     const touches = (f: FlowsResponse["flows"][number]) =>
       [...f.declares, ...f.uses].some((m) => inResults.has(`${m.repo}:${m.relPath}`));
-    // Both capped: the fetch is wide so the relevant bridges are *present*,
-    // not so the rail renders all of them.
     const related = all.filter(touches);
-    const other = related.length > 0 ? [] : all.slice(0, 3);
-    return [...related.slice(0, 6), ...other];
+    const other = all.filter((f) => !related.includes(f)).slice(0, 3);
+    return [...related, ...other];
   }, [flowsData, data]);
 
   const setRowOpen = (id: string, open: boolean) =>

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { extractProtoEdges, extractGraphQLEdges, extractRouteScopeMapEdges, extractContractEdges } from "../src/chunking/contracts.js";
+import { extractProtoEdges, extractGraphQLEdges } from "../src/chunking/contracts.js";
 
 const PROTO_FIXTURE = `
 syntax = "proto3";
@@ -105,65 +105,4 @@ test("extractGraphQLEdges does not treat Query/Mutation/Subscription themselves 
 test("extractGraphQLEdges on a schema with no root operations still finds plain types", () => {
   const edges = extractGraphQLEdges("type Foo {\n  bar: String\n}\n");
   assert.deepEqual(edges, [{ line: 1, kind: "schema_ref", direction: "declares", token: "Foo", confidence: 1 }]);
-});
-
-// ---- route -> scope maps (API gateway authorizers) ------------------------
-
-const SCOPE_MAP = `{
-  "GET:/mobile/credits-home/{version}/eligibility": "cash.out",
-  "GET:/mobile/credits-home/{version}/offers": "cash.out",
-  "POST:/mobile/credits-home/{version}/apply": "cash.in"
-}
-`;
-
-test("extractRouteScopeMapEdges reads a route->scope map as declared http routes", () => {
-  const edges = extractRouteScopeMapEdges(SCOPE_MAP);
-  assert.deepEqual(
-    edges.map((e) => e.token),
-    [
-      "GET /mobile/credits-home/{version}/eligibility",
-      "GET /mobile/credits-home/{version}/offers",
-      "POST /mobile/credits-home/{version}/apply",
-    ],
-  );
-  for (const e of edges) {
-    assert.equal(e.kind, "http_route");
-    assert.equal(e.direction, "declares");
-  }
-  // Anchors point at the line the route is actually written on.
-  assert.deepEqual(edges.map((e) => e.line), [2, 3, 4]);
-});
-
-test("extractRouteScopeMapEdges ignores JSON that merely contains a route-shaped key", () => {
-  // One route-ish key among ordinary config is a coincidence; claiming the
-  // file as a contract source would mint bogus cross-repo bridges.
-  const mixed = `{
-  "GET:/health": "none",
-  "region": "us-east-1",
-  "timeout": "30",
-  "retries": "3",
-  "logLevel": "debug"
-}
-`;
-  assert.deepEqual(extractRouteScopeMapEdges(mixed), []);
-});
-
-test("extractRouteScopeMapEdges declines non-objects, malformed JSON, and empty objects", () => {
-  assert.deepEqual(extractRouteScopeMapEdges("[1,2,3]"), []);
-  assert.deepEqual(extractRouteScopeMapEdges("{ not json"), []);
-  assert.deepEqual(extractRouteScopeMapEdges("{}"), []);
-  assert.deepEqual(extractRouteScopeMapEdges('{"paths":{"/a":{}}}'), []);
-});
-
-test("extractContractEdges routes a .json scope map through, without shadowing OpenAPI", async () => {
-  const fromMap = await extractContractEdges(".json", SCOPE_MAP);
-  assert.equal(fromMap.length, 3);
-  assert.equal(fromMap[0].kind, "http_route");
-
-  // A real OpenAPI JSON still takes precedence over the fallback reading.
-  const openapi = await extractContractEdges(
-    ".json",
-    JSON.stringify({ openapi: "3.0.0", paths: { "/users/{id}": { get: { summary: "get" } } } }),
-  );
-  assert.deepEqual(openapi.map((e) => e.token), ["GET /users/{id}"]);
 });
