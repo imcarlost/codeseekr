@@ -7,8 +7,24 @@
 
 /** Documentation-ish files (prose, not implementation). */
 const DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
-/** Test/spec files, by directory convention or filename suffix (incl. Go's `_test.go`). */
-const TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|[._/](tests?|spec)\.[a-z]+$/i;
+/**
+ * Test/spec files by lower-case convention: a `test/`, `tests/`, `__tests__/`,
+ * `spec/` directory, or a `foo.test.ts` / `foo_test.go` filename.
+ */
+const TEST_RE = /(^|\/)(tests?|__tests__|specs?)(\/|$)|[._/](tests?|spec)\.[a-z]+$/i;
+/**
+ * Test files named in camelCase, which is how Swift, Kotlin, Java and C# name
+ * essentially all of theirs: `HomeTests/`, `androidTest/`, `LoginPresenterTest.kt`,
+ * `HomeDataKitMyProductsTests.swift`, `UserSpec.swift`.
+ *
+ * Case-sensitive on purpose — the capital T is the entire signal. Matching
+ * case-insensitively would sweep up `Latest/`, `Greatest.kt` and `contest/` as
+ * tests, and a misclassified source file is worse than a missed test file: it
+ * gets damped in ranking AND reported as coverage it does not provide. The
+ * suffix must also end the segment, so `TestFlightConfig.swift` (source that
+ * merely starts with "Test") stays source.
+ */
+const TEST_CAMEL_RE = /(^|\/)[A-Za-z0-9]+Tests?(\/|$)|[A-Za-z0-9](Tests?|Specs?)\.[A-Za-z0-9]+$/;
 /**
  * Vendored third-party code checked into the repo. Most `vendor/` trees are
  * already excluded before this ever runs (walk.ts's ALWAYS_SKIP), so this
@@ -36,7 +52,7 @@ export function pathClass(relPath: string): PathClass {
   if (DOC_RE.test(relPath)) return "doc";
   if (VENDOR_RE.test(relPath)) return "vendor";
   if (GENERATED_RE.test(relPath)) return "generated";
-  if (TEST_RE.test(relPath)) return "test";
+  if (TEST_RE.test(relPath) || TEST_CAMEL_RE.test(relPath)) return "test";
   return "src";
 }
 

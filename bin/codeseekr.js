@@ -5827,7 +5827,7 @@ function pathClass(relPath) {
   if (DOC_RE.test(relPath)) return "doc";
   if (VENDOR_RE.test(relPath)) return "vendor";
   if (GENERATED_RE.test(relPath)) return "generated";
-  if (TEST_RE.test(relPath)) return "test";
+  if (TEST_RE.test(relPath) || TEST_CAMEL_RE.test(relPath)) return "test";
   return "src";
 }
 function pathWeight(relPath, docPenalty, testPenalty) {
@@ -5853,12 +5853,13 @@ function classRank(relPath) {
       return 3;
   }
 }
-var DOC_RE, TEST_RE, VENDOR_RE, GENERATED_RE;
+var DOC_RE, TEST_RE, TEST_CAMEL_RE, VENDOR_RE, GENERATED_RE;
 var init_pathClass = __esm({
   "src/search/pathClass.ts"() {
     "use strict";
     DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
-    TEST_RE = /(^|\/)(tests?|__tests__|spec)(\/|$)|[._/](tests?|spec)\.[a-z]+$/i;
+    TEST_RE = /(^|\/)(tests?|__tests__|specs?)(\/|$)|[._/](tests?|spec)\.[a-z]+$/i;
+    TEST_CAMEL_RE = /(^|\/)[A-Za-z0-9]+Tests?(\/|$)|[A-Za-z0-9](Tests?|Specs?)\.[A-Za-z0-9]+$/;
     VENDOR_RE = /(^|\/)(vendor|third_party|thirdparty)(\/|$)/i;
     GENERATED_RE = /(^|\/)(generated|gen|__generated__)(\/|$)|(\.|_)(pb|pb2|pb2_grpc|generated)\.[a-z]+$|\.g\.dart$/i;
   }

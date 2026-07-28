@@ -23,6 +23,24 @@ const CASES: Array<[string, "src" | "test" | "doc" | "vendor" | "generated"]> = 
   // Words merely ending in "test" are not tests.
   ["latest.ts", "src"],
   ["contest.go", "src"],
+  // CamelCase test conventions: Swift/Kotlin/Java/C# name essentially every
+  // test this way, and none of it matches the lower-case directory rules —
+  // which meant an iOS or Android test file was ranked as implementation and
+  // reported as a production caller rather than as coverage.
+  ["MyApp/HomeTests/HomeDataKitMyProductsTests.swift", "test"],
+  ["MyApp/HomeTests/HomeRepositoryLayoutTests.swift", "test"],
+  ["app/src/androidTest/java/cl/LoginActivityTest.kt", "test"],
+  ["MyApp/UITests/LoginUITests.swift", "test"],
+  ["Sources/UserSpec.swift", "test"],
+  ["Api.Tests/ServiceTest.cs", "test"],
+  // The capital T is the whole signal, so lower-case lookalikes stay source.
+  ["app/src/main/java/cl/Latest.kt", "src"],
+  ["Sources/Greatest.swift", "src"],
+  ["app/contest/ContestView.kt", "src"],
+  ["src/protest/Protest.java", "src"],
+  ["Sources/LatestNews/LatestNewsView.swift", "src"],
+  // "Test" has to end the segment: source that merely starts with it is source.
+  ["Sources/TestFlightConfig.swift", "src"],
   // A markdown file under a tests/ dir is still classified as doc (doc wins).
   ["tests/fixtures/example.md", "doc"],
   // vendor / generated (Phase 5): directory conventions and per-language suffixes.
