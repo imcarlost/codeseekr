@@ -48,6 +48,24 @@
   --hop-0: oklch(0.72 0.16 155);
   --hop-1: oklch(0.7 0.13 240);
   --hop-2: oklch(0.68 0.1 300);
+
+  /*
+   * Code surface + syntax roles. Every `hljs-*` rule below reads these and
+   * nothing else, so a theme is swapped by redefining the tokens rather than by
+   * touching the selector list. Light stays on the UI's own chart ramp — it is
+   * a light page with a faint wash under the code, and a terminal scheme
+   * dropped into it would read as a foreign panel.
+   */
+  --code-bg: color-mix(in oklab, var(--muted) 25%, transparent);
+  --code-fg: var(--foreground);
+  --code-keyword: var(--chart-4);
+  --code-string: var(--chart-2);
+  --code-title: var(--chart-1);
+  --code-number: var(--chart-5);
+  --code-type: var(--chart-5);
+  --code-variable: var(--chart-5);
+  --code-builtin: var(--chart-3);
+  --code-comment: var(--muted-foreground);
 }
 
 .dark {
@@ -86,6 +104,29 @@
   --hop-0: oklch(0.78 0.17 155);
   --hop-1: oklch(0.75 0.14 240);
   --hop-2: oklch(0.72 0.11 300);
+
+  /*
+   * Dark code is Ghostty's default dark scheme: background #282c34, foreground
+   * #ffffff, and the 16-color palette it ships with (a Tomorrow Night descent).
+   * Syntax roles are assigned out of that palette rather than sampled from a
+   * screenshot, so the block stays exactly as legible as the terminal these
+   * results are usually read in.
+   *
+   * The one deliberate departure is the comment color. Ghostty's bright black
+   * is #666666, which lands at ~2.3:1 on #282c34 — fine for a stray dim line in
+   * a terminal, not for the doc comment that opens most symbols here. It is
+   * lifted to ~3.6:1, still reading as the palette's gray.
+   */
+  --code-bg: #282c34;
+  --code-fg: #ffffff;
+  --code-keyword: #b294bb; /* magenta */
+  --code-string: #b5bd68; /* green */
+  --code-title: #81a2be; /* blue */
+  --code-number: #e7c547; /* bright yellow */
+  --code-type: #f0c674; /* yellow */
+  --code-variable: #cc6666; /* red */
+  --code-builtin: #8abeb7; /* cyan */
+  --code-comment: #7f848e; /* bright black, lifted for contrast */
 }
 
 @theme inline {
@@ -172,6 +213,17 @@
  */
 @layer components {
   /*
+   * The surface every CodeBlock paints on. It owns the background rather than
+   * taking one from a utility class at the call site, because in dark mode the
+   * background is half of the syntax scheme — the palette below was chosen
+   * against #282c34 and nothing else.
+   */
+  .code-surface {
+    background: var(--code-bg);
+    color: var(--code-fg);
+  }
+
+  /*
    * Language swatch. The hue arrives as an inline `--lang-hue`; lightness and
    * chroma are fixed per theme here so every language stays readable against
    * its own background instead of tracking a brand color that only works on one.
@@ -190,42 +242,46 @@
   .hljs-doctag,
   .hljs-name,
   .hljs-strong {
-    color: var(--chart-4);
+    color: var(--code-keyword);
   }
   .hljs-string,
   .hljs-regexp,
   .hljs-addition,
   .hljs-attribute,
   .hljs-meta .hljs-string {
-    color: var(--chart-2);
+    color: var(--code-string);
   }
   .hljs-title,
   .hljs-title.class_,
   .hljs-title.function_,
   .hljs-class .hljs-title {
-    color: var(--chart-1);
+    color: var(--code-title);
   }
   .hljs-number,
   .hljs-symbol,
-  .hljs-bullet,
-  .hljs-variable,
-  .hljs-template-variable,
+  .hljs-bullet {
+    color: var(--code-number);
+  }
+  .hljs-type,
   .hljs-selector-attr,
-  .hljs-selector-pseudo,
-  .hljs-type {
-    color: var(--chart-5);
+  .hljs-selector-pseudo {
+    color: var(--code-type);
+  }
+  .hljs-variable,
+  .hljs-template-variable {
+    color: var(--code-variable);
   }
   .hljs-comment,
   .hljs-quote,
   .hljs-deletion {
-    color: var(--muted-foreground);
+    color: var(--code-comment);
     font-style: italic;
   }
   .hljs-built_in,
   .hljs-params,
   .hljs-attr,
   .hljs-property {
-    color: var(--chart-3);
+    color: var(--code-builtin);
   }
   .hljs-emphasis {
     font-style: italic;

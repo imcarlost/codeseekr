@@ -164,6 +164,37 @@ test("concurrent searches all resolve, serialized behind one another", async () 
   assert.ok(results.every((r) => r.status === 200));
 });
 
+test("callers walks one level up the call chain", async () => {
+  const res = await fetch(`${base}/api/callers?symbol=beta&repo=demo`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.symbol, "beta");
+  assert.equal(body.callers.length, 1);
+  assert.deepEqual(body.callers[0], {
+    repo: "demo",
+    callerNamePath: "alpha",
+    relPath: "a.ts",
+    line: 3,
+    count: 1,
+    test: false,
+  });
+
+  // A dotted path resolves by its leaf, the same way a search block's own
+  // caller list does — the GUI hands back whatever `callerNamePath` it was given.
+  const dotted = await (await fetch(`${base}/api/callers?symbol=Mod.beta&repo=demo`)).json();
+  assert.equal(dotted.callers.length, 1);
+
+  // Nothing calls the top of the chain; that is an answer, not an error.
+  const top = await (await fetch(`${base}/api/callers?symbol=alpha&repo=demo`)).json();
+  assert.deepEqual(top.callers, []);
+});
+
+test("callers requires a symbol and rejects an unknown repo", async () => {
+  assert.equal((await fetch(`${base}/api/callers`)).status, 400);
+  assert.equal((await fetch(`${base}/api/callers?symbol=beta&repo=nope`)).status, 404);
+  assert.equal((await fetch(`${base}/api/callers?symbol=beta&limit=0`)).status, 400);
+});
+
 test("flows on a single-repo store is empty and bounds its limit", async () => {
   const res = await fetch(`${base}/api/flows`);
   assert.equal(res.status, 200);

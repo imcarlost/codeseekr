@@ -1,4 +1,12 @@
-import { ArrowDownLeft, ArrowUpRight, ChevronDown, FileCode2, FlaskConical, Layers } from "lucide-react";
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  ChevronDown,
+  ExternalLink,
+  FileCode2,
+  FlaskConical,
+  Layers,
+} from "lucide-react";
 import type { FusedBlock } from "@/lib/api";
 import type { Anchor } from "@/lib/anchors";
 import { basename, dirname, leafName } from "@/lib/anchors";
@@ -6,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { CallerTree } from "@/components/CallerTree";
 import { CodeBlock } from "@/components/CodeBlock";
 import { ConfidenceMeter } from "@/components/ConfidenceMeter";
 import { languageLabel } from "@/lib/languages";
@@ -88,20 +97,23 @@ export function ResultRow({
           {/* min-w-0 on the directory is what lets it actually truncate; the
               filename and line never give way, since that is the part being
               cited. Plain text while collapsed: the whole row is the expand
-              target, and a nested link made expanding a pixel hunt. */}
+              target, and a nested link made expanding a pixel hunt. Which is
+              also why the link glyph only rides along on the expanded copy —
+              it marks the one state where the path really does navigate. */}
           {open ? (
             <button
               onClick={(e) => {
                 e.stopPropagation();
                 onOpen(anchor);
               }}
-              className="text-muted-foreground hover:text-foreground flex w-full min-w-0 font-mono text-xs transition-colors"
+              className="text-muted-foreground hover:text-foreground group flex w-full min-w-0 font-mono text-xs transition-colors"
               title={`Open ${relPath}:${block.startLine}`}
             >
               <span className="truncate opacity-60">{dirname(relPath)}</span>
-              <span className="shrink-0">
+              <span className="shrink-0 underline decoration-dotted underline-offset-2">
                 {basename(relPath)}:{block.startLine}
               </span>
+              <ExternalLink className="ml-1.5 size-3 shrink-0 self-center opacity-60 transition-opacity group-hover:opacity-100" />
             </button>
           ) : (
             <div
@@ -177,7 +189,7 @@ export function ResultRow({
                 language={block.language}
                 startLine={block.startLine}
                 highlight={block.hop === 0 ? { from: block.startLine, to: block.startLine } : undefined}
-                className="bg-muted/25 py-2"
+                className="py-2"
               />
               {block.truncated && (
                 <div className="text-muted-foreground bg-muted/40 border-t px-4 py-2 text-xs">
@@ -209,16 +221,14 @@ export function ResultRow({
                   side-by-side columns left the short ones padding out to the
                   tallest while every label truncated in a narrow cell. */}
               <div className="divide-border/60 divide-y px-4 text-xs">
-                <RefList
-                  icon={<ArrowDownLeft className="size-3" />}
-                  title={`callers (${block.callers.length})`}
-                  items={block.callers.map((c) => ({
-                    label: c.callerNamePath ? leafName(c.callerNamePath) : "(top level)",
-                    detail: `${basename(c.relPath)}:${c.line}${c.count > 1 ? ` ×${c.count}` : ""}`,
-                    anchor: { repo, relPath: c.relPath, line: c.line },
-                  }))}
-                  onOpen={onOpen}
-                />
+                {/* Callers get a tree rather than a flat list: "who calls this"
+                    is never the last question, and each further level is one
+                    indexed lookup, not another search. */}
+                {block.callers.length > 0 && (
+                  <RefGroup icon={<ArrowDownLeft className="size-3" />} title={`callers (${block.callers.length})`}>
+                    <CallerTree repo={repo} symbol={block.symbol} callers={block.callers} onOpen={onOpen} />
+                  </RefGroup>
+                )}
                 <RefList
                   icon={<ArrowUpRight className="size-3" />}
                   title={`callees (${block.callees.length})`}
@@ -290,11 +300,7 @@ function RefList({
 }) {
   if (items.length === 0) return null;
   return (
-    <div className="flex flex-col gap-1 py-2.5 sm:flex-row sm:gap-4">
-      <div className="text-muted-foreground flex shrink-0 items-center gap-1.5 font-medium sm:w-28 sm:pt-0.5">
-        {icon}
-        {title}
-      </div>
+    <RefGroup icon={icon} title={title}>
       <ul className="min-w-0 flex-1 space-y-1">
         {items.map((item, i) => (
           <li key={i}>
@@ -317,6 +323,21 @@ function RefList({
           </li>
         ))}
       </ul>
+    </RefGroup>
+  );
+}
+
+/** The gutter layout every reference group shares: label left, entries beside it. */
+function RefGroup({ icon, title, children }: { icon: React.ReactNode; title: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1 py-2.5 sm:flex-row sm:gap-4">
+      {/* self-start, or a tall group (an expanded caller tree) centers its own
+          label halfway down the column, away from the row it names. */}
+      <div className="text-muted-foreground flex shrink-0 items-center gap-1.5 self-start font-medium sm:w-28 sm:pt-0.5">
+        {icon}
+        {title}
+      </div>
+      {children}
     </div>
   );
 }

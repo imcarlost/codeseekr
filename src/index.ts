@@ -10,6 +10,7 @@ import { Indexer, type IndexResult, type DriftResult, type ProgressFn, type Embe
 import { HybridSearch, type SearchOptions } from "./search/hybrid.js";
 import { fusedSearch, inspectHandles, type FusedOptions, type FusedResult, type InspectEntry, type InspectOptions } from "./search/fused.js";
 import { assembleFlows, type Flow, type AssembleFlowsOptions } from "./search/flows.js";
+import { pathClass } from "./search/pathClass.js";
 import type { StoredSymbol } from "./types.js";
 import { socketPathFor } from "./embedding/warmSocket.js";
 
@@ -25,6 +26,24 @@ export type { GraphNode, Seed, TraverseOptions } from "./search/traverse.js";
 export { traverse } from "./search/traverse.js";
 export type { TelemetryPoint } from "./telemetry.js";
 export { derivePropensityWeightedPoints } from "./telemetry.js";
+
+/**
+ * One caller group from `callersOf` — the same (caller, file) grouping a
+ * search block's `callers` carries, plus the repo it was found in and whether
+ * the call site is test code. Unlike `CallerRef` it stands on its own rather
+ * than hanging off a block, because it is answered per symbol.
+ */
+export interface CallerSite {
+  repo: string;
+  /** Enclosing definition at the call site; null = top level. */
+  callerNamePath: string | null;
+  relPath: string;
+  /** First call line within the group. */
+  line: number;
+  /** Number of call sites in this (caller, file) group. */
+  count: number;
+  test: boolean;
+}
 
 /** A machine-readable snapshot of the index for agents (`status --json`). */
 export interface StatusReport {
@@ -220,6 +239,29 @@ export class Codeseekr {
       limit: opts.limit ?? 50,
       rankByRelevance: true,
     });
+  }
+
+  /**
+   * Callers of one symbol, by leaf name — the same `call_edges` lookup that
+   * fills a search block's `callers`, answered on its own so the chain can be
+   * walked further up (who calls the caller) without re-running a search.
+   * Structural, no model load.
+   *
+   * Leaf-name resolution is inherited from the edge table, which is what makes
+   * it cheap and also what bounds it: two same-named symbols in a repo answer
+   * as one, exactly as they do inside a search block.
+   */
+  callersOf(symbol: string, opts: { repos?: string[]; limit?: number } = {}): CallerSite[] {
+    const leaf = symbol.split(".").pop() || symbol;
+    const groups = this.store.getCallersOf(leaf, this.repoIdsOrUndefined(opts.repos), opts.limit ?? 20);
+    return groups.map((g) => ({
+      repo: g.repoName,
+      callerNamePath: g.callerNamePath,
+      relPath: g.relPath,
+      line: g.line,
+      count: g.count,
+      test: pathClass(g.relPath) === "test",
+    }));
   }
 
   private repoIdsOrUndefined(names?: string[]): number[] | undefined {

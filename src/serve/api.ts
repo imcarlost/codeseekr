@@ -57,6 +57,8 @@ export class Api {
         return this.symbols(params);
       case "/api/search":
         return this.search(params);
+      case "/api/callers":
+        return this.callers(params);
       case "/api/flows":
         return this.flows(params);
       case "/api/file":
@@ -100,14 +102,7 @@ export class Api {
    */
   private languages(params: URLSearchParams) {
     const names = listParam(params, "repo");
-    let repoIds: number[] | undefined;
-    if (names) {
-      const known = new Map(this.seekr.listRepos().map((r) => [r.name, r.id]));
-      for (const name of names) {
-        if (!known.has(name)) throw new ApiError(404, `unknown repo: ${name}`);
-      }
-      repoIds = names.map((n) => known.get(n)!);
-    }
+    const repoIds = names && this.knownRepoIds(names);
     const rows = this.seekr.store.languageStats(repoIds);
     const lines = rows.reduce((n, r) => n + r.lines, 0);
     return {
@@ -155,6 +150,35 @@ export class Api {
     // search leave an unhandled rejection behind on the queue itself.
     this.searchQueue = queued.catch(() => undefined);
     return queued;
+  }
+
+  /**
+   * Callers of one symbol. Structural and model-free, so it bypasses the search
+   * queue — this backs walking the call chain upward from a result, which is a
+   * click-by-click interaction and must not wait behind a search.
+   */
+  private callers(params: URLSearchParams) {
+    const symbol = (params.get("symbol") ?? "").trim();
+    if (!symbol) throw new ApiError(400, "symbol is required");
+    const names = listParam(params, "repo");
+    // Unknown names 404 rather than silently widening: a caller walk is scoped
+    // to the repo the row came from, and answering it from every repo instead
+    // would look like a real result.
+    if (names) this.knownRepoIds(names);
+    return {
+      symbol,
+      callers: this.seekr.callersOf(symbol, { repos: names, limit: intParam(params, "limit", 20, 1, 100) }),
+    };
+  }
+
+  /** Resolve repo names to ids, 404-ing on any the index does not know. */
+  private knownRepoIds(names: string[]): number[] {
+    const known = new Map(this.seekr.listRepos().map((r) => [r.name, r.id]));
+    return names.map((name) => {
+      const id = known.get(name);
+      if (id === undefined) throw new ApiError(404, `unknown repo: ${name}`);
+      return id;
+    });
   }
 
   /**

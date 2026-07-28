@@ -76,7 +76,10 @@ export function CodeBlock({ code, language, startLine = 1, highlight, scrollTo, 
   }, [scrollTo, html]);
 
   return (
-    <div ref={containerRef} className={cn("overflow-x-auto font-mono text-[13px] leading-[1.6]", className)}>
+    <div
+      ref={containerRef}
+      className={cn("code-surface overflow-x-auto font-mono text-[13px] leading-[1.6]", className)}
+    >
       <table className="w-full border-collapse">
         <tbody>
           {lines.map((line, i) => {

@@ -7546,6 +7546,7 @@ var init_src = __esm({
     init_hybrid();
     init_fused();
     init_flows();
+    init_pathClass();
     init_warmSocket();
     init_types();
     init_config();
@@ -7673,6 +7674,28 @@ var init_src = __esm({
           limit: opts.limit ?? 50,
           rankByRelevance: true
         });
+      }
+      /**
+       * Callers of one symbol, by leaf name — the same `call_edges` lookup that
+       * fills a search block's `callers`, answered on its own so the chain can be
+       * walked further up (who calls the caller) without re-running a search.
+       * Structural, no model load.
+       *
+       * Leaf-name resolution is inherited from the edge table, which is what makes
+       * it cheap and also what bounds it: two same-named symbols in a repo answer
+       * as one, exactly as they do inside a search block.
+       */
+      callersOf(symbol, opts = {}) {
+        const leaf = symbol.split(".").pop() || symbol;
+        const groups = this.store.getCallersOf(leaf, this.repoIdsOrUndefined(opts.repos), opts.limit ?? 20);
+        return groups.map((g) => ({
+          repo: g.repoName,
+          callerNamePath: g.callerNamePath,
+          relPath: g.relPath,
+          line: g.line,
+          count: g.count,
+          test: pathClass(g.relPath) === "test"
+        }));
       }
       repoIdsOrUndefined(names) {
         if (!names || names.length === 0) return void 0;
@@ -8578,6 +8601,8 @@ var init_api = __esm({
             return this.symbols(params);
           case "/api/search":
             return this.search(params);
+          case "/api/callers":
+            return this.callers(params);
           case "/api/flows":
             return this.flows(params);
           case "/api/file":
@@ -8618,14 +8643,7 @@ var init_api = __esm({
        */
       languages(params) {
         const names = listParam(params, "repo");
-        let repoIds;
-        if (names) {
-          const known = new Map(this.seekr.listRepos().map((r) => [r.name, r.id]));
-          for (const name of names) {
-            if (!known.has(name)) throw new ApiError(404, `unknown repo: ${name}`);
-          }
-          repoIds = names.map((n) => known.get(n));
-        }
+        const repoIds = names && this.knownRepoIds(names);
         const rows = this.seekr.store.languageStats(repoIds);
         const lines = rows.reduce((n, r) => n + r.lines, 0);
         return {
@@ -8664,6 +8682,30 @@ var init_api = __esm({
         const queued = this.searchQueue.then(run2, run2);
         this.searchQueue = queued.catch(() => void 0);
         return queued;
+      }
+      /**
+       * Callers of one symbol. Structural and model-free, so it bypasses the search
+       * queue — this backs walking the call chain upward from a result, which is a
+       * click-by-click interaction and must not wait behind a search.
+       */
+      callers(params) {
+        const symbol = (params.get("symbol") ?? "").trim();
+        if (!symbol) throw new ApiError(400, "symbol is required");
+        const names = listParam(params, "repo");
+        if (names) this.knownRepoIds(names);
+        return {
+          symbol,
+          callers: this.seekr.callersOf(symbol, { repos: names, limit: intParam(params, "limit", 20, 1, 100) })
+        };
+      }
+      /** Resolve repo names to ids, 404-ing on any the index does not know. */
+      knownRepoIds(names) {
+        const known = new Map(this.seekr.listRepos().map((r) => [r.name, r.id]));
+        return names.map((name) => {
+          const id = known.get(name);
+          if (id === void 0) throw new ApiError(404, `unknown repo: ${name}`);
+          return id;
+        });
       }
       /**
        * Cross-repo contract flows. Synchronous and model-free (lexical scans over

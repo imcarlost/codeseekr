@@ -1,5 +1,5 @@
 import type { FusedResult } from "@core/search/fused.js";
-import type { Diagnostic, StatusReport, Flow } from "@core/index.js";
+import type { CallerSite, Diagnostic, StatusReport, Flow } from "@core/index.js";
 import type { StoredSymbol } from "@core/types.js";
 
 /*
@@ -20,7 +20,7 @@ export type {
   RelatedRef,
 } from "@core/search/fused.js";
 export type { Provenance } from "@core/search/traverse.js";
-export type { Diagnostic, StatusReport, Flow, FlowMember } from "@core/index.js";
+export type { Diagnostic, StatusReport, Flow, FlowMember, CallerSite } from "@core/index.js";
 export type { StoredSymbol } from "@core/types.js";
 
 /** `status`, plus the readiness verdict the CLI branches on. */
@@ -73,6 +73,12 @@ export interface FileResponse {
 
 export interface FlowsResponse {
   flows: Flow[];
+}
+
+export interface CallersResponse {
+  /** The symbol the callers were resolved for, echoed back. */
+  symbol: string;
+  callers: CallerSite[];
 }
 
 export interface SearchParams {
@@ -140,6 +146,13 @@ export const api = {
     if (opts.full) p.set("full", "true");
     for (const r of opts.repos ?? []) p.append("repo", r);
     return get<FusedResult>("/search", p, signal);
+  },
+
+  /** Who calls `symbol` — one level up the call chain, scoped to a repo. */
+  callers: (symbol: string, repo: string, limit?: number, signal?: AbortSignal) => {
+    const p = new URLSearchParams({ symbol, repo });
+    if (limit !== undefined) p.set("limit", String(limit));
+    return get<CallersResponse>("/callers", p, signal);
   },
 
   flows: (repos: string[] | undefined, limit: number | undefined, signal?: AbortSignal) => {
