@@ -3,16 +3,11 @@ import type { FusedResult } from "@/lib/api";
 import { basename, leafName } from "@/lib/anchors";
 import { cn } from "@/lib/utils";
 
-interface Metrics {
-  nodeW: number;
-  nodeH: number;
-  colGap: number;
-  rowGap: number;
-}
-
-/** Full-width layout, and the compact variant for the results sidebar. */
-const FULL: Metrics = { nodeW: 210, nodeH: 54, colGap: 90, rowGap: 14 };
-const COMPACT: Metrics = { nodeW: 136, nodeH: 40, colGap: 40, rowGap: 10 };
+/** Row height, vertical gap, left rail reserved for edge arcs, indent per hop. */
+const ROW_H = 34;
+const ROW_GAP = 6;
+const RAIL_W = 26;
+const HOP_INDENT = 14;
 
 interface Node {
   id: string;
@@ -21,8 +16,6 @@ interface Node {
   hop: number;
   reachedBy: number;
   hasBody: boolean;
-  col: number;
-  row: number;
   x: number;
   y: number;
 }
@@ -38,8 +31,6 @@ export interface SubgraphProps {
   result: FusedResult;
   selectedId: string | null;
   onSelect: (id: string) => void;
-  /** Narrow-column variant: smaller nodes, single-line labels. */
-  compact?: boolean;
 }
 
 /** Stable identity for a block, matching the engine's `repo:relPath:startLine`. */
@@ -48,24 +39,20 @@ export function blockId(repo: string, relPath: string, startLine: number): strin
 }
 
 /**
- * The assembled subgraph, laid out in columns by hop distance from a retrieval
- * seed.
+ * The assembled subgraph as a vertical rail, sized for a narrow sidebar.
  *
- * A force simulation is the reflex here and it is the wrong tool: the default
- * traversal budget is 12 nodes, and at that size a physics layout is both
- * non-deterministic between renders and worse at showing the one thing that
- * matters — how far a symbol sits from something that actually matched. Hop is
- * the x-axis, so distance is literal and the same query always draws the same
- * picture.
- *
- * Nodes are HTML positioned over an SVG edge layer rather than SVG `<text>`,
- * which buys real text truncation and hover states for free.
+ * The earlier hop-per-column layout put distance on the x-axis, which reads
+ * well full-width but forces horizontal scrolling inside a ~330px card — the
+ * one gesture a sidebar must never demand. Here the list runs top-to-bottom
+ * (seeds first, then each hop ring), hop shows as indent + the colored left
+ * edge, and call edges are arcs drawn commit-graph-style in the left rail.
+ * Same information, one scroll axis, and deterministic: the same query always
+ * draws the same picture.
  */
-export function Subgraph({ result, selectedId, onSelect, compact = false }: SubgraphProps) {
+export function Subgraph({ result, selectedId, onSelect }: SubgraphProps) {
   const [hovered, setHovered] = useState<string | null>(null);
 
-  const m = compact ? COMPACT : FULL;
-  const { nodes, edges, width, height } = useMemo(() => buildGraph(result, m), [result, m]);
+  const { nodes, edges, height } = useMemo(() => buildGraph(result), [result]);
   if (nodes.length === 0) return null;
 
   const active = hovered ?? selectedId;
@@ -82,9 +69,9 @@ export function Subgraph({ result, selectedId, onSelect, compact = false }: Subg
   const maxHop = Math.max(...nodes.map((n) => n.hop));
 
   return (
-    <div className="overflow-x-auto">
-      <div className="relative mx-auto" style={{ width, height, minWidth: width }}>
-        <svg className="absolute inset-0 overflow-visible" width={width} height={height}>
+    <div>
+      <div className="relative w-full" style={{ height }}>
+        <svg className="absolute inset-0 h-full w-full overflow-visible">
           <defs>
             <marker id="sg-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
               <path d="M0,0 L8,4 L0,8 z" fill="currentColor" />
@@ -98,7 +85,7 @@ export function Subgraph({ result, selectedId, onSelect, compact = false }: Subg
             return (
               <path
                 key={i}
-                d={edgePath(a, b, m)}
+                d={edgePath(a, b)}
                 fill="none"
                 stroke="currentColor"
                 strokeWidth={lit ? 1.75 : 1}
@@ -120,33 +107,26 @@ export function Subgraph({ result, selectedId, onSelect, compact = false }: Subg
               onClick={() => onSelect(n.id)}
               onMouseEnter={() => setHovered(n.id)}
               onMouseLeave={() => setHovered(null)}
-              style={{ left: n.x, top: n.y, width: m.nodeW, height: m.nodeH, borderLeftColor: hopColor(n.hop) }}
+              style={{ left: n.x, right: 0, top: n.y, height: ROW_H, borderLeftColor: hopColor(n.hop) }}
               className={cn(
-                "bg-card absolute flex flex-col justify-center gap-0.5 rounded-md border border-l-3 px-2.5 text-left transition-all",
+                "bg-card absolute flex items-center gap-1.5 rounded-md border border-l-3 px-2.5 text-left transition-all",
                 "hover:border-foreground/30 hover:shadow-md",
                 selectedId === n.id && "ring-ring/60 ring-2",
                 dim && "opacity-35",
               )}
-              title={compact ? `${n.label} · ${n.file}` : undefined}
+              title={`${n.label} · ${n.file}`}
             >
-              <div className="flex items-center gap-1.5">
-                <span className="truncate font-mono text-xs font-medium">{n.label}</span>
-                {n.reachedBy > 1 && (
-                  <span
-                    className="text-[10px] font-semibold tabular-nums"
-                    style={{ color: hopColor(n.hop) }}
-                    title={`${n.reachedBy} seeds converge here`}
-                  >
-                    ×{n.reachedBy}
-                  </span>
-                )}
-              </div>
-              {!compact && (
-                <div className="text-muted-foreground flex items-center gap-1 truncate text-[10px]">
-                  <span className="truncate">{n.file}</span>
-                  {!n.hasBody && <span className="shrink-0 opacity-70">· outline</span>}
-                </div>
+              <span className="min-w-0 truncate font-mono text-xs font-medium">{n.label}</span>
+              {n.reachedBy > 1 && (
+                <span
+                  className="shrink-0 text-[10px] font-semibold tabular-nums"
+                  style={{ color: hopColor(n.hop) }}
+                  title={`${n.reachedBy} seeds converge here`}
+                >
+                  ×{n.reachedBy}
+                </span>
               )}
+              {!n.hasBody && <span className="text-muted-foreground shrink-0 text-[10px] opacity-70">outline</span>}
             </button>
           );
         })}
@@ -170,34 +150,36 @@ function hopColor(hop: number): string {
 }
 
 /**
- * A cubic bezier between the facing sides of two nodes. Edges can run backwards
- * (a `calls` edge points from a deeper symbol to the shallower one it invokes),
- * so the exit side is chosen per edge rather than assumed to be the right one.
+ * A commit-graph-style arc between two rows, bowing into the left rail. Both
+ * endpoints sit on each node's left edge; the bow deepens a little with row
+ * distance so stacked long edges stay distinguishable, clamped so it never
+ * leaves the rail.
  */
-function edgePath(a: Node, b: Node, m: Metrics): string {
-  const forward = b.x >= a.x;
-  const x1 = forward ? a.x + m.nodeW : a.x;
-  const x2 = forward ? b.x : b.x + m.nodeW;
-  const y1 = a.y + m.nodeH / 2;
-  const y2 = b.y + m.nodeH / 2;
-  const dx = Math.max(30, Math.abs(x2 - x1) * 0.5) * (forward ? 1 : -1);
-  return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+function edgePath(a: Node, b: Node): string {
+  const x1 = a.x;
+  const y1 = a.y + ROW_H / 2;
+  const x2 = b.x;
+  const y2 = b.y + ROW_H / 2;
+  const rows = Math.abs(y2 - y1) / (ROW_H + ROW_GAP);
+  const bow = Math.min(RAIL_W - 2, 10 + rows * 4);
+  const cx = Math.max(2, Math.min(x1, x2) - bow);
+  return `M${x1},${y1} C${cx},${y1} ${cx},${y2} ${x2},${y2}`;
 }
 
-/**
- * Flatten the result into positioned nodes plus the edges its `via` records
- * describe. `via` names a parent by name path and file, so parents are looked
- * up through an index keyed the same way; an edge whose parent fell outside the
- * traversal budget simply doesn't render.
- */
 /** Node and edge counts for a results header, without paying for a layout. */
 export function graphCounts(result: FusedResult): { nodes: number; edges: number } {
   const { raw, edges } = collectGraph(result);
   return { nodes: raw.length, edges: edges.length };
 }
 
-function collectGraph(result: FusedResult): { raw: Omit<Node, "col" | "row" | "x" | "y">[]; edges: Edge[] } {
-  const raw: Omit<Node, "col" | "row" | "x" | "y">[] = [];
+/**
+ * Flatten the result into nodes plus the edges its `via` records describe.
+ * `via` names a parent by name path and file, so parents are looked up through
+ * an index keyed the same way; an edge whose parent fell outside the traversal
+ * budget simply doesn't render.
+ */
+function collectGraph(result: FusedResult): { raw: Omit<Node, "x" | "y">[]; edges: Edge[] } {
+  const raw: Omit<Node, "x" | "y">[] = [];
   /** `namePath\0relPath` → node id, for resolving Provenance.from. */
   const bySymbol = new Map<string, string>();
   const edges: Edge[] = [];
@@ -237,33 +219,25 @@ function collectGraph(result: FusedResult): { raw: Omit<Node, "col" | "row" | "x
   return { raw, edges };
 }
 
-function buildGraph(
-  result: FusedResult,
-  m: Metrics,
-): { nodes: Node[]; edges: Edge[]; width: number; height: number } {
+function buildGraph(result: FusedResult): { nodes: Node[]; edges: Edge[]; height: number } {
   const { raw, edges } = collectGraph(result);
 
-  // Column by hop, ordered within a column by the order the engine emitted
-  // (already best-first), so the strongest symbols sit at the top of each ring.
-  const rows = new Map<number, number>();
-  const nodes: Node[] = raw.map((n) => {
-    const row = rows.get(n.hop) ?? 0;
-    rows.set(n.hop, row + 1);
-    return {
-      ...n,
-      col: n.hop,
-      row,
-      x: n.hop * (m.nodeW + m.colGap),
-      y: row * (m.nodeH + m.rowGap),
-    };
-  });
+  // Seeds first, then each hop ring, keeping the engine's emission order
+  // (already best-first) within a ring — the strongest symbols sit at the top.
+  const ordered = raw
+    .map((n, i) => ({ n, i }))
+    .sort((a, b) => a.n.hop - b.n.hop || a.i - b.i)
+    .map(({ n }) => n);
 
-  const cols = Math.max(...nodes.map((n) => n.col), 0) + 1;
-  const maxRows = Math.max(...rows.values(), 1);
+  const nodes: Node[] = ordered.map((n, row) => ({
+    ...n,
+    x: RAIL_W + n.hop * HOP_INDENT,
+    y: row * (ROW_H + ROW_GAP),
+  }));
+
   return {
     nodes,
     edges,
-    width: cols * m.nodeW + (cols - 1) * m.colGap,
-    height: maxRows * m.nodeH + (maxRows - 1) * m.rowGap,
+    height: nodes.length * (ROW_H + ROW_GAP) - ROW_GAP,
   };
 }

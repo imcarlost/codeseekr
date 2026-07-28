@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Sidebar } from "@/components/Sidebar";
 import { SearchView } from "@/views/SearchView";
 import { SymbolsView } from "@/views/SymbolsView";
 import { DashboardView } from "@/views/DashboardView";
@@ -84,29 +85,32 @@ export default function App() {
         </div>
       </header>
 
-      <main className="min-w-0 px-6 py-6">
-        <div className="mx-auto max-w-7xl">
-          {error && (
-            <p className="text-destructive mb-4 text-sm">
-              Cannot reach the codeseekr server: {error}
-            </p>
-          )}
+      <div className="flex items-start">
+        <Sidebar repos={repos} selected={scope} onChange={setScope} />
 
-          {file ? (
-            <FileView anchor={file} onBack={() => setFile(null)} />
-          ) : (
-            <>
+        <main className="min-w-0 flex-1 px-6 py-6">
+          <div className="mx-auto max-w-7xl">
+            {error && (
+              <p className="text-destructive mb-4 text-sm">
+                Cannot reach the codeseekr server: {error}
+              </p>
+            )}
+
+            {file && <FileView anchor={file} onBack={() => setFile(null)} />}
+
+            {/* The tab tree stays mounted (hidden) under the file viewer: a
+                search took a model load to produce, and unmounting SearchView
+                would re-run it the moment the user comes back. */}
+            <div className={file ? "hidden" : undefined}>
               <div className={tab === "search" ? "" : "hidden"}>
-                <SearchView repos={repos} scope={scope} onScopeChange={setScope} onOpen={openFile} />
+                <SearchView scope={scope} onOpen={openFile} />
               </div>
-              {tab === "symbols" && (
-                <SymbolsView repos={repos} scope={scope} onScopeChange={setScope} onOpen={openFile} />
-              )}
+              {tab === "symbols" && <SymbolsView scope={scope} onOpen={openFile} />}
               {tab === "index" && <DashboardView status={status} repos={repos} />}
-            </>
-          )}
-        </div>
-      </main>
+            </div>
+          </div>
+        </main>
+      </div>
     </div>
   );
 }

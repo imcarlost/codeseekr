@@ -1,18 +1,8 @@
-import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  ChevronDown,
-  Copy,
-  ExternalLink,
-  FileCode2,
-  FlaskConical,
-  Layers,
-} from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ChevronDown, FileCode2, FlaskConical, Layers } from "lucide-react";
 import type { FusedBlock } from "@/lib/api";
 import type { Anchor } from "@/lib/anchors";
 import { basename, dirname, leafName } from "@/lib/anchors";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -27,8 +17,6 @@ export interface ResultRowProps {
   block: FusedBlock;
   repo: string;
   relPath: string;
-  /** Absolute path of the containing file, for the editor link. */
-  absPath: string;
   id: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -50,7 +38,6 @@ export function ResultRow({
   block,
   repo,
   relPath,
-  absPath,
   id,
   open,
   onOpenChange,
@@ -89,28 +76,41 @@ export function ResultRow({
 
           <span className="ml-auto flex shrink-0 items-center gap-3">
             {!open && <ConfidenceMeter block={block} size="mini" />}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpen(anchor);
-              }}
-              className="text-muted-foreground hover:text-foreground hidden truncate font-mono text-xs transition-colors sm:block"
-              title={`${relPath}:${block.startLine}`}
-            >
-              <span className="opacity-60">{dirname(relPath)}</span>
-              {basename(relPath)}:{block.startLine}
-            </button>
+            {/* Plain text while collapsed: the whole row is the expand target,
+                and a nested link here made expanding a game of pixel-hunting.
+                The expanded card carries the clickable path instead. */}
+            {open ? (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpen(anchor);
+                }}
+                className="text-muted-foreground hover:text-foreground hidden truncate font-mono text-xs transition-colors sm:block"
+                title={`Open ${relPath}:${block.startLine}`}
+              >
+                <span className="opacity-60">{dirname(relPath)}</span>
+                {basename(relPath)}:{block.startLine}
+              </button>
+            ) : (
+              <span
+                className="text-muted-foreground hidden truncate font-mono text-xs sm:block"
+                title={`${relPath}:${block.startLine}`}
+              >
+                <span className="opacity-60">{dirname(relPath)}</span>
+                {basename(relPath)}:{block.startLine}
+              </span>
+            )}
             <ChevronDown className={cn("text-muted-foreground size-4 transition-transform", open && "rotate-180")} />
           </span>
         </div>
 
         <CollapsibleContent>
-          <div className="flex flex-wrap items-start justify-between gap-3 px-4 pb-3">
-            <div className="min-w-0 space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="secondary" className="text-[10px]">
-                  {block.kind}
-                </Badge>
+          <div className="space-y-2 px-4 pb-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" className="text-[10px]">
+                {block.kind}
+              </Badge>
+              <ConfidenceMeter block={block} size="full" />
                 {block.reachedBy > 1 && (
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -135,49 +135,26 @@ export function ResultRow({
                     </TooltipContent>
                   </Tooltip>
                 )}
-                {block.body && (
-                  <Badge variant="outline" className="gap-1 text-[10px]">
-                    <FileCode2 className="size-3" />
-                    source attached
-                  </Badge>
-                )}
-              </div>
-
-              {block.via.length > 0 && (
-                <div className="text-muted-foreground text-xs">
-                  reached because{" "}
-                  {block.via.slice(0, 2).map((v, i) => (
-                    <span key={i}>
-                      {i > 0 && ", "}
-                      <span className="font-mono">{leafName(v.from)}</span>{" "}
-                      {v.direction === "calls" ? "is called by this" : "calls this"}
-                    </span>
-                  ))}
-                </div>
+              {block.body && (
+                <Badge variant="outline" className="gap-1 text-[10px]">
+                  <FileCode2 className="size-3" />
+                  source attached
+                </Badge>
               )}
-
-              <div className="flex items-center gap-1">
-                <Button asChild variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs">
-                  <a href={`vscode://file${absPath}:${block.startLine}`} title="Open in VS Code">
-                    <ExternalLink className="size-3" />
-                    Open in editor
-                  </a>
-                </Button>
-                {block.body && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 gap-1.5 px-2 text-xs"
-                    onClick={() => navigator.clipboard.writeText(block.body!)}
-                  >
-                    <Copy className="size-3" />
-                    Copy source
-                  </Button>
-                )}
-              </div>
             </div>
 
-            <ConfidenceMeter block={block} size="full" />
+            {block.via.length > 0 && (
+              <div className="text-muted-foreground text-xs">
+                reached because{" "}
+                {block.via.slice(0, 2).map((v, i) => (
+                  <span key={i}>
+                    {i > 0 && ", "}
+                    <span className="font-mono">{leafName(v.from)}</span>{" "}
+                    {v.direction === "calls" ? "is called by this" : "calls this"}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {block.body ? (

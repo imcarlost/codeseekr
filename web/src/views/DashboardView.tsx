@@ -7,7 +7,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { LanguageStats } from "@/components/LanguageStats";
 import { cn } from "@/lib/utils";
 
 export interface DashboardViewProps {
@@ -115,17 +114,6 @@ export function DashboardView({ status, repos }: DashboardViewProps) {
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        {/* Whole-index view on purpose: the Index tab reports the store, not the
-            current scope, so the breakdown ignores the search scope. */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-sm">Languages</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <LanguageStats repos={[]} />
-          </CardContent>
-        </Card>
-
         <Card>
           <CardHeader>
             <CardTitle className="text-sm">Health checks</CardTitle>

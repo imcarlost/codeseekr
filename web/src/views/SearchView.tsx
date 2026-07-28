@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Braces, CircleCheck, Loader2, Search, TriangleAlert } from "lucide-react";
-import { api, type FlowsResponse, type FusedBlock, type FusedResult, type RepoRow } from "@/lib/api";
+import { CircleCheck, CircleHelp, Loader2, Search, TriangleAlert } from "lucide-react";
+import { api, type FlowsResponse, type FusedBlock, type FusedResult } from "@/lib/api";
 import type { Anchor } from "@/lib/anchors";
 import { useAsync } from "@/lib/useAsync";
 import { Button } from "@/components/ui/button";
@@ -10,17 +10,14 @@ import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Subgraph, blockId, graphCounts } from "@/components/Subgraph";
 import { ResultRow } from "@/components/ResultRow";
-import { ScopeSelect } from "@/components/ScopeSelect";
 import { FlowCard } from "@/components/FlowCard";
-import { AgentOutputCard, copyResultJson } from "@/components/AgentOutputCard";
 
 export interface SearchViewProps {
-  repos: RepoRow[] | null;
-  /** Repo scope, app-level; empty means every registered repo. */
+  /** Repo scope from the sidebar; empty means every registered repo. */
   scope: string[];
-  onScopeChange: (next: string[]) => void;
   onOpen: (anchor: Anchor) => void;
 }
 
@@ -53,11 +50,10 @@ interface Row {
   block: FusedBlock;
   repo: string;
   relPath: string;
-  absPath: string;
   id: string;
 }
 
-export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewProps) {
+export function SearchView({ scope, onOpen }: SearchViewProps) {
   const [draft, setDraft] = useState<Query>(() => ({ ...INITIAL, ...readHash() }));
   const [committed, setCommitted] = useState<Query | null>(() => {
     const fromHash = readHash();
@@ -76,7 +72,7 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
 
   // Scope is a dependency of the search, not of the form: narrowing the scope
   // re-runs the committed query against the new selection rather than leaving
-  // results on screen that no longer match what the dropdown says is selected.
+  // results on screen that no longer match what the sidebar says is selected.
   const { data, error, loading, elapsedMs } = useAsync<FusedResult>(
     (signal) => api.search({ ...committed!, repos: scope }, signal),
     [committed, scope.join(",")],
@@ -105,7 +101,6 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
         block,
         repo: f.repo,
         relPath: f.relPath,
-        absPath: f.absPath,
         id: blockId(f.repo, f.relPath, block.startLine),
       })),
     );
@@ -175,10 +170,6 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
         </div>
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-          <LabeledControl label="Scope">
-            <ScopeSelect repos={repos} selected={scope} onChange={onScopeChange} />
-          </LabeledControl>
-
           <LabeledControl label="Mode">
             <Select
               value={draft.mode}
@@ -190,7 +181,10 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
                   <span className="text-muted-foreground text-[10px]">{MODE_SUB[draft.mode]}</span>
                 </span>
               </SelectTrigger>
-              <SelectContent>
+              {/* position="popper" is load-bearing: the default item-aligned
+                  placement cannot measure these two-line items and renders the
+                  open list off-screen. */}
+              <SelectContent position="popper">
                 {(Object.keys(MODE_LABEL) as Query["mode"][]).map((mode) => (
                   <SelectItem key={mode} value={mode}>
                     <span className="flex flex-col items-start leading-tight">
@@ -220,25 +214,28 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
             </Select>
           </LabeledControl>
 
-          <LabeledControl label="Seeds">
+          <LabeledControl
+            label="Results"
+            hint="How many top matches the search starts from. The call-graph context around them grows from these, so more results also means a wider subgraph."
+          >
             <Select
               value={String(draft.limit)}
               onValueChange={(v) => setDraft({ ...draft, limit: Number(v) })}
             >
-              <SelectTrigger className="w-[90px]">
+              <SelectTrigger className="w-[130px]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 {[3, 5, 8, 12, 20].map((n) => (
                   <SelectItem key={n} value={String(n)}>
-                    {n}
+                    {n} matches
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </LabeledControl>
 
-          <div className="flex items-center gap-2 self-end pb-2">
+          <div className="flex items-center gap-2 self-center">
             <Switch
               id="full"
               checked={draft.full}
@@ -260,9 +257,17 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
       )}
 
       {loading && (
-        <div className="space-y-3">
-          <Skeleton className="h-40 w-full" />
-          <Skeleton className="h-52 w-full" />
+        <div className="space-y-4">
+          <Skeleton className="h-4 w-44" />
+          <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_330px]">
+            <div className="space-y-3">
+              <Skeleton className="h-64 w-full" />
+              {[0, 1, 2, 3].map((i) => (
+                <Skeleton key={i} className="h-11 w-full" />
+              ))}
+            </div>
+            <Skeleton className="hidden h-80 w-full lg:block" />
+          </div>
         </div>
       )}
 
@@ -293,17 +298,11 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
             </Alert>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="flex items-center gap-1.5 text-xs">
-              <CircleCheck className="size-3.5 text-(--hop-0)" />
-              Found {rows.length} result{rows.length === 1 ? "" : "s"}
-              {elapsedMs !== null && <span className="text-muted-foreground">in {elapsedMs}ms</span>}
-            </p>
-            <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs" onClick={() => copyResultJson(data)}>
-              <Braces className="size-3" />
-              Export structured result
-            </Button>
-          </div>
+          <p className="flex items-center gap-1.5 text-xs">
+            <CircleCheck className="size-3.5 text-(--hop-0)" />
+            Found {rows.length} result{rows.length === 1 ? "" : "s"}
+            {elapsedMs !== null && <span className="text-muted-foreground">in {elapsedMs}ms</span>}
+          </p>
 
           <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_330px]">
             <div className="space-y-3">
@@ -314,7 +313,6 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
                   block={row.block}
                   repo={row.repo}
                   relPath={row.relPath}
-                  absPath={row.absPath}
                   id={row.id}
                   open={expanded.has(row.id)}
                   onOpenChange={(open) => setRowOpen(row.id, open)}
@@ -338,14 +336,12 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
                     {counts.edges === 1 ? "" : "s"}
                   </p>
                 </div>
-                <Subgraph result={data} selectedId={selected} onSelect={onSelectNode} compact />
+                <Subgraph result={data} selectedId={selected} onSelect={onSelectNode} />
               </div>
 
               {flows.map((flow) => (
                 <FlowCard key={flow.handle} flow={flow} onOpen={onOpen} />
               ))}
-
-              <AgentOutputCard data={data} />
             </div>
           </div>
         </div>
@@ -354,10 +350,28 @@ export function SearchView({ repos, scope, onScopeChange, onOpen }: SearchViewPr
   );
 }
 
-function LabeledControl({ label, children }: { label: string; children: React.ReactNode }) {
+function LabeledControl({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="flex items-center gap-2">
-      <span className="text-muted-foreground text-xs">{label}</span>
+      <span className="text-muted-foreground flex items-center gap-1 text-xs">
+        {label}
+        {hint && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <CircleHelp className="size-3 cursor-help opacity-70" />
+            </TooltipTrigger>
+            <TooltipContent className="max-w-60">{hint}</TooltipContent>
+          </Tooltip>
+        )}
+      </span>
       {children}
     </div>
   );
@@ -365,9 +379,9 @@ function LabeledControl({ label, children }: { label: string; children: React.Re
 
 /**
  * Persist the committed query in the location hash so results survive a reload.
- * Scope rides along even though it is owned by App — a link that reproduces the
- * query but not the repos it ran against reproduces a different result. App
- * reads it back on mount.
+ * Scope rides along even though it is owned by the sidebar — a link that
+ * reproduces the query but not the repos it ran against reproduces a different
+ * result. App reads it back on mount.
  */
 function writeHash(q: Query, scope: string[]): void {
   const p = new URLSearchParams({ q: q.q });

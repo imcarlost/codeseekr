@@ -137,6 +137,32 @@
     @apply bg-background text-foreground;
     font-synthesis-weight: none;
   }
+  /*
+   * Native scrollbars follow the theme instead of the OS default, which reads
+   * as a foreign element against the dark surfaces. The standard properties
+   * cover Firefox and Chromium ≥121; the -webkit pseudo-elements cover Safari
+   * and older Chromium (ignored wherever the standard ones apply).
+   */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--border);
+    border-radius: 5px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--muted-foreground);
+  }
 }
 
 /*

@@ -12,6 +12,10 @@ const TOP_N = 7;
 export interface LanguageStatsProps {
   /** Repo scope; empty means every registered repo. */
   repos: string[];
+  /** Hide the "Languages" heading (the sidebar's collapsible header names the section instead). */
+  title?: boolean;
+  /** Languages listed before the tail rolls up into "Other" (default 7). */
+  top?: number;
 }
 
 /**
@@ -21,7 +25,7 @@ export interface LanguageStatsProps {
  * rolled-up tail is a real remainder rather than a rounding artifact: the rows
  * on screen plus "Other" always sum to 100%.
  */
-export function LanguageStats({ repos }: LanguageStatsProps) {
+export function LanguageStats({ repos, title = true, top = TOP_N }: LanguageStatsProps) {
   const { data, error, loading } = useAsync<LanguagesResponse>(
     (signal) => api.languages(repos.length ? repos : undefined, signal),
     [repos.join(",")],
@@ -29,20 +33,24 @@ export function LanguageStats({ repos }: LanguageStatsProps) {
 
   const { rows, other } = useMemo(() => {
     const all = data?.languages ?? [];
-    const head = all.slice(0, TOP_N);
-    const tail = all.slice(TOP_N);
+    const head = all.slice(0, top);
+    const tail = all.slice(top);
     return {
       rows: head,
       other: tail.length
         ? { count: tail.length, share: tail.reduce((n, l) => n + l.share, 0) }
         : null,
     };
-  }, [data]);
+  }, [data, top]);
 
   return (
     <div className="space-y-2.5">
       <div className="flex items-baseline justify-between gap-2">
-        <h2 className="text-muted-foreground text-[11px] font-medium tracking-wide uppercase">Languages</h2>
+        {title ? (
+          <h2 className="text-muted-foreground text-[11px] font-medium tracking-wide uppercase">Languages</h2>
+        ) : (
+          <span className="text-muted-foreground text-[10px]">indexed</span>
+        )}
         {data && data.totalLines > 0 && (
           <Tooltip>
             <TooltipTrigger asChild>
