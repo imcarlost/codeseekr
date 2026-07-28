@@ -35,7 +35,12 @@ import {
 } from "./lib/metrics.mjs";
 import {
   brierScore,
+  brierSkillScore,
+  baseRate,
   reliabilityBins,
+  quantileBins,
+  rocAuc,
+  crossValidatedPoints,
   expectedCalibrationError,
   precisionCoverageCurve,
   decideBandsVsPercentage,
@@ -452,24 +457,33 @@ function report(run, outcomes) {
 
   if (run.calibration) {
     const c = run.calibration;
+    const num = (x, d = 3) => (x === null || x === undefined ? "—" : x.toFixed(d));
     console.log(
       `\ncalibration: ${c.labeled} labeled + ${c.telemetry.n} telemetry point(s)` +
         (c.telemetry.found ? ` (telemetry: ${c.telemetry.path})` : ` (no telemetry.jsonl at ${c.telemetry.path})`) +
-        ` · Brier ${c.brier === null ? "—" : c.brier.toFixed(3)} · ECE ${c.ece === null ? "—" : c.ece.toFixed(3)}`,
+        ` · base rate ${num(c.baseRate)} · AUC ${num(c.discrimination.auc)}`,
     );
+    console.log(
+      `  raw score:  Brier ${num(c.raw.brier)} · ECE ${num(c.raw.ece)} · skill ${num(c.raw.skill)}` +
+        `   (a percentile rank is not a probability — expected to look bad here)`,
+    );
+    console.log(
+      `  held out:   Brier ${num(c.heldOut.brier)} · ECE ${num(c.heldOut.ece)} · skill ${num(c.heldOut.skill)}` +
+        `   (isotonic, out-of-fold, n=${c.heldOut.n})`,
+    );
+    // Equal-mass, not equal-width: this is the table that shows separation when
+    // the score is saturated. A flat "hit rate" column means no discrimination.
     console.table(
-      c.reliability
-        .filter((b) => b.n > 0)
-        .map((b) => ({
-          bin: `${b.lo.toFixed(1)}–${b.hi.toFixed(1)}`,
-          n: b.n,
-          "mean predicted": b.meanPredicted.toFixed(3),
-          "mean observed": b.meanObserved.toFixed(3),
-        })),
+      c.quantiles.map((b) => ({
+        "score range": `${b.lo.toFixed(3)}–${b.hi.toFixed(3)}`,
+        n: b.n,
+        "mean predicted": b.meanPredicted.toFixed(3),
+        "hit rate": b.meanObserved.toFixed(3),
+      })),
     );
     console.log(
       c.decision.ok
-        ? `  → held-out evidence supports a raw percentage (n=${c.decision.n}, ECE ${c.decision.ece.toFixed(3)})`
+        ? `  → a percentage is derivable (AUC ${num(c.decision.auc)}, held-out ECE ${num(c.decision.calibrated.ece)}) — see bench/README.md before shipping one`
         : `  → BANDS STAY: ${c.decision.reason}`,
     );
   }
@@ -556,22 +570,44 @@ function loadTelemetryPoints(loadConfig, derivePropensityWeightedPoints, explici
 }
 
 /**
- * Phase 6: does `distinctiveness`, read as a stated confidence, match the
- * observed hit rate? Combines the bench's hand-labeled calibration points
- * (weight 1 each, from the same candidate labels `bandAgreement` uses) with
- * propensity-weighted telemetry points, when any were found. See
- * bench/lib/calibration.mjs for what each metric means and its refusal
- * criteria; bandEntries' running interpretation lives in bench/README.md.
+ * Phase 6: could a percentage be derived from `distinctiveness`? Combines the
+ * bench's hand-labeled calibration points (weight 1 each, from the same
+ * candidate labels `bandAgreement` uses) with propensity-weighted telemetry
+ * points, when any were found.
+ *
+ * Both framings are reported side by side because they answer different
+ * questions and only the second is phase 6's: `raw` scores the score as
+ * displayed today (equal-width bins, where a percentile rank is expected to
+ * look terrible), `discrimination` asks whether it orders relevant above
+ * irrelevant at all, and `heldOut` scores an out-of-fold isotonic
+ * recalibration of it. See bench/lib/calibration.mjs for what each metric
+ * means and its refusal criteria; the running interpretation is in
+ * bench/README.md.
  */
 function summarizeCalibration(labelPoints, telemetryInfo) {
   const allPoints = labelPoints.concat(telemetryInfo.points);
   if (allPoints.length === 0) return undefined;
+  const heldOutPoints = crossValidatedPoints(allPoints);
   return {
     labeled: labelPoints.length,
     telemetry: { n: telemetryInfo.points.length, path: telemetryInfo.path, found: telemetryInfo.found },
-    brier: brierScore(allPoints),
-    ece: expectedCalibrationError(allPoints),
-    reliability: reliabilityBins(allPoints),
+    baseRate: baseRate(allPoints),
+    discrimination: { auc: rocAuc(allPoints) },
+    raw: {
+      brier: brierScore(allPoints),
+      ece: expectedCalibrationError(allPoints),
+      skill: brierSkillScore(allPoints),
+      reliability: reliabilityBins(allPoints),
+    },
+    // Equal-mass bins over the raw score: survives the saturation that empties
+    // the equal-width reliability bins, so this is where separation shows up.
+    quantiles: quantileBins(allPoints),
+    heldOut: {
+      n: heldOutPoints.length,
+      brier: brierScore(heldOutPoints),
+      ece: expectedCalibrationError(heldOutPoints),
+      skill: brierSkillScore(heldOutPoints),
+    },
     precisionCoverage: precisionCoverageCurve(allPoints, ABSTENTION_THRESHOLDS),
     decision: decideBandsVsPercentage(allPoints),
   };

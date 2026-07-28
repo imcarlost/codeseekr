@@ -47,6 +47,7 @@ const DEFAULTS: CodeseekrConfig = {
     maxBlockLines: 80,
     distinctiveness: {
       estimator: "sample-tail",
+      nullScope: "repo",
       sampleSize: 512,
       // Percentile-space cutoffs: top 5% of the null distribution reads
       // "high", top 30% "medium", the rest "low".

@@ -281,6 +281,16 @@ export interface CodeseekrConfig {
        * corpus exceeds fullScanLimit).
        */
       estimator: "sample-tail" | "local-fdr";
+      /**
+       * Which null a hit is percentile-ranked against. "repo" (default):
+       * the fixed random sample drawn from the hit's own repo, falling back
+       * to the global sample for repos too small to have one — this is what
+       * keeps the score meaningful on heterogeneous stores, where a global
+       * null is mostly other languages and every on-topic hit beats it
+       * (phase 6 measured that as AUC ~0.5, i.e. no signal at all).
+       * "global": the old single cross-repo sample, kept for comparison.
+       */
+      nullScope: "repo" | "global";
       /** Background null-sample size (Store.ensureVectorSample). */
       sampleSize: number;
       /** Band cutoffs on the [0,1] distinctiveness score. */

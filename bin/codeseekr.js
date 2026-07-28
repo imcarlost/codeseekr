@@ -3146,6 +3146,7 @@ var init_config = __esm({
         maxBlockLines: 80,
         distinctiveness: {
           estimator: "sample-tail",
+          nullScope: "repo",
           sampleSize: 512,
           // Percentile-space cutoffs: top 5% of the null distribution reads
           // "high", top 30% "medium", the rest "low".
@@ -4154,27 +4155,68 @@ var init_store = __esm({
       /** Default sample size, sized against the resolution the plan documents (~0.2pp at 512). */
       static DEFAULT_SAMPLE_SIZE = 512;
       /**
-       * (Re)draw the fixed random sample of chunk ids the distinctiveness signal's
-       * null distribution is computed against, unless a sample already exists for
-       * the current embedding model. A no-op without vectors. Invalidated
-       * implicitly on a model swap (the stored `vector_sample_model` tag stops
-       * matching), same trigger as the existing dims-mismatch check.
+       * Repos with fewer embedded chunks than this get no per-repo sample and
+       * fall back to the global one. Below it the percentile is too coarse to
+       * mean anything (at 64 points each sampled chunk moves the score 1.6pp),
+       * and a tiny same-repo null is noisier than a large global one.
+       */
+      static MIN_REPO_SAMPLE = 64;
+      /**
+       * (Re)draw the fixed random samples the distinctiveness signal's null
+       * distributions are computed against: one global sample, plus one per repo
+       * with enough embedded chunks (see `MIN_REPO_SAMPLE`).
+       *
+       * The per-repo samples exist because the global one breaks on
+       * heterogeneous stores: percentile-ranking a Kotlin hit against a sample
+       * that is mostly unrelated Swift and TypeScript saturates every on-topic
+       * hit at 1.0, which is how the phase 6 cross-corpus check found the signal
+       * carrying zero information (AUC ~0.5) on real multi-repo stores while the
+       * two-repo bench looked fine. Ranking a hit against its own repo's chunks
+       * is what "does this stand out" was always supposed to mean.
+       *
+       * A no-op without vectors. Invalidated as a whole on a model swap (the
+       * stored `vector_sample_model` tag stops matching, and every per-repo key
+       * is redrawn with it — the tag is global, so a stale per-repo sample must
+       * never survive a tag refresh). A repo embedded after the tag was written
+       * gets its sample drawn by the next call. Sample ids can go stale when
+       * their chunks are deleted on reindex; like the global sample, that only
+       * thins the null (getEmbeddings skips missing ids) and self-heals on the
+       * next model swap or explicit redraw.
        */
       ensureVectorSample(sampleSize = _Store.DEFAULT_SAMPLE_SIZE) {
         if (!this.vectorReady) return;
         const model = this.getMeta("embedding_model");
         if (!model) return;
-        if (this.getMeta("vector_sample_model") === model && this.getMeta("vector_sample_ids")) return;
-        const rows = this.db.prepare("SELECT chunk_id AS chunkId FROM vec_chunks ORDER BY RANDOM() LIMIT ?").all(sampleSize);
-        if (rows.length === 0) return;
-        this.setMeta("vector_sample_ids", JSON.stringify(rows.map((r) => Number(r.chunkId))));
-        this.setMeta("vector_sample_model", model);
+        const fresh = this.getMeta("vector_sample_model") === model;
+        if (!fresh || !this.getMeta("vector_sample_ids")) {
+          const rows = this.db.prepare("SELECT chunk_id AS chunkId FROM vec_chunks ORDER BY RANDOM() LIMIT ?").all(sampleSize);
+          if (rows.length === 0) return;
+          this.setMeta("vector_sample_ids", JSON.stringify(rows.map((r) => Number(r.chunkId))));
+          this.setMeta("vector_sample_model", model);
+        }
+        for (const repo of this.listRepos()) {
+          const key = `vector_sample_ids:${repo.id}`;
+          if (fresh && this.getMeta(key)) continue;
+          const rows = this.db.prepare("SELECT chunk_id AS chunkId FROM vec_chunks WHERE repo_id = ? ORDER BY RANDOM() LIMIT ?").all(BigInt(repo.id), sampleSize);
+          this.setMeta(key, rows.length >= _Store.MIN_REPO_SAMPLE ? JSON.stringify(rows.map((r) => Number(r.chunkId))) : "");
+        }
       }
       /** The stored null-sample chunk ids for the current model, or undefined if not ready. */
       getVectorSampleIds() {
+        return this.readSampleMeta("vector_sample_ids");
+      }
+      /**
+       * The per-repo null-sample chunk ids for the current model, or undefined
+       * when the repo has none (too small, not yet drawn, or model swapped) —
+       * callers fall back to `getVectorSampleIds`.
+       */
+      getRepoVectorSampleIds(repoId) {
+        return this.readSampleMeta(`vector_sample_ids:${repoId}`);
+      }
+      readSampleMeta(key) {
         const model = this.getMeta("embedding_model");
         if (!model || this.getMeta("vector_sample_model") !== model) return void 0;
-        const raw = this.getMeta("vector_sample_ids");
+        const raw = this.getMeta(key);
         if (!raw) return void 0;
         try {
           const ids = JSON.parse(raw);
@@ -6511,21 +6553,37 @@ var init_hybrid = __esm({
        */
       attachDistinctiveness(queryVec, repoIds, results) {
         if (!queryVec) return results;
-        const sampleIds = this.store.getVectorSampleIds();
-        if (!sampleIds || sampleIds.length === 0) return results;
-        const nullSample = [...this.store.getEmbeddings(sampleIds).values()].map((v) => cosineSimilarity(queryVec, v));
-        if (nullSample.length === 0) return results;
+        const globalSampleIds = this.store.getVectorSampleIds();
+        if (!globalSampleIds || globalSampleIds.length === 0) return results;
         const dcfg = this.cfg.search.distinctiveness;
-        let corpusPValues;
-        if (dcfg.estimator === "local-fdr") {
-          const corpusIds = this.store.allVectorChunkIds(repoIds, dcfg.fullScanLimit);
-          const corpusCosines = [...this.store.getEmbeddings(corpusIds).values()].map((v) => cosineSimilarity(queryVec, v));
-          corpusPValues = corpusCosines.map((c) => toPValue(c, nullSample));
-        }
+        const cosinesFor = (ids) => [...this.store.getEmbeddings(ids).values()].map((v) => cosineSimilarity(queryVec, v));
+        const nullCache = /* @__PURE__ */ new Map();
+        const nullFor = (repoId) => {
+          const repoIdsForNull = dcfg.nullScope === "repo" ? this.store.getRepoVectorSampleIds(repoId) : void 0;
+          const key = repoIdsForNull ? repoId : "global";
+          const cached2 = nullCache.get(key);
+          if (cached2) return cached2.length > 0 ? cached2 : void 0;
+          const nullSample = cosinesFor(repoIdsForNull ?? globalSampleIds);
+          nullCache.set(key, nullSample);
+          return nullSample.length > 0 ? nullSample : void 0;
+        };
+        const corpusCache = /* @__PURE__ */ new Map();
+        const corpusPValuesFor = (repoId, nullSample) => {
+          const scoped = dcfg.nullScope === "repo" && this.store.getRepoVectorSampleIds(repoId) !== void 0;
+          const key = scoped ? repoId : "global";
+          const cached2 = corpusCache.get(key);
+          if (cached2) return cached2;
+          const corpusIds = this.store.allVectorChunkIds(scoped ? [repoId] : repoIds, dcfg.fullScanLimit);
+          const pValues = cosinesFor(corpusIds).map((c) => toPValue(c, nullSample));
+          corpusCache.set(key, pValues);
+          return pValues;
+        };
         return results.map((r) => {
           if (r.cosine === void 0) return r;
-          if (corpusPValues) {
-            const fdr = localFdr(toPValue(r.cosine, nullSample), corpusPValues);
+          const nullSample = nullFor(r.repoId);
+          if (!nullSample) return r;
+          if (dcfg.estimator === "local-fdr") {
+            const fdr = localFdr(toPValue(r.cosine, nullSample), corpusPValuesFor(r.repoId, nullSample));
             if (!fdr.fallback) return { ...r, distinctiveness: fdr.posterior };
           }
           return { ...r, distinctiveness: percentileRank(r.cosine, nullSample) };

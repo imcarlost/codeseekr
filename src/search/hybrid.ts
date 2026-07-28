@@ -96,23 +96,54 @@ export class HybridSearch {
     results: SearchResult[],
   ): SearchResult[] {
     if (!queryVec) return results;
-    const sampleIds = this.store.getVectorSampleIds();
-    if (!sampleIds || sampleIds.length === 0) return results;
-    const nullSample = [...this.store.getEmbeddings(sampleIds).values()].map((v) => cosineSimilarity(queryVec, v));
-    if (nullSample.length === 0) return results;
-
+    // No global sample means no samples at all (ensureVectorSample draws the
+    // global one before any per-repo one), so this is the "nothing embedded
+    // yet" early exit — taken before any config read, like it always was.
+    const globalSampleIds = this.store.getVectorSampleIds();
+    if (!globalSampleIds || globalSampleIds.length === 0) return results;
     const dcfg = this.cfg.search.distinctiveness;
-    let corpusPValues: number[] | undefined;
-    if (dcfg.estimator === "local-fdr") {
-      const corpusIds = this.store.allVectorChunkIds(repoIds, dcfg.fullScanLimit);
-      const corpusCosines = [...this.store.getEmbeddings(corpusIds).values()].map((v) => cosineSimilarity(queryVec, v));
-      corpusPValues = corpusCosines.map((c) => toPValue(c, nullSample));
-    }
+
+    // One null per repo present in the results (falling back to the global
+    // sample), computed lazily and shared across that repo's hits. Under
+    // `nullScope: "global"` every hit routes to the global entry, restoring
+    // the old single-sample behavior. Keying the cache by which sample was
+    // actually chosen (not by repo) keeps the fallback path to one
+    // computation instead of one per fallen-back repo.
+    const cosinesFor = (ids: number[]) =>
+      [...this.store.getEmbeddings(ids).values()].map((v) => cosineSimilarity(queryVec, v));
+    const nullCache = new Map<number | "global", number[]>();
+    const nullFor = (repoId: number): number[] | undefined => {
+      const repoIdsForNull = dcfg.nullScope === "repo" ? this.store.getRepoVectorSampleIds(repoId) : undefined;
+      const key = repoIdsForNull ? repoId : "global";
+      const cached = nullCache.get(key);
+      if (cached) return cached.length > 0 ? cached : undefined;
+      const nullSample = cosinesFor(repoIdsForNull ?? globalSampleIds);
+      nullCache.set(key, nullSample);
+      return nullSample.length > 0 ? nullSample : undefined;
+    };
+
+    // local-fdr needs the in-scope corpus's p-values against the SAME null
+    // the hit is scored with, so under per-repo nulls the scan is per repo:
+    // mixing one repo's corpus with another repo's null would misestimate
+    // the marginal density and with it the posterior.
+    const corpusCache = new Map<number | "global", number[]>();
+    const corpusPValuesFor = (repoId: number, nullSample: number[]): number[] => {
+      const scoped = dcfg.nullScope === "repo" && this.store.getRepoVectorSampleIds(repoId) !== undefined;
+      const key = scoped ? repoId : "global";
+      const cached = corpusCache.get(key);
+      if (cached) return cached;
+      const corpusIds = this.store.allVectorChunkIds(scoped ? [repoId] : repoIds, dcfg.fullScanLimit);
+      const pValues = cosinesFor(corpusIds).map((c) => toPValue(c, nullSample));
+      corpusCache.set(key, pValues);
+      return pValues;
+    };
 
     return results.map((r) => {
       if (r.cosine === undefined) return r;
-      if (corpusPValues) {
-        const fdr = localFdr(toPValue(r.cosine, nullSample), corpusPValues);
+      const nullSample = nullFor(r.repoId);
+      if (!nullSample) return r;
+      if (dcfg.estimator === "local-fdr") {
+        const fdr = localFdr(toPValue(r.cosine, nullSample), corpusPValuesFor(r.repoId, nullSample));
         if (!fdr.fallback) return { ...r, distinctiveness: fdr.posterior };
       }
       return { ...r, distinctiveness: percentileRank(r.cosine, nullSample) };

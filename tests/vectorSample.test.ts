@@ -92,6 +92,69 @@ test("getEmbeddings returns decoded float32 vectors for sampled ids", () => {
   }
 });
 
+test("per-repo samples: drawn for repos at/above the floor, empty below it, and a late repo joins on the next call", () => {
+  const store = new Store(tmpDb());
+  try {
+    const big = store.upsertRepo("big", "/big");
+    const small = store.upsertRepo("small", "/small");
+    store.ensureVectorTable(DIMS, "model-a");
+    for (let i = 0; i < Store.MIN_REPO_SAMPLE; i++) {
+      store.replaceFileChunks(big.id, `b${i}.ts`, `hb${i}`, 1, [mkChunk(i)]);
+    }
+    for (let i = 0; i < 3; i++) {
+      store.replaceFileChunks(small.id, `s${i}.ts`, `hs${i}`, 1, [mkChunk(i + 1000)]);
+    }
+    for (const id of store.pendingChunkIds(big.id)) store.insertEmbeddings([{ chunkId: id, repoId: big.id, embedding: blob(id) }]);
+    for (const id of store.pendingChunkIds(small.id)) store.insertEmbeddings([{ chunkId: id, repoId: small.id, embedding: blob(id) }]);
+
+    store.ensureVectorSample();
+    const bigSample = store.getRepoVectorSampleIds(big.id);
+    assert.ok(bigSample, "a repo at the floor gets its own sample");
+    assert.equal(bigSample!.length, Store.MIN_REPO_SAMPLE);
+    assert.equal(store.getRepoVectorSampleIds(small.id), undefined, "a repo below the floor falls back to global");
+    assert.ok(store.getVectorSampleIds(), "the global sample still exists alongside");
+
+    // A repo registered and embedded after the first draw gets a sample on
+    // the next ensure call, without disturbing the existing ones.
+    const late = store.upsertRepo("late", "/late");
+    for (let i = 0; i < Store.MIN_REPO_SAMPLE; i++) {
+      store.replaceFileChunks(late.id, `l${i}.ts`, `hl${i}`, 1, [mkChunk(i + 2000)]);
+    }
+    for (const id of store.pendingChunkIds(late.id)) store.insertEmbeddings([{ chunkId: id, repoId: late.id, embedding: blob(id) }]);
+    store.ensureVectorSample();
+    assert.ok(store.getRepoVectorSampleIds(late.id), "late repo sampled by the next call");
+    assert.deepEqual(store.getRepoVectorSampleIds(big.id), bigSample, "existing per-repo sample not redrawn");
+  } finally {
+    store.close();
+  }
+});
+
+test("a model swap invalidates per-repo samples along with the global one, and redraw covers both", () => {
+  const store = new Store(tmpDb());
+  try {
+    const repo = store.upsertRepo("demo", "/repo");
+    store.ensureVectorTable(DIMS, "model-a");
+    for (let i = 0; i < Store.MIN_REPO_SAMPLE; i++) {
+      store.replaceFileChunks(repo.id, `f${i}.ts`, `h${i}`, 1, [mkChunk(i)]);
+    }
+    for (const id of store.pendingChunkIds(repo.id)) store.insertEmbeddings([{ chunkId: id, repoId: repo.id, embedding: blob(id) }]);
+    store.ensureVectorSample();
+    assert.ok(store.getRepoVectorSampleIds(repo.id));
+
+    store.setMeta("embedding_model", "model-b");
+    assert.equal(store.getRepoVectorSampleIds(repo.id), undefined, "stale per-repo sample not served under the new tag");
+
+    // The redraw path must refresh the per-repo key too — a per-repo sample
+    // drawn under the old model surviving a tag refresh would be served as
+    // if current, which is the bug the shared tag check exists to prevent.
+    store.ensureVectorSample();
+    assert.ok(store.getVectorSampleIds());
+    assert.ok(store.getRepoVectorSampleIds(repo.id), "per-repo sample redrawn under the new tag");
+  } finally {
+    store.close();
+  }
+});
+
 test("a model swap invalidates the stored sample", () => {
   const store = new Store(tmpDb());
   try {

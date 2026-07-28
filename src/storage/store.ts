@@ -1304,30 +1304,80 @@ export class Store {
   static readonly DEFAULT_SAMPLE_SIZE = 512;
 
   /**
-   * (Re)draw the fixed random sample of chunk ids the distinctiveness signal's
-   * null distribution is computed against, unless a sample already exists for
-   * the current embedding model. A no-op without vectors. Invalidated
-   * implicitly on a model swap (the stored `vector_sample_model` tag stops
-   * matching), same trigger as the existing dims-mismatch check.
+   * Repos with fewer embedded chunks than this get no per-repo sample and
+   * fall back to the global one. Below it the percentile is too coarse to
+   * mean anything (at 64 points each sampled chunk moves the score 1.6pp),
+   * and a tiny same-repo null is noisier than a large global one.
+   */
+  static readonly MIN_REPO_SAMPLE = 64;
+
+  /**
+   * (Re)draw the fixed random samples the distinctiveness signal's null
+   * distributions are computed against: one global sample, plus one per repo
+   * with enough embedded chunks (see `MIN_REPO_SAMPLE`).
+   *
+   * The per-repo samples exist because the global one breaks on
+   * heterogeneous stores: percentile-ranking a Kotlin hit against a sample
+   * that is mostly unrelated Swift and TypeScript saturates every on-topic
+   * hit at 1.0, which is how the phase 6 cross-corpus check found the signal
+   * carrying zero information (AUC ~0.5) on real multi-repo stores while the
+   * two-repo bench looked fine. Ranking a hit against its own repo's chunks
+   * is what "does this stand out" was always supposed to mean.
+   *
+   * A no-op without vectors. Invalidated as a whole on a model swap (the
+   * stored `vector_sample_model` tag stops matching, and every per-repo key
+   * is redrawn with it — the tag is global, so a stale per-repo sample must
+   * never survive a tag refresh). A repo embedded after the tag was written
+   * gets its sample drawn by the next call. Sample ids can go stale when
+   * their chunks are deleted on reindex; like the global sample, that only
+   * thins the null (getEmbeddings skips missing ids) and self-heals on the
+   * next model swap or explicit redraw.
    */
   ensureVectorSample(sampleSize: number = Store.DEFAULT_SAMPLE_SIZE): void {
     if (!this.vectorReady) return;
     const model = this.getMeta("embedding_model");
     if (!model) return;
-    if (this.getMeta("vector_sample_model") === model && this.getMeta("vector_sample_ids")) return;
-    const rows = this.db
-      .prepare("SELECT chunk_id AS chunkId FROM vec_chunks ORDER BY RANDOM() LIMIT ?")
-      .all(sampleSize) as { chunkId: bigint | number }[];
-    if (rows.length === 0) return;
-    this.setMeta("vector_sample_ids", JSON.stringify(rows.map((r) => Number(r.chunkId))));
-    this.setMeta("vector_sample_model", model);
+    const fresh = this.getMeta("vector_sample_model") === model;
+
+    if (!fresh || !this.getMeta("vector_sample_ids")) {
+      const rows = this.db
+        .prepare("SELECT chunk_id AS chunkId FROM vec_chunks ORDER BY RANDOM() LIMIT ?")
+        .all(sampleSize) as { chunkId: bigint | number }[];
+      if (rows.length === 0) return;
+      this.setMeta("vector_sample_ids", JSON.stringify(rows.map((r) => Number(r.chunkId))));
+      this.setMeta("vector_sample_model", model);
+    }
+
+    for (const repo of this.listRepos()) {
+      const key = `vector_sample_ids:${repo.id}`;
+      if (fresh && this.getMeta(key)) continue;
+      const rows = this.db
+        .prepare("SELECT chunk_id AS chunkId FROM vec_chunks WHERE repo_id = ? ORDER BY RANDOM() LIMIT ?")
+        .all(BigInt(repo.id), sampleSize) as { chunkId: bigint | number }[];
+      // Below the floor, clear rather than keep: an empty value reads as
+      // "no per-repo sample" and routes the repo's hits to the global null.
+      this.setMeta(key, rows.length >= Store.MIN_REPO_SAMPLE ? JSON.stringify(rows.map((r) => Number(r.chunkId))) : "");
+    }
   }
 
   /** The stored null-sample chunk ids for the current model, or undefined if not ready. */
   getVectorSampleIds(): number[] | undefined {
+    return this.readSampleMeta("vector_sample_ids");
+  }
+
+  /**
+   * The per-repo null-sample chunk ids for the current model, or undefined
+   * when the repo has none (too small, not yet drawn, or model swapped) —
+   * callers fall back to `getVectorSampleIds`.
+   */
+  getRepoVectorSampleIds(repoId: number): number[] | undefined {
+    return this.readSampleMeta(`vector_sample_ids:${repoId}`);
+  }
+
+  private readSampleMeta(key: string): number[] | undefined {
     const model = this.getMeta("embedding_model");
     if (!model || this.getMeta("vector_sample_model") !== model) return undefined;
-    const raw = this.getMeta("vector_sample_ids");
+    const raw = this.getMeta(key);
     if (!raw) return undefined;
     try {
       const ids = JSON.parse(raw);

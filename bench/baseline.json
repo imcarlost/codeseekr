@@ -220,6 +220,62 @@
         },
         {
           "threshold": 0.8,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.9,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.95,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.97,
+          "coverage": 1,
+          "falseAbstentionRate": 0,
+          "trueAbstentionRate": 0,
+          "falseAnswerRate": 1,
+          "precision": 0.75,
+          "n": {
+            "total": 40,
+            "answerable": 30,
+            "noAnswer": 10,
+            "answered": 40
+          }
+        },
+        {
+          "threshold": 0.98,
           "coverage": 0.975,
           "falseAbstentionRate": 0,
           "trueAbstentionRate": 0.09999999999999998,
@@ -233,101 +289,45 @@
           }
         },
         {
-          "threshold": 0.9,
-          "coverage": 0.95,
-          "falseAbstentionRate": 0,
-          "trueAbstentionRate": 0.19999999999999996,
-          "falseAnswerRate": 0.8,
-          "precision": 0.7894736842105263,
-          "n": {
-            "total": 40,
-            "answerable": 30,
-            "noAnswer": 10,
-            "answered": 38
-          }
-        },
-        {
-          "threshold": 0.95,
-          "coverage": 0.95,
-          "falseAbstentionRate": 0,
-          "trueAbstentionRate": 0.19999999999999996,
-          "falseAnswerRate": 0.8,
-          "precision": 0.7894736842105263,
-          "n": {
-            "total": 40,
-            "answerable": 30,
-            "noAnswer": 10,
-            "answered": 38
-          }
-        },
-        {
-          "threshold": 0.97,
-          "coverage": 0.95,
-          "falseAbstentionRate": 0,
-          "trueAbstentionRate": 0.19999999999999996,
-          "falseAnswerRate": 0.8,
-          "precision": 0.7894736842105263,
-          "n": {
-            "total": 40,
-            "answerable": 30,
-            "noAnswer": 10,
-            "answered": 38
-          }
-        },
-        {
-          "threshold": 0.98,
-          "coverage": 0.925,
-          "falseAbstentionRate": 0,
-          "trueAbstentionRate": 0.30000000000000004,
-          "falseAnswerRate": 0.7,
-          "precision": 0.8108108108108109,
-          "n": {
-            "total": 40,
-            "answerable": 30,
-            "noAnswer": 10,
-            "answered": 37
-          }
-        },
-        {
           "threshold": 0.99,
-          "coverage": 0.9,
+          "coverage": 0.95,
           "falseAbstentionRate": 0,
-          "trueAbstentionRate": 0.4,
-          "falseAnswerRate": 0.6,
-          "precision": 0.8333333333333334,
+          "trueAbstentionRate": 0.19999999999999996,
+          "falseAnswerRate": 0.8,
+          "precision": 0.7894736842105263,
           "n": {
             "total": 40,
             "answerable": 30,
             "noAnswer": 10,
-            "answered": 36
+            "answered": 38
           }
         },
         {
           "threshold": 0.995,
-          "coverage": 0.9,
-          "falseAbstentionRate": 0,
-          "trueAbstentionRate": 0.4,
-          "falseAnswerRate": 0.6,
-          "precision": 0.8333333333333334,
+          "coverage": 0.85,
+          "falseAbstentionRate": 0.033333333333333326,
+          "trueAbstentionRate": 0.5,
+          "falseAnswerRate": 0.5,
+          "precision": 0.8529411764705882,
           "n": {
             "total": 40,
             "answerable": 30,
             "noAnswer": 10,
-            "answered": 36
+            "answered": 34
           }
         },
         {
           "threshold": 1,
-          "coverage": 0.675,
-          "falseAbstentionRate": 0.1333333333333333,
-          "trueAbstentionRate": 0.9,
-          "falseAnswerRate": 0.1,
-          "precision": 0.9629629629629629,
+          "coverage": 0.55,
+          "falseAbstentionRate": 0.43333333333333335,
+          "trueAbstentionRate": 0.5,
+          "falseAnswerRate": 0.5,
+          "precision": 0.7727272727272727,
           "n": {
             "total": 40,
             "answerable": 30,
             "noAnswer": 10,
-            "answered": 27
+            "answered": 22
           }
         }
       ],
@@ -335,16 +335,16 @@
         "ok": true,
         "pick": {
           "threshold": 0.995,
-          "coverage": 0.9,
-          "falseAbstentionRate": 0,
-          "trueAbstentionRate": 0.4,
-          "falseAnswerRate": 0.6,
-          "precision": 0.8333333333333334,
+          "coverage": 0.85,
+          "falseAbstentionRate": 0.033333333333333326,
+          "trueAbstentionRate": 0.5,
+          "falseAnswerRate": 0.5,
+          "precision": 0.8529411764705882,
           "n": {
             "total": 40,
             "answerable": 30,
             "noAnswer": 10,
-            "answered": 36
+            "answered": 34
           }
         },
         "maxFalseAbstentionRate": 0.05
@@ -357,90 +357,145 @@
         "path": "/Users/imcarlost/.codeseekr/telemetry.jsonl",
         "found": false
       },
-      "brier": 0.4836119109509038,
-      "ece": 0.48583026960784315,
-      "reliability": [
+      "baseRate": 0.5098039215686274,
+      "discrimination": {
+        "auc": 0.7076923076923077
+      },
+      "raw": {
+        "brier": 0.4824731864181219,
+        "ece": 0.4841452205882353,
+        "skill": -0.930635012113131,
+        "reliability": [
+          {
+            "lo": 0,
+            "hi": 0.1,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.1,
+            "hi": 0.2,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.2,
+            "hi": 0.3,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.3,
+            "hi": 0.4,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.5,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.5,
+            "hi": 0.6,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.7,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.7,
+            "hi": 0.8,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.8,
+            "hi": 0.9,
+            "n": 0,
+            "weight": 0,
+            "meanPredicted": null,
+            "meanObserved": null
+          },
+          {
+            "lo": 0.9,
+            "hi": 1,
+            "n": 51,
+            "weight": 51,
+            "meanPredicted": 0.9939491421568627,
+            "meanObserved": 0.5098039215686274
+          }
+        ]
+      },
+      "quantiles": [
         {
-          "lo": 0,
-          "hi": 0.1,
-          "n": 0,
-          "weight": 0,
-          "meanPredicted": null,
-          "meanObserved": null
+          "lo": 0.970703125,
+          "hi": 0.982421875,
+          "n": 7,
+          "weight": 7,
+          "meanPredicted": 0.9779575892857143,
+          "meanObserved": 0.2857142857142857
         },
         {
-          "lo": 0.1,
-          "hi": 0.2,
-          "n": 0,
-          "weight": 0,
-          "meanPredicted": null,
-          "meanObserved": null
+          "lo": 0.98828125,
+          "hi": 0.9921875,
+          "n": 9,
+          "weight": 9,
+          "meanPredicted": 0.9911024305555556,
+          "meanObserved": 0.4444444444444444
         },
         {
-          "lo": 0.2,
-          "hi": 0.3,
-          "n": 0,
-          "weight": 0,
-          "meanPredicted": null,
-          "meanObserved": null
+          "lo": 0.994140625,
+          "hi": 0.99609375,
+          "n": 10,
+          "weight": 10,
+          "meanPredicted": 0.9951171875,
+          "meanObserved": 0.2
         },
         {
-          "lo": 0.3,
-          "hi": 0.4,
-          "n": 0,
-          "weight": 0,
-          "meanPredicted": null,
-          "meanObserved": null
+          "lo": 0.998046875,
+          "hi": 0.998046875,
+          "n": 13,
+          "weight": 13,
+          "meanPredicted": 0.998046875,
+          "meanObserved": 0.6153846153846154
         },
         {
-          "lo": 0.4,
-          "hi": 0.5,
-          "n": 0,
-          "weight": 0,
-          "meanPredicted": null,
-          "meanObserved": null
-        },
-        {
-          "lo": 0.5,
-          "hi": 0.6,
-          "n": 0,
-          "weight": 0,
-          "meanPredicted": null,
-          "meanObserved": null
-        },
-        {
-          "lo": 0.6,
-          "hi": 0.7,
-          "n": 0,
-          "weight": 0,
-          "meanPredicted": null,
-          "meanObserved": null
-        },
-        {
-          "lo": 0.7,
-          "hi": 0.8,
-          "n": 0,
-          "weight": 0,
-          "meanPredicted": null,
-          "meanObserved": null
-        },
-        {
-          "lo": 0.8,
-          "hi": 0.9,
-          "n": 0,
-          "weight": 0,
-          "meanPredicted": null,
-          "meanObserved": null
-        },
-        {
-          "lo": 0.9,
+          "lo": 1,
           "hi": 1,
-          "n": 51,
-          "weight": 51,
-          "meanPredicted": 0.9956341911764706,
-          "meanObserved": 0.5098039215686274
+          "n": 12,
+          "weight": 12,
+          "meanPredicted": 1,
+          "meanObserved": 0.8333333333333334
         }
       ],
+      "heldOut": {
+        "n": 51,
+        "brier": 0.23140780694529042,
+        "ece": 0.09304245330743226,
+        "skill": 0.07401276020815328
+      },
       "precisionCoverage": [
         {
           "threshold": 0,
@@ -474,9 +529,9 @@
         },
         {
           "threshold": 0.97,
-          "n": 50,
-          "coverage": 0.9803921568627451,
-          "precision": 0.5
+          "n": 51,
+          "coverage": 1,
+          "precision": 0.5098039215686274
         },
         {
           "threshold": 0.98,
@@ -488,32 +543,48 @@
           "threshold": 0.99,
           "n": 43,
           "coverage": 0.8431372549019608,
-          "precision": 0.5813953488372093
+          "precision": 0.5348837209302325
         },
         {
           "threshold": 0.995,
-          "n": 40,
-          "coverage": 0.7843137254901961,
+          "n": 30,
+          "coverage": 0.5882352941176471,
           "precision": 0.6
         },
         {
           "threshold": 1,
-          "n": 29,
-          "coverage": 0.5686274509803921,
-          "precision": 0.6896551724137931
+          "n": 12,
+          "coverage": 0.23529411764705882,
+          "precision": 0.8333333333333334
         }
       ],
       "decision": {
         "ok": false,
-        "reason": "only 1 of 10 bins carry >= 5 weight (need >= 3) — the signal's range isn't covered, so a low ECE would be a fact about the sample, not the signal",
+        "reason": "not enough labeled evidence to validate a calibrator: 51 points (26 relevant / 25 not), need >= 200 with >= 50 of each. AUC 0.708 says the ordering carries signal worth calibrating — the block is sample size, not the signal",
         "n": 51,
         "weight": 51,
-        "ece": 0.48583026960784315,
-        "brier": 0.4836119109509038,
-        "populatedBins": 1
+        "positives": 26,
+        "negatives": 25,
+        "auc": 0.7076923076923077,
+        "base": {
+          "rate": 0.5098039215686274,
+          "brier": 0.2499038831218762
+        },
+        "raw": {
+          "ece": 0.4841452205882353,
+          "brier": 0.4824731864181219,
+          "skill": -0.930635012113131
+        },
+        "calibrated": {
+          "n": 51,
+          "ece": 0.09304245330743226,
+          "brier": 0.23140780694529042,
+          "skill": 0.07401276020815328,
+          "quantileEce": 0.09304245330743237
+        }
       }
     },
-    "phase1Ms": 250.8435000181198
+    "phase1Ms": 242.72300004959106
   },
   "structural": {
     "overall": {
