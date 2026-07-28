@@ -45,21 +45,24 @@ export default function App() {
   return (
     <div className="min-h-screen">
       <header className="bg-background/80 sticky top-0 z-20 border-b backdrop-blur-sm">
-        <div className="flex h-[calc(var(--header-h)-1px)] items-center gap-6 px-6">
-          <div className="flex items-baseline gap-2">
+        <div className="flex h-[calc(var(--header-h)-1px)] items-center">
+          {/* The wordmark occupies exactly the sidebar's footprint, so the tabs
+              begin on the same vertical as the content column beside it. */}
+          <div className="flex w-52 shrink-0 items-baseline gap-2 px-6 lg:w-60">
             <span className="font-mono text-sm font-semibold tracking-tight">codeseekr</span>
             <span className="text-muted-foreground text-[11px]">local index</span>
           </div>
 
-          <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
-            <TabsList>
-              <TabsTrigger value="search">Search</TabsTrigger>
-              <TabsTrigger value="symbols">Symbols</TabsTrigger>
-              <TabsTrigger value="index">Index</TabsTrigger>
-            </TabsList>
-          </Tabs>
+          <div className="flex min-w-0 flex-1 items-center gap-6 px-6">
+            <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
+              <TabsList>
+                <TabsTrigger value="search">Search</TabsTrigger>
+                <TabsTrigger value="symbols">Symbols</TabsTrigger>
+                <TabsTrigger value="index">Status</TabsTrigger>
+              </TabsList>
+            </Tabs>
 
-          <div className="ml-auto flex items-center gap-3">
+            <div className="ml-auto flex items-center gap-3">
             {status && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -78,9 +81,10 @@ export default function App() {
                 </TooltipContent>
               </Tooltip>
             )}
-            <Button variant="ghost" size="icon" className="size-8" onClick={toggleTheme} title="Toggle theme">
-              {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
-            </Button>
+              <Button variant="ghost" size="icon" className="size-8" onClick={toggleTheme} title="Toggle theme">
+                {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+              </Button>
+            </div>
           </div>
         </div>
       </header>

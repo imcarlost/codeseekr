@@ -262,7 +262,7 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
                 <SelectItem value="0">No traversal</SelectItem>
                 <SelectItem value="1">1 level</SelectItem>
                 <SelectItem value="2">2 levels</SelectItem>
-                <SelectItem value="3">3 levels · blast radius</SelectItem>
+                <SelectItem value="3">3 levels</SelectItem>
               </SelectContent>
             </Select>
           </LabeledControl>
@@ -295,7 +295,7 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
               onCheckedChange={(v) => setDraft({ ...draft, full: v })}
             />
             <Label htmlFor="full" className="text-muted-foreground text-xs font-normal">
-              Full source
+              Include code
             </Label>
           </div>
         </div>
@@ -359,6 +359,13 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
 
           <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_330px]">
             <div className="space-y-6">
+              {/* First, because it is the cross-cutting answer: which matches
+                  in different repos look like counterparts. Per-repo sections
+                  below can only speak for one repo at a time. */}
+              {data.related && data.related.length > 0 && (
+                <RelatedCard related={data.related} onSelect={onSelectRelated} />
+              )}
+
               {groups.map((g) => (
                 <section key={g.repo} className="space-y-3">
                   <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border-b pb-1.5">
@@ -435,10 +442,6 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
                 </div>
                 <Subgraph result={data} selectedId={selected} onSelect={revealRow} />
               </div>
-
-              {data.related && data.related.length > 0 && (
-                <RelatedCard related={data.related} onSelect={onSelectRelated} />
-              )}
 
               {flows.map((flow) => (
                 <FlowCard key={flow.handle} flow={flow} onOpen={onOpen} />

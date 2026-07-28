@@ -58,60 +58,62 @@ export function ResultRow({
       >
         <div
           onClick={() => onOpenChange(!open)}
-          className="hover:bg-muted/40 flex cursor-pointer flex-wrap items-center gap-2 px-4 py-2.5 transition-colors"
+          className="hover:bg-muted/40 cursor-pointer space-y-1 px-4 py-2.5 transition-colors"
         >
-          {rank !== undefined && (
-            <span className="text-muted-foreground w-4 shrink-0 text-right font-mono text-xs tabular-nums">
-              {rank}
-            </span>
-          )}
-          <span
-            className="h-2 w-2 shrink-0 rounded-full"
-            style={{ background: `var(--hop-${Math.min(block.hop, 2)})` }}
-            title={block.hop === 0 ? "matched the query" : `${block.hop} hop(s) from a match`}
-          />
-          <span className="shrink-0 font-mono text-sm font-medium">{name}</span>
-          <Badge variant="secondary" className="shrink-0 text-[10px]">
-            {languageLabel(block.language)}
-          </Badge>
-          {!open && block.coverage.covered && <FlaskConical className="text-muted-foreground size-3 shrink-0" />}
-
-          {/* min-w-0 is what lets the path actually truncate: without it this
-              group keeps its intrinsic width and a deep path runs off the card. */}
-          <span className="ml-auto flex min-w-0 items-center gap-3">
-            {!open && <ConfidenceMeter block={block} size="mini" />}
-            {/* Plain text while collapsed: the whole row is the expand target,
-                and a nested link here made expanding a game of pixel-hunting.
-                The expanded card carries the clickable path instead. */}
-            {open ? (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpen(anchor);
-                }}
-                className="text-muted-foreground hover:text-foreground hidden min-w-0 font-mono text-xs transition-colors sm:flex"
-                title={`Open ${relPath}:${block.startLine}`}
-              >
-                <span className="truncate opacity-60">{dirname(relPath)}</span>
-                <span className="shrink-0">
-                  {basename(relPath)}:{block.startLine}
-                </span>
-              </button>
-            ) : (
-              <span
-                className="text-muted-foreground hidden min-w-0 font-mono text-xs sm:flex"
-                title={`${relPath}:${block.startLine}`}
-              >
-                <span className="truncate opacity-60">{dirname(relPath)}</span>
-                <span className="shrink-0">
-                  {basename(relPath)}:{block.startLine}
-                </span>
+          <div className="flex items-center gap-2">
+            {rank !== undefined && (
+              <span className="text-muted-foreground w-4 shrink-0 text-right font-mono text-xs tabular-nums">
+                {rank}
               </span>
             )}
-            <ChevronDown
-              className={cn("text-muted-foreground size-4 shrink-0 transition-transform", open && "rotate-180")}
+            <span
+              className="h-2 w-2 shrink-0 rounded-full"
+              style={{ background: `var(--hop-${Math.min(block.hop, 2)})` }}
+              title={block.hop === 0 ? "matched the query" : `${block.hop} hop(s) from a match`}
             />
-          </span>
+            <span className="truncate font-mono text-sm font-medium">{name}</span>
+            <Badge variant="secondary" className="shrink-0 text-[10px]">
+              {languageLabel(block.language)}
+            </Badge>
+            {!open && block.coverage.covered && <FlaskConical className="text-muted-foreground size-3 shrink-0" />}
+
+            <span className="ml-auto flex shrink-0 items-center gap-2">
+              <ConfidenceMeter block={block} size="mini" />
+              <ChevronDown
+                className={cn("text-muted-foreground size-4 shrink-0 transition-transform", open && "rotate-180")}
+              />
+            </span>
+          </div>
+
+          {/* min-w-0 on the directory is what lets it actually truncate; the
+              filename and line never give way, since that is the part being
+              cited. Plain text while collapsed: the whole row is the expand
+              target, and a nested link made expanding a pixel hunt. */}
+          {open ? (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpen(anchor);
+              }}
+              className="text-muted-foreground hover:text-foreground flex w-full min-w-0 font-mono text-xs transition-colors"
+              title={`Open ${relPath}:${block.startLine}`}
+            >
+              <span className="truncate opacity-60">{dirname(relPath)}</span>
+              <span className="shrink-0">
+                {basename(relPath)}:{block.startLine}
+              </span>
+            </button>
+          ) : (
+            <div
+              className="text-muted-foreground flex min-w-0 font-mono text-xs"
+              title={`${relPath}:${block.startLine}`}
+            >
+              <span className="truncate opacity-60">{dirname(relPath)}</span>
+              <span className="shrink-0">
+                {basename(relPath)}:{block.startLine}
+              </span>
+            </div>
+          )}
         </div>
 
         <CollapsibleContent>
@@ -194,8 +196,8 @@ export function ResultRow({
                 className="text-muted-foreground hover:bg-muted/40 hover:text-foreground flex w-full items-center gap-2 px-4 py-2.5 text-xs transition-colors"
               >
                 <FileCode2 className="size-3.5" />
-                outline only — no source loaded. Open {basename(relPath)}:{block.startLine}, or re-run with “full
-                source”.
+                outline only — no source loaded. Open {basename(relPath)}:{block.startLine}, or re-run with “include
+                code”.
               </button>
             </>
           )}
@@ -203,7 +205,10 @@ export function ResultRow({
           {(block.callers.length > 0 || block.callees.length > 0 || block.coverage.tests.length > 0) && (
             <>
               <Separator />
-              <div className="grid gap-x-6 gap-y-3 px-4 py-3 text-xs sm:grid-cols-3">
+              {/* Rows, not columns: these lists are independently sized, and
+                  side-by-side columns left the short ones padding out to the
+                  tallest while every label truncated in a narrow cell. */}
+              <div className="divide-border/60 divide-y px-4 text-xs">
                 <RefList
                   icon={<ArrowDownLeft className="size-3" />}
                   title={`callers (${block.callers.length})`}
@@ -264,10 +269,13 @@ interface RefItem {
 }
 
 /**
- * A group of graph references. These are answers with a location attached, not
- * a to-do list of files to open — but in a GUI the location may as well be
- * clickable, so anything with a resolved definition navigates. An unresolved
- * (external) callee stays inert rather than pretending to lead somewhere.
+ * One labelled group of graph references, as a full-width row: the label sits
+ * in a fixed left gutter and the entries flow beside it.
+ *
+ * These are answers with a location attached, not a to-do list of files to
+ * open — but in a GUI the location may as well be clickable, so anything with
+ * a resolved definition navigates. An unresolved (external) callee stays inert
+ * rather than pretending to lead somewhere.
  */
 function RefList({
   icon,
@@ -282,24 +290,24 @@ function RefList({
 }) {
   if (items.length === 0) return null;
   return (
-    <div>
-      <div className="text-muted-foreground mb-1.5 flex items-center gap-1.5 font-medium">
+    <div className="flex flex-col gap-1 py-2.5 sm:flex-row sm:gap-4">
+      <div className="text-muted-foreground flex shrink-0 items-center gap-1.5 font-medium sm:w-28 sm:pt-0.5">
         {icon}
         {title}
       </div>
-      <ul className="space-y-1">
+      <ul className="min-w-0 flex-1 space-y-1">
         {items.map((item, i) => (
           <li key={i}>
             {item.anchor ? (
               <button
                 onClick={() => onOpen(item.anchor!)}
-                className="hover:bg-muted -mx-1 flex w-[calc(100%+0.5rem)] items-baseline gap-2 rounded px-1 py-0.5 text-left transition-colors"
+                className="hover:bg-muted -mx-1 flex w-[calc(100%+0.5rem)] items-baseline gap-3 rounded px-1 py-0.5 text-left transition-colors"
               >
                 <span className="truncate font-mono">{item.label}</span>
                 <span className="text-muted-foreground ml-auto shrink-0 font-mono text-[11px]">{item.detail}</span>
               </button>
             ) : (
-              <div className="-mx-1 flex items-baseline gap-2 px-1 py-0.5">
+              <div className="-mx-1 flex items-baseline gap-3 px-1 py-0.5">
                 <span className="text-muted-foreground truncate font-mono">{item.label}</span>
                 <span className="text-muted-foreground/60 ml-auto shrink-0 font-mono text-[11px]">
                   {item.detail}

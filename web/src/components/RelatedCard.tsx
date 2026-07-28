@@ -1,6 +1,6 @@
 import { MoveRight } from "lucide-react";
 import type { RelatedMatch, RelatedRef } from "@/lib/api";
-import { basename, leafName } from "@/lib/anchors";
+import { basename, dirname, leafName } from "@/lib/anchors";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -19,33 +19,39 @@ export interface RelatedCardProps {
  */
 export function RelatedCard({ related, onSelect }: RelatedCardProps) {
   return (
-    <div className="bg-card space-y-3 rounded-lg border p-3">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-medium">Related across repos</h2>
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border-b pb-1.5">
+        <h2 className="text-sm font-semibold">Related across repos</h2>
+        <span className="text-muted-foreground text-xs">
+          {related.length} pair{related.length === 1 ? "" : "s"}
+        </span>
         <Tooltip>
           <TooltipTrigger asChild>
-            <span className="text-muted-foreground cursor-help text-[10px] underline decoration-dotted underline-offset-2">
-              what is this?
+            <span className="text-muted-foreground ml-auto cursor-help text-[11px] underline decoration-dotted underline-offset-2">
+              how is this measured?
             </span>
           </TooltipTrigger>
-          <TooltipContent className="max-w-64">
-            Matches whose code embeds unusually close to a match in another repo. A lead to verify, not a
-            probability that they are counterparts.
+          <TooltipContent className="max-w-72">
+            How far these two matches' code embeds above a random-chunk baseline, in standard deviations. A lead
+            to verify, not a probability that they are counterparts.
           </TooltipContent>
         </Tooltip>
       </div>
 
-      <ul className="space-y-2.5">
+      <ul className="space-y-2">
         {related.map((r, i) => (
-          <li key={i} className="space-y-1">
-            <div className="flex items-center gap-1.5">
-              <Side ref={r.a} onSelect={onSelect} />
-              <MoveRight className="text-muted-foreground size-3 shrink-0" />
-              <Side ref={r.b} onSelect={onSelect} />
+          <li
+            key={i}
+            className="bg-card flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:gap-3"
+          >
+            <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-center">
+              <Side side={r.a} onSelect={onSelect} />
+              <MoveRight className="text-muted-foreground hidden size-3.5 shrink-0 sm:block" />
+              <Side side={r.b} onSelect={onSelect} />
             </div>
             <Badge
               variant="outline"
-              className="gap-1.5 text-[10px]"
+              className="shrink-0 gap-1.5 self-start text-[10px] sm:self-center"
               style={{ borderColor: "color-mix(in oklab, currentColor 25%, transparent)" }}
             >
               <span
@@ -57,27 +63,30 @@ export function RelatedCard({ related, onSelect }: RelatedCardProps) {
           </li>
         ))}
       </ul>
-    </div>
+    </section>
   );
 }
 
-function Side({ ref, onSelect }: { ref: RelatedRef; onSelect: (ref: RelatedRef) => void }) {
-  const name = ref.symbol ? leafName(ref.symbol) : basename(ref.relPath);
+function Side({ side, onSelect }: { side: RelatedRef; onSelect: (ref: RelatedRef) => void }) {
+  const name = side.symbol ? leafName(side.symbol) : basename(side.relPath);
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          onClick={() => onSelect(ref)}
-          className="hover:text-foreground text-muted-foreground min-w-0 flex-1 truncate text-left font-mono text-xs transition-colors"
-        >
-          {name}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="top">
-        <span className="font-mono text-xs">
-          {ref.repo}/{ref.relPath}:{ref.startLine}
+    <button
+      onClick={() => onSelect(side)}
+      className="hover:bg-muted -mx-1 min-w-0 rounded px-1 py-0.5 text-left transition-colors"
+      title={`${side.repo}/${side.relPath}:${side.startLine}`}
+    >
+      <div className="flex min-w-0 items-baseline gap-2">
+        <span className="truncate font-mono text-xs font-medium">{name}</span>
+        <Badge variant="secondary" className="shrink-0 font-mono text-[10px]">
+          {side.repo}
+        </Badge>
+      </div>
+      <div className="text-muted-foreground flex min-w-0 font-mono text-[11px]">
+        <span className="truncate opacity-60">{dirname(side.relPath)}</span>
+        <span className="shrink-0">
+          {basename(side.relPath)}:{side.startLine}
         </span>
-      </TooltipContent>
-    </Tooltip>
+      </div>
+    </button>
   );
 }
