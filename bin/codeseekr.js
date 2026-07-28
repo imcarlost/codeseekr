@@ -8251,6 +8251,8 @@ var init_api = __esm({
             return this.symbols(params);
           case "/api/search":
             return this.search(params);
+          case "/api/flows":
+            return this.flows(params);
           case "/api/file":
             return this.file(params);
           default:
@@ -8335,6 +8337,19 @@ var init_api = __esm({
         const queued = this.searchQueue.then(run2, run2);
         this.searchQueue = queued.catch(() => void 0);
         return queued;
+      }
+      /**
+       * Cross-repo contract flows. Synchronous and model-free (lexical scans over
+       * the store), so it bypasses the search queue. Unknown repo names are
+       * silently skipped to match search's scoping, not languages' 404.
+       */
+      flows(params) {
+        return {
+          flows: this.seekr.flows({
+            repos: listParam(params, "repo"),
+            limit: intParam(params, "limit", 20, 1, 50)
+          })
+        };
       }
       file(params) {
         const repo = params.get("repo");

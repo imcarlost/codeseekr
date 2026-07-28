@@ -57,6 +57,8 @@ export class Api {
         return this.symbols(params);
       case "/api/search":
         return this.search(params);
+      case "/api/flows":
+        return this.flows(params);
       case "/api/file":
         return this.file(params);
       default:
@@ -153,6 +155,20 @@ export class Api {
     // search leave an unhandled rejection behind on the queue itself.
     this.searchQueue = queued.catch(() => undefined);
     return queued;
+  }
+
+  /**
+   * Cross-repo contract flows. Synchronous and model-free (lexical scans over
+   * the store), so it bypasses the search queue. Unknown repo names are
+   * silently skipped to match search's scoping, not languages' 404.
+   */
+  private flows(params: URLSearchParams) {
+    return {
+      flows: this.seekr.flows({
+        repos: listParam(params, "repo"),
+        limit: intParam(params, "limit", 20, 1, 50),
+      }),
+    };
   }
 
   private file(params: URLSearchParams) {

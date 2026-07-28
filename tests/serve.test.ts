@@ -164,6 +164,58 @@ test("concurrent searches all resolve, serialized behind one another", async () 
   assert.ok(results.every((r) => r.status === 200));
 });
 
+test("flows on a single-repo store is empty and bounds its limit", async () => {
+  const res = await fetch(`${base}/api/flows`);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { flows: [] });
+
+  const bad = await fetch(`${base}/api/flows?limit=0`);
+  assert.equal(bad.status, 400);
+});
+
+test("flows reports a cross-repo contract bridge over HTTP", async () => {
+  // The shared fixture is single-repo by design (several tests assert its
+  // exact counts), so the cross-repo case gets its own index and server.
+  const serverRepo = fs.mkdtempSync(path.join(os.tmpdir(), "cseekr-flows-server-"));
+  const clientRepo = fs.mkdtempSync(path.join(os.tmpdir(), "cseekr-flows-client-"));
+  const flowsData = fs.mkdtempSync(path.join(os.tmpdir(), "cseekr-flows-data-"));
+  fs.writeFileSync(
+    path.join(serverRepo, "openapi.yaml"),
+    `openapi: 3.0.0\npaths:\n  /users/{id}:\n    get:\n      summary: get a user\n`,
+  );
+  fs.writeFileSync(
+    path.join(clientRepo, "api.ts"),
+    `export function getUser(id: string) {\n  return fetch("/users/" + id);\n}\n`,
+  );
+
+  const flowsSeekr = new Codeseekr({ dataDir: flowsData });
+  let flowsServer: Server | undefined;
+  try {
+    await flowsSeekr.indexRepo(serverRepo, { name: "server", embed: false });
+    await flowsSeekr.indexRepo(clientRepo, { name: "client", embed: false });
+    flowsServer = createServer(flowsSeekr, { host: "127.0.0.1", port: 0, refresh: false });
+    const addr = await listen(flowsServer, { host: "127.0.0.1", port: 0, refresh: false });
+
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/flows`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.flows.length, 1);
+    const flow = body.flows[0];
+    assert.equal(flow.handle, "GET /users/{}");
+    assert.deepEqual(flow.repos, ["client", "server"]);
+    assert.equal(flow.declares[0].relPath, "openapi.yaml");
+    assert.ok(flow.declares[0].line >= 1);
+    assert.equal(flow.uses[0].relPath, "api.ts");
+
+    const scoped = await fetch(`http://127.0.0.1:${addr.port}/api/flows?repo=server`);
+    assert.deepEqual(await scoped.json(), { flows: [] });
+  } finally {
+    if (flowsServer) await new Promise<void>((resolve) => flowsServer!.close(() => resolve()));
+    flowsSeekr.store.close();
+    for (const dir of [serverRepo, clientRepo, flowsData]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("file returns source for a path inside the repo", async () => {
   const res = await fetch(`${base}/api/file?repo=demo&path=a.ts`);
   assert.equal(res.status, 200);

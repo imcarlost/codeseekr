@@ -1,5 +1,5 @@
 import type { FusedResult } from "@core/search/fused.js";
-import type { Diagnostic, StatusReport } from "@core/index.js";
+import type { Diagnostic, StatusReport, Flow } from "@core/index.js";
 import type { StoredSymbol } from "@core/types.js";
 
 /*
@@ -10,7 +10,7 @@ import type { StoredSymbol } from "@core/types.js";
  */
 export type { FusedResult, FusedBlock, FusedFileGroup, CallerRef, CalleeRef, SymbolRef } from "@core/search/fused.js";
 export type { Provenance } from "@core/search/traverse.js";
-export type { Diagnostic, StatusReport } from "@core/index.js";
+export type { Diagnostic, StatusReport, Flow, FlowMember } from "@core/index.js";
 export type { StoredSymbol } from "@core/types.js";
 
 /** `status`, plus the readiness verdict the CLI branches on. */
@@ -59,6 +59,10 @@ export interface FileResponse {
   lines: string[];
   bytes: number;
   truncated: boolean;
+}
+
+export interface FlowsResponse {
+  flows: Flow[];
 }
 
 export interface SearchParams {
@@ -126,6 +130,13 @@ export const api = {
     if (opts.full) p.set("full", "true");
     for (const r of opts.repos ?? []) p.append("repo", r);
     return get<FusedResult>("/search", p, signal);
+  },
+
+  flows: (repos: string[] | undefined, limit: number | undefined, signal?: AbortSignal) => {
+    const p = new URLSearchParams();
+    if (limit !== undefined) p.set("limit", String(limit));
+    for (const r of repos ?? []) p.append("repo", r);
+    return get<FlowsResponse>("/flows", p, signal);
   },
 
   file: (repo: string, path: string, signal?: AbortSignal) =>

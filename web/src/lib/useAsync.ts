@@ -4,6 +4,11 @@ export interface AsyncState<T> {
   data: T | null;
   error: string | null;
   loading: boolean;
+  /**
+   * Wall-clock ms of the last successful fetch. Includes any server-side queue
+   * wait (searches are serialized), which is honest for a local tool.
+   */
+  elapsedMs: number | null;
 }
 
 /**
@@ -17,7 +22,7 @@ export function useAsync<T>(
   deps: unknown[],
   opts: { skip?: boolean } = {},
 ): AsyncState<T> & { reload: () => void } {
-  const [state, setState] = useState<AsyncState<T>>({ data: null, error: null, loading: !opts.skip });
+  const [state, setState] = useState<AsyncState<T>>({ data: null, error: null, loading: !opts.skip, elapsedMs: null });
   const [nonce, setNonce] = useState(0);
   const fnRef = useRef(fn);
   fnRef.current = fn;
@@ -26,18 +31,20 @@ export function useAsync<T>(
 
   useEffect(() => {
     if (skip) {
-      setState({ data: null, error: null, loading: false });
+      setState({ data: null, error: null, loading: false, elapsedMs: null });
       return;
     }
     const ctrl = new AbortController();
+    const started = performance.now();
     setState((s) => ({ ...s, loading: true, error: null }));
     fnRef.current(ctrl.signal).then(
       (data) => {
-        if (!ctrl.signal.aborted) setState({ data, error: null, loading: false });
+        if (!ctrl.signal.aborted)
+          setState({ data, error: null, loading: false, elapsedMs: Math.round(performance.now() - started) });
       },
       (err: unknown) => {
         if (ctrl.signal.aborted || (err as Error).name === "AbortError") return;
-        setState({ data: null, error: (err as Error).message, loading: false });
+        setState({ data: null, error: (err as Error).message, loading: false, elapsedMs: null });
       },
     );
     return () => ctrl.abort();
