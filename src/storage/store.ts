@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
+import { classRank } from "../search/pathClass.js";
 import type {
   Chunk,
   Repo,
@@ -98,6 +99,28 @@ export interface CallerGroup {
 }
 
 /**
+ * Relevance tiers by symbol kind, for the `symbols` ordering: callables first,
+ * then the types that own them, then everything else (fields, properties,
+ * interfaces, type aliases, namespaces).
+ *
+ * Needed because signature matching changes what a `%pattern%` returns. A field
+ * name like `machId` appears as a `property_declaration` on every DTO that
+ * carries it, so a name-match-first ordering alone fills the entire limit with
+ * data holders before reaching the function that writes the value — on one
+ * Swift repo the actual write site landed at rank 161 of 339, past a default
+ * limit of 50. Ranking callables first moved it to 25. "Where is X" is nearly
+ * always answered by something executable.
+ *
+ * Written as SQL rather than a registered function: unlike `class_rank`'s
+ * case-sensitive path regexes, this is a flat substring test SQLite can do
+ * itself, so it costs no JS callback per row.
+ */
+const KIND_RANK_SQL = `CASE
+  WHEN s.kind LIKE '%function%' OR s.kind LIKE '%method%' OR s.kind LIKE '%constructor%' THEN 0
+  WHEN s.kind LIKE '%class%' OR s.kind LIKE '%struct%' OR s.kind LIKE '%object%' THEN 1
+  ELSE 2 END ASC`;
+
+/**
  * Persistence for Codeseekr: repos, files (for incremental indexing),
  * code chunks, structural symbol/call tables, a vec0 dense-vector index, an
  * FTS5 BM25 index, and a global embedding cache.
@@ -115,6 +138,15 @@ export class Store {
     this.db.pragma("foreign_keys = ON");
     this.db.pragma("synchronous = NORMAL");
     this.db.pragma("busy_timeout = 5000");
+    // `classRank` is a TypeScript regex classifier (search/pathClass.ts) with no
+    // SQL equivalent — the camelCase test convention (`HomeTests/`, `UserSpec.swift`)
+    // is case-sensitive and cannot be written as GLOB or LIKE. Exposing it as a
+    // scalar function lets ORDER BY use it *inside* the LIMIT. The alternative —
+    // over-fetch and re-sort in JS — quietly redefines what `limit` means for
+    // every caller and still misorders as soon as the over-fetch cap is hit.
+    this.db.function("class_rank", { deterministic: true }, (relPath: unknown) =>
+      typeof relPath === "string" ? classRank(relPath) : 3,
+    );
     this.initSchema();
   }
 
@@ -783,6 +815,24 @@ export class Store {
     pathGlob?: string;
     language?: string;
     limit: number;
+    /**
+     * Resolution paths only: float definitions in this file to the top so the
+     * same-file candidate is guaranteed to be inside `limit`. `resolveCallee`
+     * and `resolveCaller` both prefer a same-file definition, but they can only
+     * choose one that survived the fetch — and the fetch caps at 4-5 while a
+     * leaf like `AccountManager.set` has 18 definitions. Without this, the
+     * correct definition sorting late alphabetically loses the edge entirely.
+     */
+    preferRelPath?: string;
+    /**
+     * `symbols`-tool path only: order by path class (src before test before
+     * doc), then kind (see `KIND_RANK_SQL`), then exact name match before
+     * signature-only match, then path. Necessary because signature matching
+     * widens recall into fixtures and into every DTO field sharing the name —
+     * on one Swift repo it adds 183 matches of which 122 are test blobs, which
+     * would simply consume the cap under the default alphabetical order.
+     */
+    rankByRelevance?: boolean;
   }): StoredSymbol[] {
     const where: string[] = [];
     const params: any[] = [];
@@ -790,16 +840,27 @@ export class Store {
       where.push(`s.repo_id IN (${opts.repoIds.map(() => "?").join(",")})`);
       params.push(...opts.repoIds);
     }
+    // Only `%` switches to LIKE mode. `_` is a wildcard in SQL LIKE, but it
+    // is also ubiquitous in real identifiers (snake_case): treating its mere
+    // presence as "this is a pattern" made every exact lookup of a
+    // snake_case name fuzzy (get_user LIKE-matched getXuser), poisoning
+    // context/callers enrichment. Inside a %-pattern, `_` keeps its SQL
+    // single-char meaning.
+    //
+    // The two modes are also asymmetric in *which columns* they search, and
+    // that is deliberate. `%`-mode additionally matches `signature`, because a
+    // parameter name is often the only place a concept appears — Swift's
+    // `func set(machId: String)` is indexed as name `set`, so no name pattern
+    // could ever find it. Exact mode must NOT do this: it is the fast path
+    // getSymbolsByName and resolveCaller use to turn a callee/caller name into
+    // a definition, and a signature match there would make callee resolution
+    // fuzzy — exactly the failure the `_` rule above exists to prevent, one
+    // level worse.
+    const likeMode = Boolean(opts.pattern?.includes("%"));
     if (opts.pattern) {
-      // Only `%` switches to LIKE mode. `_` is a wildcard in SQL LIKE, but it
-      // is also ubiquitous in real identifiers (snake_case): treating its mere
-      // presence as "this is a pattern" made every exact lookup of a
-      // snake_case name fuzzy (get_user LIKE-matched getXuser), poisoning
-      // context/callers enrichment. Inside a %-pattern, `_` keeps its SQL
-      // single-char meaning.
-      if (opts.pattern.includes("%")) {
-        where.push("(s.name LIKE ? OR s.name_path LIKE ?)");
-        params.push(opts.pattern, opts.pattern);
+      if (likeMode) {
+        where.push("(s.name LIKE ? OR s.name_path LIKE ? OR s.signature LIKE ?)");
+        params.push(opts.pattern, opts.pattern, opts.pattern);
       } else {
         where.push("(s.name = ? OR s.name_path = ?)");
         params.push(opts.pattern, opts.pattern);
@@ -818,21 +879,57 @@ export class Store {
       params.push(opts.pathGlob);
     }
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+
+    // Ordering decides which rows survive `LIMIT`, so it is a recall knob, not
+    // cosmetics. `rel_path, start_line` alone means the cap cuts alphabetically
+    // — on one probe 60 results were exhausted inside a `DebitCardKit/` module
+    // and never reached the app sources the question was about.
+    const order: string[] = [];
+    const orderParams: any[] = [];
+    if (opts.preferRelPath) {
+      order.push("(s.rel_path = ?) DESC");
+      orderParams.push(opts.preferRelPath);
+    }
+    if (opts.rankByRelevance) {
+      order.push("class_rank(s.rel_path) ASC");
+      order.push(KIND_RANK_SQL);
+      // A signature hit is a weaker claim than a name hit, so it sorts after
+      // one. Only meaningful in `%`-mode; in exact mode `signature` was never
+      // searched, so every row is a name match and the term would be constant.
+      if (likeMode) {
+        order.push("(s.name LIKE ? OR s.name_path LIKE ?) DESC");
+        orderParams.push(opts.pattern, opts.pattern);
+      }
+    }
+    // Path then line is the stable tiebreak, and the whole ordering when
+    // neither option is set — callers that never opted in see today's results.
+    order.push("s.rel_path", "s.start_line");
+
     const rows = this.db
       .prepare(
         `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
          JOIN repos r ON r.id = s.repo_id
          ${clause}
-         ORDER BY s.rel_path, s.start_line
+         ORDER BY ${order.join(", ")}
          LIMIT ?`,
       )
-      .all(...params, opts.limit) as any[];
+      .all(...params, ...orderParams, opts.limit) as any[];
     return rows.map((row) => this.rowToStoredSymbol(row));
   }
 
-  /** Definitions of an exact leaf name within a repo set (context/callers). */
-  getSymbolsByName(name: string, repoIds: number[] | undefined, limit: number): StoredSymbol[] {
-    return this.querySymbols({ repoIds, pattern: name, limit });
+  /**
+   * Definitions of an exact leaf name within a repo set (context/callers).
+   * `preferRelPath` is the calling file: pass it whenever the result feeds
+   * `resolveCallee`, so its same-file rule has the same-file candidate to
+   * choose from rather than whatever `limit` alphabetically admitted.
+   */
+  getSymbolsByName(
+    name: string,
+    repoIds: number[] | undefined,
+    limit: number,
+    preferRelPath?: string,
+  ): StoredSymbol[] {
+    return this.querySymbols({ repoIds, pattern: name, limit, preferRelPath });
   }
 
   /**
@@ -946,7 +1043,23 @@ export class Store {
     return row?.content;
   }
 
-  /** Distinct callee edges within a file's line range (context callees). */
+  /**
+   * Distinct callee edges within a file's line range (context callees), sampled
+   * evenly across the span rather than taken from its top.
+   *
+   * `ORDER BY line LIMIT ?` looks harmless and is not: for a symbol far wider
+   * than the fanout budget it returns a positional prefix, so "what does this
+   * call" answers with whatever happens to sit in the first few lines. A Swift
+   * DI registry spanning lines 1226-2994 with a true out-degree of 262 returned
+   * its first 8 callees at fanout 8, and five of those were verbatim the noise
+   * in a real search result — a line-position accident presented as a ranking
+   * judgment.
+   *
+   * Striding is deterministic (fixed positions over a line-ordered, deduped
+   * set), always includes both ends of the span, and is a no-op when there are
+   * fewer distinct callees than the limit — so nothing changes for the ordinary
+   * function, which is the overwhelming majority of calls into this.
+   */
   getCallEdgesInRange(
     repoId: number,
     relPath: string,
@@ -954,16 +1067,30 @@ export class Store {
     endLine: number,
     limit: number,
   ): { calleeName: string; line: number }[] {
-    return this.db
+    if (limit <= 0) return [];
+    // Unbounded on purpose: the candidate set is the distinct callee names of a
+    // single symbol's body, which is small (the worst case measured was 262).
+    // Capping it here would just reinstate the prefix bias one level up.
+    const all = this.db
       .prepare(
         `SELECT callee_name AS calleeName, MIN(line) AS line
          FROM call_edges
          WHERE repo_id = ? AND rel_path = ? AND line >= ? AND line <= ?
          GROUP BY callee_name
-         ORDER BY line
-         LIMIT ?`,
+         ORDER BY line, callee_name`,
       )
-      .all(repoId, relPath, startLine, endLine, limit) as { calleeName: string; line: number }[];
+      .all(repoId, relPath, startLine, endLine) as { calleeName: string; line: number }[];
+    if (all.length <= limit) return all;
+    if (limit === 1) return [all[0]];
+
+    // Evenly spaced positions across the whole span, endpoints included. The
+    // step is > 1 whenever we get here (all.length > limit), so the rounded
+    // indices strictly increase and this yields exactly `limit` rows, already
+    // in line order — downstream output stays readable without a re-sort.
+    const step = (all.length - 1) / (limit - 1);
+    const picked: { calleeName: string; line: number }[] = [];
+    for (let i = 0; i < limit; i++) picked.push(all[Math.round(i * step)]);
+    return picked;
   }
 
   /** Whether any symbols rows exist for the given repos (else pre-upgrade). */

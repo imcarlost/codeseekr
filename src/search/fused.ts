@@ -759,7 +759,7 @@ function buildBlock(
   const edges = store.getCallEdgesInRange(repoId, relPath, startLine, symbolEndLine, caps.callees);
   block.callees = edges.map((e) => {
     const ref: CalleeRef = { name: e.calleeName, line: e.line };
-    const defs = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP + 2);
+    const defs = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP + 2, relPath);
     const local = resolveCallee(defs, relPath);
     if (local) ref.definition = toSymbolRef(local);
     return ref;

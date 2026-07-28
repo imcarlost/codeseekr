@@ -240,6 +240,156 @@ test("querySymbols filters by pattern (exact vs LIKE), kind, and path glob", () 
   }
 });
 
+// `signature` was written and printed but never searched, so a concept that
+// only ever appears as a parameter name was unfindable: Swift's
+// `func set(machId: String)` is indexed under the name `set`. Searching it is
+// safe ONLY in %-mode — exact mode is the fast path callee/caller resolution
+// runs on, and a signature match there would make resolution fuzzy.
+
+function swiftSymbol(relPath: string, name: string, signature: string): SymbolDef {
+  return { relPath, name, namePath: name, kind: "function_declaration", language: "swift", startLine: 1, endLine: 9, signature };
+}
+
+function swiftProperty(relPath: string, name: string, signature: string): SymbolDef {
+  return { relPath, name, namePath: name, kind: "property_declaration", language: "swift", startLine: 1, endLine: 1, signature };
+}
+
+test("a %-pattern matches signatures; exact mode still does not", () => {
+  const store = new Store(tmpDb());
+  try {
+    const repo = store.upsertRepo("ios", "/ios");
+    store.replaceFileChunks(repo.id, "App/AccountManager.swift", "h1", 1, [], {
+      symbols: [swiftSymbol("App/AccountManager.swift", "set", "func set(machId: String)")],
+      callEdges: [],
+    });
+    store.replaceFileChunks(repo.id, "App/Other.swift", "h2", 1, [], {
+      symbols: [swiftSymbol("App/Other.swift", "unrelated", "func unrelated()")],
+      callEdges: [],
+    });
+
+    const hits = store.querySymbols({ pattern: "%machId%", limit: 10 });
+    assert.deepEqual(hits.map((s) => s.name), ["set"], "found via signature, not name");
+
+    // Exact mode must not widen: `set` still resolves by name only, and a
+    // signature-only term matches nothing at all.
+    assert.deepEqual(store.querySymbols({ pattern: "machId", limit: 10 }), []);
+    assert.deepEqual(store.querySymbols({ pattern: "set", limit: 10 }).map((s) => s.name), ["set"]);
+  } finally {
+    store.close();
+  }
+});
+
+test("rankByRelevance puts src before test, and name matches before signature-only ones", () => {
+  const store = new Store(tmpDb());
+  try {
+    const repo = store.upsertRepo("ios", "/ios");
+    // Alphabetically the fixture sorts first, so under the old
+    // `ORDER BY rel_path` a tight limit returned only test blobs. Signature
+    // matching makes that worse (one measured repo: 183 new matches, 122 of
+    // them tests), which is why F3 could not ship without this.
+    store.replaceFileChunks(repo.id, "AppTests/MachIdFixtures.swift", "h1", 1, [], {
+      symbols: [swiftSymbol("AppTests/MachIdFixtures.swift", "stub", "func stub(machId: String)")],
+      callEdges: [],
+    });
+    store.replaceFileChunks(repo.id, "zApp/AccountManager.swift", "h2", 1, [], {
+      symbols: [swiftSymbol("zApp/AccountManager.swift", "set", "func set(machId: String)")],
+      callEdges: [],
+    });
+    store.replaceFileChunks(repo.id, "zApp/MachIdStore.swift", "h3", 1, [], {
+      symbols: [swiftSymbol("zApp/MachIdStore.swift", "machIdValue", "var machIdValue: String")],
+      callEdges: [],
+    });
+
+    const ranked = store.querySymbols({ pattern: "%machId%", limit: 10, rankByRelevance: true });
+    assert.deepEqual(
+      ranked.map((s) => s.name),
+      ["machIdValue", "set", "stub"],
+      "src name-match, then src signature-match, then the test fixture",
+    );
+    // Without the flag the cap is decided alphabetically, which is the defect.
+    assert.equal(
+      store.querySymbols({ pattern: "%machId%", limit: 1 })[0].relPath,
+      "AppTests/MachIdFixtures.swift",
+    );
+    assert.equal(
+      store.querySymbols({ pattern: "%machId%", limit: 1, rankByRelevance: true })[0].relPath,
+      "zApp/MachIdStore.swift",
+      "relevance ordering happens inside the LIMIT, not after it",
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("rankByRelevance ranks callables above the fields that merely carry the name", () => {
+  const store = new Store(tmpDb());
+  try {
+    const repo = store.upsertRepo("ios", "/ios");
+    // The shape that motivated the kind tier: a concept's name is a field on
+    // every DTO that carries it, while the code that *writes* it is a function
+    // whose own name says nothing (`func set(machId:)` is indexed as `set`).
+    // Name-match-first alone fills the limit with data holders — measured at
+    // rank 161 of 339 on a real repo, past any sane limit.
+    for (const [i, dto] of ["ContactDTO", "ProfileDTO", "CardDTO"].entries()) {
+      store.replaceFileChunks(repo.id, `App/${dto}.swift`, `d${i}`, 1, [], {
+        symbols: [swiftProperty(`App/${dto}.swift`, "machId", "let machId: String")],
+        callEdges: [],
+      });
+    }
+    // Sorts last alphabetically and matches only on its signature: the two
+    // things that previously buried it.
+    store.replaceFileChunks(repo.id, "App/zAccountManager.swift", "w", 1, [], {
+      symbols: [swiftSymbol("App/zAccountManager.swift", "set", "func set(machId: String)")],
+      callEdges: [],
+    });
+
+    const ranked = store.querySymbols({ pattern: "%machId%", limit: 10, rankByRelevance: true });
+    assert.equal(ranked.length, 4, "every match is still returned");
+    assert.equal(
+      ranked[0].namePath,
+      "set",
+      "the callable outranks three name-matching fields despite matching only on signature",
+    );
+    assert.deepEqual(
+      ranked.slice(1).map((s) => s.relPath),
+      ["App/CardDTO.swift", "App/ContactDTO.swift", "App/ProfileDTO.swift"],
+      "fields keep their stable path order below it",
+    );
+    // The whole point is surviving a tight cap, not just sorting nicely.
+    assert.equal(
+      store.querySymbols({ pattern: "%machId%", limit: 1, rankByRelevance: true })[0].namePath,
+      "set",
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("preferRelPath keeps the same-file definition inside the limit", () => {
+  const store = new Store(tmpDb());
+  try {
+    const repo = store.upsertRepo("ios", "/ios");
+    // Six definitions of one leaf, the caller's own file sorting last. With a
+    // fetch limit of 5 (CALLEE_DEF_FETCH) the same-file rule in resolveCallee
+    // never even sees it, so the edge is dropped as unresolvable.
+    for (const p of ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "z.ts"]) {
+      store.replaceFileChunks(repo.id, p, `h-${p}`, 1, [], {
+        symbols: [mkSymbol(p, "set")],
+        callEdges: [],
+      });
+    }
+    assert.ok(
+      !store.getSymbolsByName("set", [repo.id], 5).some((s) => s.relPath === "z.ts"),
+      "baseline: alphabetical truncation loses it",
+    );
+    const preferred = store.getSymbolsByName("set", [repo.id], 5, "z.ts");
+    assert.equal(preferred[0].relPath, "z.ts", "same-file candidate floated to the top");
+    assert.equal(preferred.length, 5, "limit semantics unchanged");
+  } finally {
+    store.close();
+  }
+});
+
 test("getCallersOf groups by (caller, file) and orders by call-site count", () => {
   const store = new Store(tmpDb());
   try {
@@ -280,6 +430,66 @@ test("getCallEdgesInRange dedupes by callee within the line window", () => {
     const edges = store.getCallEdgesInRange(repo.id, "a.ts", 1, 10, 10);
     assert.deepEqual(edges.map((e) => e.calleeName).sort(), ["log", "save"]);
     assert.equal(edges.find((e) => e.calleeName === "log")!.line, 2, "first occurrence wins");
+  } finally {
+    store.close();
+  }
+});
+
+test("a wide span is sampled across its whole range, not truncated to its head", () => {
+  const store = new Store(tmpDb());
+  try {
+    const repo = store.upsertRepo("ios", "/ios");
+    // The shape of a DI registry: one symbol spanning 1226-2994 with a true
+    // out-degree far above the fanout budget. `ORDER BY line LIMIT 8` answered
+    // "what does this call" with whatever sat nearest line 1226.
+    const callEdges = Array.from({ length: 60 }, (_, i) =>
+      mkEdge("DI.swift", `Callee${String(i).padStart(2, "0")}`, "registerUseCases", 1226 + i * 29),
+    );
+    store.replaceFileChunks(repo.id, "DI.swift", "h1", 1, [], { symbols: [], callEdges });
+
+    const edges = store.getCallEdgesInRange(repo.id, "DI.swift", 1226, 2994, 8);
+    assert.equal(edges.length, 8);
+    assert.deepEqual(
+      edges.map((e) => e.line),
+      [...edges.map((e) => e.line)].sort((a, b) => a - b),
+      "still returned in line order",
+    );
+    assert.equal(edges[0].line, 1226, "the span's first edge is kept");
+    assert.equal(edges[7].line, 1226 + 59 * 29, "and so is its last");
+    assert.ok(
+      edges[1].line > 1226 + 29,
+      `sampled, not a contiguous prefix (got ${edges.map((e) => e.line).join(",")})`,
+    );
+
+    // Deterministic: traversal output has to be stable across runs.
+    assert.deepEqual(edges, store.getCallEdgesInRange(repo.id, "DI.swift", 1226, 2994, 8));
+  } finally {
+    store.close();
+  }
+});
+
+test("a span with fewer distinct callees than the limit is returned untouched", () => {
+  const store = new Store(tmpDb());
+  try {
+    const repo = store.upsertRepo("app", "/app");
+    store.replaceFileChunks(repo.id, "a.ts", "h1", 1, [], {
+      symbols: [],
+      callEdges: [
+        mkEdge("a.ts", "first", "fn", 2),
+        mkEdge("a.ts", "second", "fn", 4),
+        mkEdge("a.ts", "third", "fn", 6),
+      ],
+    });
+    assert.deepEqual(
+      store.getCallEdgesInRange(repo.id, "a.ts", 1, 10, 8).map((e) => e.calleeName),
+      ["first", "second", "third"],
+      "the ordinary function is unaffected by striding",
+    );
+    // limit 1 degenerates to the first edge rather than dividing by zero.
+    assert.deepEqual(
+      store.getCallEdgesInRange(repo.id, "a.ts", 1, 10, 1).map((e) => e.calleeName),
+      ["first"],
+    );
   } finally {
     store.close();
   }

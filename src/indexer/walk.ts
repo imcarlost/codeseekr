@@ -47,6 +47,64 @@ const SKIP_FILES = new Set([
 /** Skip files larger than this (bytes) — likely generated or binary. */
 const MAX_FILE_BYTES = 1_000_000;
 
+/**
+ * Bundled/minified-file detection, by average bytes per line over a sampled
+ * prefix.
+ *
+ * A directory denylist cannot express this: `dist/` is skipped but `bin/` is
+ * not, and `bin/` must stay walkable because it is hand-written source in
+ * plenty of repos (Ruby, shell). In this repo alone `bin/` supplied 79.7% of
+ * indexed symbols and 65.3% of call edges — the engine was mostly searching
+ * its own build output, under Vite content-hashed paths that churn on every
+ * build.
+ *
+ * Line density separates the two cases language-agnostically and with a wide
+ * margin. Measured here: real source runs 37-41 bytes/line (`src/storage/
+ * store.ts` 39, `bench/run.mjs` 41) and so does readable esbuild output
+ * (`bin/codeseekr.js` 37, which MUST stay indexed), while minified assets run
+ * 7,900 and 24,213. 500 leaves ~200x headroom in both directions.
+ */
+const MAX_BYTES_PER_LINE = 500;
+/** Prefix sampled for the density check — never read a whole file to classify it. */
+const DENSITY_SAMPLE_BYTES = 64 * 1024;
+/**
+ * Below this, the ratio is not evidence of anything: a 600-byte single-line
+ * JSON config is normal, and no bundler emits an asset this small. Skipping
+ * the check keeps tiny files from being classified on a one-line accident.
+ */
+const DENSITY_MIN_BYTES = 2048;
+
+/**
+ * True if `absPath` reads like generated/minified output rather than source.
+ * Unreadable files answer false: the walker's job is to list candidates, and
+ * the reader downstream already tolerates a file it cannot open.
+ */
+function looksMinified(absPath: string, size: number): boolean {
+  if (size < DENSITY_MIN_BYTES) return false;
+  let fd: number;
+  try {
+    fd = fs.openSync(absPath, "r");
+  } catch {
+    return false;
+  }
+  try {
+    const want = Math.min(size, DENSITY_SAMPLE_BYTES);
+    const buf = Buffer.allocUnsafe(want);
+    const read = fs.readSync(fd, buf, 0, want, 0);
+    if (read <= 0) return false;
+    let newlines = 0;
+    for (let i = 0; i < read; i++) if (buf[i] === 0x0a) newlines++;
+    // +1 for the trailing line (or, with no newline at all, the single line the
+    // whole sample is). Counting it biases the ratio downward, i.e. toward
+    // keeping the file, which is the safe direction.
+    return read / (newlines + 1) > MAX_BYTES_PER_LINE;
+  } catch {
+    return false;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export interface WalkedFile {
   absPath: string;
   relPath: string;
@@ -116,6 +174,7 @@ export function walkRepo(root: string, opts: WalkOptions = {}): WalkedFile[] {
           continue;
         }
         if (st.size > MAX_FILE_BYTES || st.size === 0) continue;
+        if (looksMinified(abs, st.size)) continue;
         results.push({ absPath: abs, relPath: rel, size: st.size, mtimeMs: st.mtimeMs });
       }
     }

@@ -3182,6 +3182,49 @@ var init_config = __esm({
   }
 });
 
+// src/search/pathClass.ts
+function pathClass(relPath) {
+  if (DOC_RE.test(relPath)) return "doc";
+  if (VENDOR_RE.test(relPath)) return "vendor";
+  if (GENERATED_RE.test(relPath)) return "generated";
+  if (TEST_RE.test(relPath) || TEST_CAMEL_RE.test(relPath)) return "test";
+  return "src";
+}
+function pathWeight(relPath, docPenalty, testPenalty) {
+  switch (pathClass(relPath)) {
+    case "doc":
+      return docPenalty;
+    case "test":
+      return testPenalty;
+    default:
+      return 1;
+  }
+}
+function classRank(relPath) {
+  switch (pathClass(relPath)) {
+    case "src":
+      return 0;
+    case "test":
+      return 1;
+    case "doc":
+      return 2;
+    case "vendor":
+    case "generated":
+      return 3;
+  }
+}
+var DOC_RE, TEST_RE, TEST_CAMEL_RE, VENDOR_RE, GENERATED_RE;
+var init_pathClass = __esm({
+  "src/search/pathClass.ts"() {
+    "use strict";
+    DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
+    TEST_RE = /(^|\/)(tests?|__tests__|specs?)(\/|$)|[._/](tests?|spec)\.[a-z]+$/i;
+    TEST_CAMEL_RE = /(^|\/)[A-Za-z0-9]+Tests?(\/|$)|[A-Za-z0-9](Tests?|Specs?)\.[A-Za-z0-9]+$/;
+    VENDOR_RE = /(^|\/)(vendor|third_party|thirdparty)(\/|$)/i;
+    GENERATED_RE = /(^|\/)(generated|gen|__generated__)(\/|$)|(\.|_)(pb|pb2|pb2_grpc|generated)\.[a-z]+$|\.g\.dart$/i;
+  }
+});
+
 // src/storage/store.ts
 import fs2 from "node:fs";
 import path2 from "node:path";
@@ -3211,11 +3254,16 @@ function toFtsQuery(query) {
   if (terms.length === 0) return null;
   return terms.map((t) => `"${t}"*`).join(" OR ");
 }
-var STRUCTURAL_VERSION, Store;
+var STRUCTURAL_VERSION, KIND_RANK_SQL, Store;
 var init_store = __esm({
   "src/storage/store.ts"() {
     "use strict";
+    init_pathClass();
     STRUCTURAL_VERSION = 3;
+    KIND_RANK_SQL = `CASE
+  WHEN s.kind LIKE '%function%' OR s.kind LIKE '%method%' OR s.kind LIKE '%constructor%' THEN 0
+  WHEN s.kind LIKE '%class%' OR s.kind LIKE '%struct%' OR s.kind LIKE '%object%' THEN 1
+  ELSE 2 END ASC`;
     Store = class _Store {
       db;
       vectorReady = false;
@@ -3228,6 +3276,11 @@ var init_store = __esm({
         this.db.pragma("foreign_keys = ON");
         this.db.pragma("synchronous = NORMAL");
         this.db.pragma("busy_timeout = 5000");
+        this.db.function(
+          "class_rank",
+          { deterministic: true },
+          (relPath) => typeof relPath === "string" ? classRank(relPath) : 3
+        );
         this.initSchema();
       }
       initSchema() {
@@ -3746,10 +3799,11 @@ var init_store = __esm({
           where.push(`s.repo_id IN (${opts.repoIds.map(() => "?").join(",")})`);
           params.push(...opts.repoIds);
         }
+        const likeMode = Boolean(opts.pattern?.includes("%"));
         if (opts.pattern) {
-          if (opts.pattern.includes("%")) {
-            where.push("(s.name LIKE ? OR s.name_path LIKE ?)");
-            params.push(opts.pattern, opts.pattern);
+          if (likeMode) {
+            where.push("(s.name LIKE ? OR s.name_path LIKE ? OR s.signature LIKE ?)");
+            params.push(opts.pattern, opts.pattern, opts.pattern);
           } else {
             where.push("(s.name = ? OR s.name_path = ?)");
             params.push(opts.pattern, opts.pattern);
@@ -3768,18 +3822,38 @@ var init_store = __esm({
           params.push(opts.pathGlob);
         }
         const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+        const order = [];
+        const orderParams = [];
+        if (opts.preferRelPath) {
+          order.push("(s.rel_path = ?) DESC");
+          orderParams.push(opts.preferRelPath);
+        }
+        if (opts.rankByRelevance) {
+          order.push("class_rank(s.rel_path) ASC");
+          order.push(KIND_RANK_SQL);
+          if (likeMode) {
+            order.push("(s.name LIKE ? OR s.name_path LIKE ?) DESC");
+            orderParams.push(opts.pattern, opts.pattern);
+          }
+        }
+        order.push("s.rel_path", "s.start_line");
         const rows = this.db.prepare(
           `SELECT s.*, r.name AS repo_name, r.path AS repo_path FROM symbols s
          JOIN repos r ON r.id = s.repo_id
          ${clause}
-         ORDER BY s.rel_path, s.start_line
+         ORDER BY ${order.join(", ")}
          LIMIT ?`
-        ).all(...params, opts.limit);
+        ).all(...params, ...orderParams, opts.limit);
         return rows.map((row) => this.rowToStoredSymbol(row));
       }
-      /** Definitions of an exact leaf name within a repo set (context/callers). */
-      getSymbolsByName(name, repoIds, limit) {
-        return this.querySymbols({ repoIds, pattern: name, limit });
+      /**
+       * Definitions of an exact leaf name within a repo set (context/callers).
+       * `preferRelPath` is the calling file: pass it whenever the result feeds
+       * `resolveCallee`, so its same-file rule has the same-file candidate to
+       * choose from rather than whatever `limit` alphabetically admitted.
+       */
+      getSymbolsByName(name, repoIds, limit, preferRelPath) {
+        return this.querySymbols({ repoIds, pattern: name, limit, preferRelPath });
       }
       /**
        * Grouped callers of a callee leaf name, most-frequent group first. `limit`
@@ -3869,16 +3943,38 @@ var init_store = __esm({
         ).get(repoId, relPath, line, line);
         return row?.content;
       }
-      /** Distinct callee edges within a file's line range (context callees). */
+      /**
+       * Distinct callee edges within a file's line range (context callees), sampled
+       * evenly across the span rather than taken from its top.
+       *
+       * `ORDER BY line LIMIT ?` looks harmless and is not: for a symbol far wider
+       * than the fanout budget it returns a positional prefix, so "what does this
+       * call" answers with whatever happens to sit in the first few lines. A Swift
+       * DI registry spanning lines 1226-2994 with a true out-degree of 262 returned
+       * its first 8 callees at fanout 8, and five of those were verbatim the noise
+       * in a real search result — a line-position accident presented as a ranking
+       * judgment.
+       *
+       * Striding is deterministic (fixed positions over a line-ordered, deduped
+       * set), always includes both ends of the span, and is a no-op when there are
+       * fewer distinct callees than the limit — so nothing changes for the ordinary
+       * function, which is the overwhelming majority of calls into this.
+       */
       getCallEdgesInRange(repoId, relPath, startLine, endLine, limit) {
-        return this.db.prepare(
+        if (limit <= 0) return [];
+        const all = this.db.prepare(
           `SELECT callee_name AS calleeName, MIN(line) AS line
          FROM call_edges
          WHERE repo_id = ? AND rel_path = ? AND line >= ? AND line <= ?
          GROUP BY callee_name
-         ORDER BY line
-         LIMIT ?`
-        ).all(repoId, relPath, startLine, endLine, limit);
+         ORDER BY line, callee_name`
+        ).all(repoId, relPath, startLine, endLine);
+        if (all.length <= limit) return all;
+        if (limit === 1) return [all[0]];
+        const step = (all.length - 1) / (limit - 1);
+        const picked = [];
+        for (let i = 0; i < limit; i++) picked.push(all[Math.round(i * step)]);
+        return picked;
       }
       /** Whether any symbols rows exist for the given repos (else pre-upgrade). */
       hasStructuralData(repoIds) {
@@ -4830,6 +4926,9 @@ var init_embedding = __esm({
 });
 
 // src/chunking/languages.ts
+function isCallableDefType(language, kind) {
+  return !SPECS[language]?.nonCallableDefTypes?.has(kind);
+}
 function specForExt(ext) {
   const lang = EXT_TO_LANG[ext.toLowerCase()];
   return lang ? SPECS[lang] : void 0;
@@ -4842,7 +4941,7 @@ function plaintextLang(ext) {
 function isIndexableExt(ext) {
   return Boolean(specForExt(ext) || plaintextLang(ext));
 }
-var KOTLIN_EDGE_STOPLIST, SWIFT_EDGE_STOPLIST, JS_TS_DEFS, JS_TS_CALLS, SPECS, EXT_TO_LANG, PLAINTEXT_EXTS;
+var KOTLIN_EDGE_STOPLIST, SWIFT_EDGE_STOPLIST, JS_TS_DEFS, JS_TS_CALLS, JS_TS_NON_CALLABLE, SPECS, EXT_TO_LANG, PLAINTEXT_EXTS;
 var init_languages = __esm({
   "src/chunking/languages.ts"() {
     "use strict";
@@ -4879,10 +4978,34 @@ var init_languages = __esm({
       // namespace X {}
     ]);
     JS_TS_CALLS = /* @__PURE__ */ new Set(["call_expression", "new_expression"]);
+    JS_TS_NON_CALLABLE = /* @__PURE__ */ new Set([
+      "interface_declaration",
+      "type_alias_declaration",
+      "module"
+      // namespace X {}
+    ]);
     SPECS = {
-      typescript: { name: "typescript", grammar: "tree-sitter-typescript", defTypes: JS_TS_DEFS, callTypes: JS_TS_CALLS },
-      tsx: { name: "tsx", grammar: "tree-sitter-tsx", defTypes: JS_TS_DEFS, callTypes: JS_TS_CALLS },
-      javascript: { name: "javascript", grammar: "tree-sitter-javascript", defTypes: JS_TS_DEFS, callTypes: JS_TS_CALLS },
+      typescript: {
+        name: "typescript",
+        grammar: "tree-sitter-typescript",
+        defTypes: JS_TS_DEFS,
+        callTypes: JS_TS_CALLS,
+        nonCallableDefTypes: JS_TS_NON_CALLABLE
+      },
+      tsx: {
+        name: "tsx",
+        grammar: "tree-sitter-tsx",
+        defTypes: JS_TS_DEFS,
+        callTypes: JS_TS_CALLS,
+        nonCallableDefTypes: JS_TS_NON_CALLABLE
+      },
+      javascript: {
+        name: "javascript",
+        grammar: "tree-sitter-javascript",
+        defTypes: JS_TS_DEFS,
+        callTypes: JS_TS_CALLS,
+        nonCallableDefTypes: JS_TS_NON_CALLABLE
+      },
       python: {
         name: "python",
         grammar: "tree-sitter-python",
@@ -4911,7 +5034,10 @@ var init_languages = __esm({
           "mod_item",
           "macro_definition"
         ]),
-        callTypes: /* @__PURE__ */ new Set(["call_expression", "macro_invocation"])
+        callTypes: /* @__PURE__ */ new Set(["call_expression", "macro_invocation"]),
+        // `struct_item`/`enum_item` stay callable: tuple structs and enum variants
+        // are constructed with call syntax.
+        nonCallableDefTypes: /* @__PURE__ */ new Set(["mod_item", "trait_item", "impl_item"])
       },
       java: {
         name: "java",
@@ -4924,7 +5050,8 @@ var init_languages = __esm({
           "method_declaration",
           "constructor_declaration"
         ]),
-        callTypes: /* @__PURE__ */ new Set(["method_invocation", "object_creation_expression"])
+        callTypes: /* @__PURE__ */ new Set(["method_invocation", "object_creation_expression"]),
+        nonCallableDefTypes: /* @__PURE__ */ new Set(["interface_declaration"])
       },
       kotlin: {
         name: "kotlin",
@@ -4937,13 +5064,16 @@ var init_languages = __esm({
         name: "ruby",
         grammar: "tree-sitter-ruby",
         defTypes: /* @__PURE__ */ new Set(["method", "class", "module", "singleton_method"]),
-        callTypes: /* @__PURE__ */ new Set(["call"])
+        callTypes: /* @__PURE__ */ new Set(["call"]),
+        nonCallableDefTypes: /* @__PURE__ */ new Set(["module"])
       },
       c: {
         name: "c",
         grammar: "tree-sitter-c",
         defTypes: /* @__PURE__ */ new Set(["function_definition", "struct_specifier", "enum_specifier"]),
-        callTypes: /* @__PURE__ */ new Set(["call_expression"])
+        callTypes: /* @__PURE__ */ new Set(["call_expression"]),
+        // C has no constructors, so unlike C++ a struct/enum name is never a callee.
+        nonCallableDefTypes: /* @__PURE__ */ new Set(["struct_specifier", "enum_specifier"])
       },
       cpp: {
         name: "cpp",
@@ -4955,7 +5085,10 @@ var init_languages = __esm({
           "enum_specifier",
           "namespace_definition"
         ]),
-        callTypes: /* @__PURE__ */ new Set(["call_expression"])
+        callTypes: /* @__PURE__ */ new Set(["call_expression"]),
+        // Only the namespace: a C++ class/struct name IS a call target via its
+        // constructor.
+        nonCallableDefTypes: /* @__PURE__ */ new Set(["namespace_definition"])
       },
       csharp: {
         name: "csharp",
@@ -4969,7 +5102,8 @@ var init_languages = __esm({
           "constructor_declaration",
           "record_declaration"
         ]),
-        callTypes: /* @__PURE__ */ new Set(["invocation_expression", "object_creation_expression"])
+        callTypes: /* @__PURE__ */ new Set(["invocation_expression", "object_creation_expression"]),
+        nonCallableDefTypes: /* @__PURE__ */ new Set(["interface_declaration"])
       },
       php: {
         name: "php",
@@ -4988,7 +5122,8 @@ var init_languages = __esm({
           "member_call_expression",
           "scoped_call_expression",
           "object_creation_expression"
-        ])
+        ]),
+        nonCallableDefTypes: /* @__PURE__ */ new Set(["interface_declaration", "trait_declaration"])
       },
       scala: {
         name: "scala",
@@ -4999,7 +5134,10 @@ var init_languages = __esm({
           "object_definition",
           "trait_definition"
         ]),
-        callTypes: /* @__PURE__ */ new Set(["call_expression"])
+        callTypes: /* @__PURE__ */ new Set(["call_expression"]),
+        // `object_definition` stays callable: a Scala companion object with an
+        // `apply` is invoked by its own name.
+        nonCallableDefTypes: /* @__PURE__ */ new Set(["trait_definition"])
       },
       swift: {
         name: "swift",
@@ -5011,7 +5149,12 @@ var init_languages = __esm({
           "property_declaration"
         ]),
         callTypes: /* @__PURE__ */ new Set(["call_expression"]),
-        edgeStoplist: SWIFT_EDGE_STOPLIST
+        edgeStoplist: SWIFT_EDGE_STOPLIST,
+        // The case this whole field exists for: Swift indexes properties, so every
+        // `static let register`/`padding`/`completion` competes with a real method
+        // of the same name. Kotlin indexes no properties at all, which is the only
+        // reason the same bug never showed up there.
+        nonCallableDefTypes: /* @__PURE__ */ new Set(["property_declaration", "protocol_declaration"])
       }
     };
     EXT_TO_LANG = {
@@ -5701,6 +5844,28 @@ var init_chunker = __esm({
 import fs4 from "node:fs";
 import path6 from "node:path";
 import { createRequire as createRequire3 } from "node:module";
+function looksMinified(absPath, size) {
+  if (size < DENSITY_MIN_BYTES) return false;
+  let fd;
+  try {
+    fd = fs4.openSync(absPath, "r");
+  } catch {
+    return false;
+  }
+  try {
+    const want = Math.min(size, DENSITY_SAMPLE_BYTES);
+    const buf = Buffer.allocUnsafe(want);
+    const read = fs4.readSync(fd, buf, 0, want, 0);
+    if (read <= 0) return false;
+    let newlines = 0;
+    for (let i = 0; i < read; i++) if (buf[i] === 10) newlines++;
+    return read / (newlines + 1) > MAX_BYTES_PER_LINE;
+  } catch {
+    return false;
+  } finally {
+    fs4.closeSync(fd);
+  }
+}
 function walkRepo(root, opts = {}) {
   const useGitignore = !opts.ignoreGitignore;
   const ig = ignore();
@@ -5740,6 +5905,7 @@ function walkRepo(root, opts = {}) {
           continue;
         }
         if (st.size > MAX_FILE_BYTES || st.size === 0) continue;
+        if (looksMinified(abs, st.size)) continue;
         results.push({ absPath: abs, relPath: rel, size: st.size, mtimeMs: st.mtimeMs });
       }
     }
@@ -5780,7 +5946,7 @@ function prefixPattern(relDir, pattern) {
 function toPosix(p) {
   return p.split(path6.sep).join("/");
 }
-var ignore, ALWAYS_SKIP, SKIP_FILES, MAX_FILE_BYTES;
+var ignore, ALWAYS_SKIP, SKIP_FILES, MAX_FILE_BYTES, MAX_BYTES_PER_LINE, DENSITY_SAMPLE_BYTES, DENSITY_MIN_BYTES;
 var init_walk = __esm({
   "src/indexer/walk.ts"() {
     "use strict";
@@ -5819,49 +5985,9 @@ var init_walk = __esm({
       "go.sum"
     ]);
     MAX_FILE_BYTES = 1e6;
-  }
-});
-
-// src/search/pathClass.ts
-function pathClass(relPath) {
-  if (DOC_RE.test(relPath)) return "doc";
-  if (VENDOR_RE.test(relPath)) return "vendor";
-  if (GENERATED_RE.test(relPath)) return "generated";
-  if (TEST_RE.test(relPath) || TEST_CAMEL_RE.test(relPath)) return "test";
-  return "src";
-}
-function pathWeight(relPath, docPenalty, testPenalty) {
-  switch (pathClass(relPath)) {
-    case "doc":
-      return docPenalty;
-    case "test":
-      return testPenalty;
-    default:
-      return 1;
-  }
-}
-function classRank(relPath) {
-  switch (pathClass(relPath)) {
-    case "src":
-      return 0;
-    case "test":
-      return 1;
-    case "doc":
-      return 2;
-    case "vendor":
-    case "generated":
-      return 3;
-  }
-}
-var DOC_RE, TEST_RE, TEST_CAMEL_RE, VENDOR_RE, GENERATED_RE;
-var init_pathClass = __esm({
-  "src/search/pathClass.ts"() {
-    "use strict";
-    DOC_RE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
-    TEST_RE = /(^|\/)(tests?|__tests__|specs?)(\/|$)|[._/](tests?|spec)\.[a-z]+$/i;
-    TEST_CAMEL_RE = /(^|\/)[A-Za-z0-9]+Tests?(\/|$)|[A-Za-z0-9](Tests?|Specs?)\.[A-Za-z0-9]+$/;
-    VENDOR_RE = /(^|\/)(vendor|third_party|thirdparty)(\/|$)/i;
-    GENERATED_RE = /(^|\/)(generated|gen|__generated__)(\/|$)|(\.|_)(pb|pb2|pb2_grpc|generated)\.[a-z]+$|\.g\.dart$/i;
+    MAX_BYTES_PER_LINE = 500;
+    DENSITY_SAMPLE_BYTES = 64 * 1024;
+    DENSITY_MIN_BYTES = 2048;
   }
 });
 
@@ -6794,7 +6920,8 @@ var init_hybrid = __esm({
 });
 
 // src/search/resolve.ts
-function resolveCallee(defs, fromRelPath) {
+function resolveCallee(candidates, fromRelPath) {
+  const defs = candidates.filter((d) => isCallableDefType(d.language, d.kind));
   if (defs.length === 0) return void 0;
   const sameFile = defs.find((d) => d.relPath === fromRelPath);
   if (sameFile) return sameFile;
@@ -6824,6 +6951,7 @@ function sharedDirSegments(a, b) {
 var init_resolve = __esm({
   "src/search/resolve.ts"() {
     "use strict";
+    init_languages();
   }
 });
 
@@ -6908,7 +7036,7 @@ function traverse(store, seeds, opts) {
         node.endLine,
         opts.fanout
       )) {
-        const defs = store.getSymbolsByName(edge.calleeName, [node.repoId], CALLEE_DEF_FETCH);
+        const defs = store.getSymbolsByName(edge.calleeName, [node.repoId], CALLEE_DEF_FETCH, node.relPath);
         const local = resolveCallee(defs, node.relPath);
         if (!local) continue;
         found.push({
@@ -6947,7 +7075,12 @@ function resolveCaller(store, repoId, callerNamePath, relPath) {
   const candidates = store.querySymbols({
     repoIds: [repoId],
     pattern: callerNamePath,
-    limit: CALLER_DEF_FETCH
+    limit: CALLER_DEF_FETCH,
+    // The same-file preference below can only pick from what the fetch
+    // returned, and CALLER_DEF_FETCH is 4: without this, a name path defined in
+    // more files than that resolves to nothing whenever the call's own file
+    // sorts late.
+    preferRelPath: relPath
   });
   if (candidates.length === 0) return void 0;
   const sameFile = candidates.filter((c) => c.relPath === relPath);
@@ -7232,7 +7365,7 @@ function buildBlock(store, node, caps, sourced, distinctivenessThresholds, previ
   const edges = store.getCallEdgesInRange(repoId, relPath, startLine, symbolEndLine, caps.callees);
   block.callees = edges.map((e) => {
     const ref = { name: e.calleeName, line: e.line };
-    const defs = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP + 2);
+    const defs = store.getSymbolsByName(e.calleeName, repoIds, DEFINITIONS_CAP + 2, relPath);
     const local = resolveCallee(defs, relPath);
     if (local) ref.definition = toSymbolRef(local);
     return ref;
@@ -7521,7 +7654,15 @@ var init_src = __esm({
       flows(options) {
         return assembleFlows(this.store, options);
       }
-      /** Structural symbol listing (no model load). Pattern: exact leaf/namePath; contains % = SQL LIKE. */
+      /**
+       * Structural symbol listing (no model load). Pattern: exact leaf/namePath;
+       * contains % = SQL LIKE, which also matches `signature` (so `%machId%` finds
+       * `func set(machId: String)`, indexed under the name `set`).
+       *
+       * Relevance-ordered rather than path-ordered: signature matching widens
+       * recall into test fixtures, and under an alphabetical cap those would just
+       * consume the limit.
+       */
       symbols(pattern, opts = {}) {
         return this.store.querySymbols({
           repoIds: this.repoIdsOrUndefined(opts.repos),
@@ -7529,7 +7670,8 @@ var init_src = __esm({
           kind: opts.kind,
           pathGlob: opts.pathGlob,
           language: opts.language,
-          limit: opts.limit ?? 50
+          limit: opts.limit ?? 50,
+          rankByRelevance: true
         });
       }
       repoIdsOrUndefined(names) {
@@ -8270,7 +8412,7 @@ var init_tools = __esm({
       },
       {
         name: SYMBOLS_TOOL,
-        description: "Structural symbol listing (no model load, no embedding round-trip \u2014 the cheapest call here). Use it to locate a symbol you can already name, instead of spending a search on it. Query by leaf name, kind, path glob, or language. Pattern: exact name/namePath; % = SQL LIKE wildcard. Returns repo/path:line anchors.",
+        description: "Structural symbol listing (no model load, no embedding round-trip \u2014 the cheapest call here). Use it to locate a symbol you can already name, instead of spending a search on it. Query by leaf name, kind, path glob, or language. Pattern: exact name/namePath; % = SQL LIKE wildcard, which ALSO matches the symbol's signature \u2014 so `%machId%` finds `func set(machId: String)`, whose name is just `set`. Use a %-pattern when the thing you know is a parameter or type rather than the symbol's own name. Results are ordered src before test, name matches before signature-only matches. Returns repo/path:line anchors.",
         inputSchema: SYMBOLS_SCHEMA,
         annotations: { title: "Symbol listing", readOnlyHint: true }
       },

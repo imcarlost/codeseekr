@@ -201,7 +201,15 @@ export class Codeseekr {
     return assembleFlows(this.store, options);
   }
 
-  /** Structural symbol listing (no model load). Pattern: exact leaf/namePath; contains % = SQL LIKE. */
+  /**
+   * Structural symbol listing (no model load). Pattern: exact leaf/namePath;
+   * contains % = SQL LIKE, which also matches `signature` (so `%machId%` finds
+   * `func set(machId: String)`, indexed under the name `set`).
+   *
+   * Relevance-ordered rather than path-ordered: signature matching widens
+   * recall into test fixtures, and under an alphabetical cap those would just
+   * consume the limit.
+   */
   symbols(pattern?: string, opts: { repos?: string[]; kind?: string; pathGlob?: string; language?: string; limit?: number } = {}): StoredSymbol[] {
     return this.store.querySymbols({
       repoIds: this.repoIdsOrUndefined(opts.repos),
@@ -210,6 +218,7 @@ export class Codeseekr {
       pathGlob: opts.pathGlob,
       language: opts.language,
       limit: opts.limit ?? 50,
+      rankByRelevance: true,
     });
   }
 

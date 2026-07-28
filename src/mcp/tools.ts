@@ -192,7 +192,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: SYMBOLS_TOOL,
-    description: "Structural symbol listing (no model load, no embedding round-trip — the cheapest call here). Use it to locate a symbol you can already name, instead of spending a search on it. Query by leaf name, kind, path glob, or language. Pattern: exact name/namePath; % = SQL LIKE wildcard. Returns repo/path:line anchors.",
+    description: "Structural symbol listing (no model load, no embedding round-trip — the cheapest call here). Use it to locate a symbol you can already name, instead of spending a search on it. Query by leaf name, kind, path glob, or language. Pattern: exact name/namePath; % = SQL LIKE wildcard, which ALSO matches the symbol's signature — so `%machId%` finds `func set(machId: String)`, whose name is just `set`. Use a %-pattern when the thing you know is a parameter or type rather than the symbol's own name. Results are ordered src before test, name matches before signature-only matches. Returns repo/path:line anchors.",
     inputSchema: SYMBOLS_SCHEMA,
     annotations: { title: "Symbol listing", readOnlyHint: true },
   },

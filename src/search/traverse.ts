@@ -220,7 +220,7 @@ export function traverse(store: Store, seeds: Seed[], opts: TraverseOptions): Gr
         node.endLine,
         opts.fanout,
       )) {
-        const defs = store.getSymbolsByName(edge.calleeName, [node.repoId], CALLEE_DEF_FETCH);
+        const defs = store.getSymbolsByName(edge.calleeName, [node.repoId], CALLEE_DEF_FETCH, node.relPath);
         const local = resolveCallee(defs, node.relPath);
         if (!local) continue;
         found.push({
@@ -290,6 +290,11 @@ function resolveCaller(
     repoIds: [repoId],
     pattern: callerNamePath,
     limit: CALLER_DEF_FETCH,
+    // The same-file preference below can only pick from what the fetch
+    // returned, and CALLER_DEF_FETCH is 4: without this, a name path defined in
+    // more files than that resolves to nothing whenever the call's own file
+    // sorts late.
+    preferRelPath: relPath,
   });
   if (candidates.length === 0) return undefined;
   const sameFile = candidates.filter((c) => c.relPath === relPath);

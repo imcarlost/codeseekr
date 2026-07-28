@@ -52,3 +52,58 @@ test("ambiguous cross-module candidates resolve to nothing (external)", () => {
 test("empty candidate list is external", () => {
   assert.equal(resolveCallee([], "a/b.kt"), undefined);
 });
+
+// Callability filtering (nonCallableDefTypes). The observed failure: a Swift
+// repo bound 333 Swinject `register(...)` calls to
+// `static let register = "Soy nuevo"` — a UI string indexed as a
+// property_declaration — because the repo-unique rule never asked whether the
+// candidate could be called.
+
+function swiftDef(relPath: string, kind: string, name = "register"): StoredSymbol {
+  return { ...def(relPath, name), kind, language: "swift" };
+}
+
+test("a Swift property_declaration is never a call target", () => {
+  const constant = swiftDef("Constants/StartFlowConstants.swift", "property_declaration");
+  assert.equal(resolveCallee([constant], "DI/DependencyInjection.swift"), undefined);
+});
+
+test("filtering runs before the uniqueness rule, so one callable candidate still resolves", () => {
+  // The ordering that matters: post-filtering would see two candidates, call it
+  // ambiguous, and drop a real edge. Pre-filtering leaves exactly one.
+  const constant = swiftDef("Constants/StartFlowConstants.swift", "property_declaration");
+  const fn = swiftDef("DI/Container.swift", "function_declaration");
+  assert.equal(resolveCallee([constant, fn], "DI/DependencyInjection.swift"), fn);
+});
+
+test("a non-callable candidate cannot win the same-file rule either", () => {
+  // Same file is the strongest preference, so the filter has to precede it too.
+  const here = swiftDef("DI/DependencyInjection.swift", "property_declaration");
+  const elsewhere = swiftDef("DI/Container.swift", "function_declaration");
+  assert.equal(resolveCallee([here, elsewhere], "DI/DependencyInjection.swift"), elsewhere);
+});
+
+test("an unlisted kind stays callable (denylist, not allowlist)", () => {
+  // Swift declares only property/protocol as non-callable; class_declaration is
+  // absent from that set and must keep resolving. A grammar with no entry at
+  // all behaves identically — that is what makes the field additive.
+  const cls = swiftDef("Models/Registrar.swift", "class_declaration");
+  assert.equal(resolveCallee([cls], "DI/DependencyInjection.swift"), cls);
+  const unknownLang = { ...swiftDef("x/y.zig", "made_up_kind"), language: "zig" };
+  assert.equal(resolveCallee([unknownLang], "DI/DependencyInjection.swift"), unknownLang);
+});
+
+test("TypeScript interfaces are filtered without disturbing function resolution", () => {
+  const iface: StoredSymbol = {
+    ...def("src/types.ts", "SearchParams"),
+    kind: "interface_declaration",
+    language: "typescript",
+  };
+  const fn: StoredSymbol = {
+    ...def("src/search/run.ts", "SearchParams"),
+    kind: "function_declaration",
+    language: "typescript",
+  };
+  assert.equal(resolveCallee([iface], "src/cli.ts"), undefined);
+  assert.equal(resolveCallee([iface, fn], "src/cli.ts"), fn);
+});
