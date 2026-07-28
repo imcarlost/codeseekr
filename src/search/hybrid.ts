@@ -180,9 +180,9 @@ export class HybridSearch {
    * Multi-repo scope (several named repos, or no filter over a multi-repo
    * store) runs each retriever per repo and fuses within-repo ranks, so a
    * dominant repo can no longer exhaust the candidate budget and starve the
-   * others: every repo's best hit enters the fusion at rank 1. Genuinely
-   * better matches still win — they collect contributions from both arms and
-   * multiple queries, which single-repo junk does not.
+   * others: every repo's best hit enters the fusion at rank 1 — and the final
+   * cut is interleaved per repo (see below), because fused scores remain
+   * incomparable across repos even after pooling.
    */
   private runRRFMulti(
     queries: Array<{ text: string; vec?: number[] }>,
@@ -273,13 +273,13 @@ export class HybridSearch {
     // (e.g. the struct the comments describe) never surfaces.
     const perFile = new Map<string, { gap: number; sym: number }>();
     const results: SearchResult[] = [];
-    for (const { chunk, meta, adjusted } of scored) {
+    const admit = ({ chunk, meta, adjusted }: (typeof scored)[number]): boolean => {
       const counts = perFile.get(chunk.relPath) ?? { gap: 0, sym: 0 };
       if (chunk.symbol) {
-        if (counts.sym >= maxPerFile * 2) continue;
+        if (counts.sym >= maxPerFile * 2) return false;
         counts.sym += 1;
       } else {
-        if (counts.gap >= maxPerFile) continue;
+        if (counts.gap >= maxPerFile) return false;
         counts.gap += 1;
       }
       perFile.set(chunk.relPath, counts);
@@ -291,7 +291,43 @@ export class HybridSearch {
         cosine: meta.cosine,
         bm25Score: meta.bm25Score,
       });
-      if (results.length >= limit) break;
+      return true;
+    };
+
+    // Multi-repo scope: interleave the final cut per repo instead of taking a
+    // global top-N. Per-repo pools (above) fix candidate starvation, but RRF
+    // scores are still not comparable across repos — one repo whose hits land
+    // in both arms outscores another's genuinely relevant single-arm hits and
+    // sweeps every seed slot. Round-robin (repos ordered by their best hit)
+    // guarantees each scoped repo representation; a repo that runs out of
+    // candidates simply cedes its turns.
+    if (pools.length > 1) {
+      const byRepo = new Map<number, typeof scored>();
+      for (const s of scored) {
+        const list = byRepo.get(s.chunk.repoId);
+        if (list) list.push(s);
+        else byRepo.set(s.chunk.repoId, [s]);
+      }
+      const queues = [...byRepo.values()].sort((a, b) => b[0].adjusted - a[0].adjusted || a[0].chunk.id - b[0].chunk.id);
+      const cursors = queues.map(() => 0);
+      let admitted = true;
+      while (results.length < limit && admitted) {
+        admitted = false;
+        for (let i = 0; i < queues.length && results.length < limit; i++) {
+          while (cursors[i] < queues[i].length) {
+            const candidate = queues[i][cursors[i]++];
+            if (admit(candidate)) {
+              admitted = true;
+              break;
+            }
+          }
+        }
+      }
+      return results;
+    }
+
+    for (const candidate of scored) {
+      if (admit(candidate) && results.length >= limit) break;
     }
     return results;
   }

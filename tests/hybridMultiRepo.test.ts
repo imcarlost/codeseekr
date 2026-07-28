@@ -107,6 +107,52 @@ test("search with no repo filter over a multi-repo store is balanced too", async
   );
 });
 
+// The starvation the pools alone don't fix: when one repo's hits land in BOTH
+// arms, its fused scores strictly dominate the other repo's single-arm hits,
+// and a global top-N cut hands it every seed slot. The final cut interleaves
+// per repo, so the weaker repo keeps its share.
+test("a repo winning both arms cannot sweep every slot (per-repo interleave)", async () => {
+  const androidIds = [1, 2, 3, 4, 5]; // dense-only hits
+  const iosIds = [10, 11, 12, 13, 14]; // dense + BM25 hits → double RRF inflow
+  const catalog = new Map<number, StoredChunk>(
+    [...androidIds.map((id) => chunk(id, 1, "android")), ...iosIds.map((id) => chunk(id, 2, "ios"))].map((c) => [
+      c.id,
+      c,
+    ]),
+  );
+  const fakeStore = {
+    hasVectors: true,
+    embeddingDims: 3,
+    denseSearch: (_vec: number[], k: number, repoIds?: number[]) =>
+      (repoIds?.includes(1) ? androidIds : iosIds).slice(0, k).map((chunkId) => ({ chunkId, distance: 0.1 })),
+    bm25Search: (_text: string, k: number, repoIds?: number[]) =>
+      repoIds?.includes(2) ? iosIds.slice(0, k).map((chunkId) => ({ chunkId, score: -1 })) : [],
+    getChunks: (ids: number[]) => new Map(ids.map((id) => [id, catalog.get(id)!]).filter(([, c]) => c)),
+    getVectorSampleIds: () => undefined,
+    listRepos: () => REPOS,
+    getRepoByName: (name: string) => REPOS.find((r) => r.name === name),
+    getRepoByPath: (path: string) => REPOS.find((r) => r.path === path),
+  } as unknown as Store;
+  const fakeEmbedder: EmbeddingProvider = {
+    name: "fake",
+    model: "fake",
+    dimensions: async () => 3,
+    embed: async (texts: string[]) => texts.map(() => [0, 0, 0]),
+  };
+  const cfg = {
+    search: { candidates: 50, rrfK: 60, docPenalty: 0.55, testPenalty: 0.7, maxPerFile: 2, telemetry: { enabled: false, interleaveProb: 0 } },
+    embedding: { promptStyle: "plain", queryInstruction: "" },
+  } as unknown as CodeseekrConfig;
+
+  const s = new HybridSearch(fakeStore, fakeEmbedder, cfg);
+  const results = await s.search("q", { repos: ["android", "ios"], limit: 4 });
+  assert.equal(results.length, 4);
+  assert.equal(results.filter((r) => r.repoName === "ios").length, 2);
+  assert.equal(results.filter((r) => r.repoName === "android").length, 2);
+  // The dominant repo still leads: interleave order follows each repo's best hit.
+  assert.equal(results[0].repoName, "ios");
+});
+
 test("searchPerRepo balances results so no named repo is starved", async () => {
   embedCalls = 0;
   const s = makeSearcher();
