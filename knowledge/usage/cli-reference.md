@@ -46,7 +46,7 @@ codeseekr search "retry logic" --repo api             # restrict to one repo
 codeseekr search "retry logic" --repo api web         # or several repos (balanced per repo)
 codeseekr search "what breaks if I change retry" -d 3 # widen the call-graph walk
 codeseekr search "retry logic" -d 0                   # no traversal, pure retrieval
-codeseekr search "hybrid retriever class" --full      # attach source to every block
+codeseekr search "hybrid retriever class" --full      # the assembled subgraph, source everywhere
 ```
 
 ### An assembled subgraph, not a ranked list
@@ -55,32 +55,79 @@ Search does not return "the top k chunks". It retrieves seeds, resolves each to 
 
 Each parent splits its outflow across its resolved edges rather than handing every neighbour a full copy, so a symbol with many callers cannot win on edge count alone. Without that, hub symbols (`__init__`, `main`, `String`) displaced every seed.
 
-**Tiered output.** The top `search.traversal.bodies` symbols (default 3) carry their source read verbatim from disk and line-numbered like `Read` output; the rest carry the anchor and 1-hop graph, marked `[outline]`. Bodies are capped at `search.maxBlockLines` (default 80) with an exact `Read <absPath> offset=<line>` continuation hint — never whole files.
+Ask **one question in prose**. Keyword-stuffing a query degrades the seeds, and the identifiers you were trying to name come back on their own. Two unrelated things are two searches; to widen one question raise `-d`, not the word count.
 
-That split is why the contract line is per-bundle and the marker is per-block: a fenced block is a `Read` already performed, an `[outline]` block is a location you have not read. Describing what an `[outline]` symbol does from its name alone is the one error the format is built to prevent.
+### Two shapes: preview (default) and `--full`
 
-Every traversed symbol also states the edge that pulled it in (`via: calls X` / `via: called by X`), so the bundle reads as a chain rather than a pile.
+**Preview is what `search` prints by default.** One entry per matched symbol: the `repo/path:line` anchor, the [distinctiveness band](../architecture/retrieval.md#distinctiveness-per-seed), which retriever(s) found it (`evidence: dense, sparse`), the signature (or first couple of lines), and a **handle**. No source and no call-graph refs — that is the trade. It is the shape for scanning many candidates before committing to reading any of them; follow up on the ones that matter with `codeseekr inspect <handles...>`, which returns those specific blocks in full in one round trip.
 
-**`--full`** promotes every block to source and lifts the per-block graph caps. It is rarely the right first call now that the default already carries source where it matters.
+**`--full`** returns the assembled subgraph instead: verbatim on-disk source on every block, line-numbered like `Read` output, with the 1-hop graph attached and the per-block caps lifted. Bodies still respect `search.maxBlockLines` (default 80) and end in an exact `Read <absPath> offset=<line>` continuation hint — never whole files.
 
-In both shapes the 1-hop graph renders as short bullet lists — production callers, callees resolved to local definitions (same file, then same module; ambiguous stays `(external)`), other definitions of the same name, and test coverage (`covered by …` / `no covering tests found`). Locations in the block's own file collapse to `(this file:N)` so long paths are never repeated. The graph is capped per block by default (5 callers, 5 callees, 3 also-defined; hyper-common leaves suppress the also-defined list).
+> The MCP `search` tool defaults the other way (assembled subgraph, source on the top few, `[outline]` on the rest) and takes `detail: "preview"` to opt in. An agent usually wants the machinery in one call; a human at a terminal usually wants to scan first.
+
+Whichever shape you get, the result **opens with a `contract` line stating what it contains**, and each block re-declares individually. A fenced block is a `Read` already performed; an `[outline]` block is a location you have not read. Describing what an `[outline]` symbol does from its name alone is the one error the format is built to prevent — so the contract reflects what actually shipped, not which flag you passed.
+
+Output is sectioned per repo: **matches** first, then **callers** (code that transitively calls them) and **calls** (code they transitively call). Every traversed symbol states the edge that pulled it in (`via: calls X` / `via: called by X`), so the bundle reads as a chain rather than a pile. When several repos are in scope, a trailing `related:` line pairs matches whose embeddings sit unusually close — likely counterparts across platforms or across a client/server boundary. It is a lead to verify, not a probability.
+
+The 1-hop graph renders as short bullet lists — production callers, callees resolved to local definitions (same file, then same module; ambiguous stays `(external)`), other definitions of the same name, and test coverage (`covered by …` / `no covering tests found`). Locations in the block's own file collapse to `(this file:N)`. Caps: 5 callers, 5 callees, 3 also-defined, with the also-defined list suppressed entirely for hyper-common leaves; `--full` lifts all of them.
 
 | Flag | Meaning |
 | ---- | ------- |
-| `-k <n>` | maximum number of hits to fuse |
-| `--repo <name...>` | restrict to one or more repos (by folder name); omit to search all — multi-repo scope is rank-balanced per repo so a big repo can't starve a small one |
-| `-q, --query <text>` | additional phrasing fused into the same ranked set (repeatable) |
+| `-k, --limit <n>` | retrieval seeds to grow the subgraph from (default 5) |
+| `-r, --repo <name...>` | restrict to one or more repos (by folder name or path); omit to search all — multi-repo scope is balanced per repo so a big repo can't starve a small one |
+| `-d, --depth <n>` | call-graph hops expanded from each seed (default 2; `3` for blast-radius questions; `0` for pure retrieval) |
 | `-m, --mode <mode>` | `hybrid` (default) \| `semantic` (dense only) \| `keyword` (BM25 only, no model load) |
-| `--full` | attach verbatim source to every block (capped at `search.maxBlockLines`) and lift the caller/callee/definition caps and the common-leaf suppression |
-| `--debug` | raw ranked chunk objects as JSON with internal ranking fields (bypasses graph fusion) |
+| `--full` | assembled subgraph instead of the preview: verbatim source on every block, graph refs attached, caps lifted |
+| `--debug` | raw ranked chunk objects as JSON with internal ranking fields (bypasses traversal) |
+| `--no-refresh` | skip the automatic incremental index refresh before searching |
+
+Search auto-refreshes the index before answering (incremental, near-free when nothing changed), so results are never stale; `--no-refresh` or `search.autoRefresh: false` opts out. A refresh failure degrades to a stderr warning and never blocks the search.
 
 Search has no JSON output mode: what it prints is the machine contract already. On a terminal the same output is colorized; piped, it's plain Markdown, byte-for-byte the contract. See [Scripting & Agents](scripting-and-agents.md).
 
-How hits are ranked is covered in [Retrieval](../architecture/retrieval.md).
+How results are found and ranked is covered in [How search works](../architecture/how-search-works.md) (plain English) and [Retrieval](../architecture/retrieval.md) (the mechanics).
 
 On an index whose embedding pass hasn't finished, search degrades to BM25-only and prints `mode: keyword-only` to stderr (the result blocks on stdout stay clean).
 
-The structural symbol/call tables written during phase 1 power the graph fusion inside every `search` result — production callers, resolved callees, other definitions of the same name, and test coverage — with no model load. (The former standalone `context`, `callers`, `graph`, `outline`, `similar`, and `dupes` verbs were retired: the 1-hop blast radius now ships inside every `search` result.)
+The structural symbol/call tables written during phase 1 power the graph assembly inside every `search` result with no model load. (The former standalone `context`, `callers`, `graph`, `outline`, `similar`, and `dupes` verbs were retired: the 1-hop blast radius now ships inside every `search` result. Multi-query fusion — `-q`/`queries[]` — was removed in 0.13.0; see [Retrieval](../architecture/retrieval.md#cross-repo-balancing).)
+
+## Inspecting handles
+
+```bash
+codeseekr inspect 'api#src/auth.ts@42:AuthService.verifyJwt:a1b2c3d4'
+codeseekr inspect "$H1" "$H2" "$H3"        # batch them — one call, not three
+codeseekr inspect "$H1" --full             # lift the caller/callee/definition caps
+```
+
+The follow-up to a preview search. Each handle resolves independently and comes back as the **same** full block `--full` search would have produced — source plus the 1-hop graph. Nothing else is pulled in: `inspect` answers exactly the handles given, with no traversal or convergence scoring of its own.
+
+A handle is self-describing (`<repo>#<path>@<line>:<symbolPath>:<hash8>`), not a result-set id, so it survives reindexing. Each entry reports how it resolved:
+
+| Status | Meaning |
+| ---- | ------- |
+| `exact` | found at the recorded location, content unchanged |
+| `moved` | found by symbol path — the line or the file moved, content unchanged |
+| `changed` | found, but the content differs now (the block is still returned) |
+| `gone` | nothing resolves at any tier |
+
+A handle that fails to resolve **does not fail the batch** — it just carries its own status. Full mechanics in [Retrieval](../architecture/retrieval.md#handles-and-inspect).
+
+## Cross-repo flows
+
+```bash
+codeseekr flows                       # every cross-repo contract flow, ranked
+codeseekr flows -r api ios-app        # scoped to some repos
+codeseekr flows -k 5                  # top 5
+```
+
+Routes, RPC methods, GraphQL operations and schema types **declared** in one repo (an OpenAPI spec, a `.proto` service, a GraphQL schema) and **used** in another, ranked by how many repos a token spans. This is the "what depends on this API" question that `call_edges` cannot answer, because the two sides never call each other in-process.
+
+The two sides are not equally trustworthy and the output says so: `declares` locations are parsed from the schema; `uses` locations are a **lexical proposal** (a literal match on the route's static segments, or on an rpc/graphql leaf name) — verify before treating one as a proven call site. Returns nothing when no contract sources are indexed. See [Contracts & Flows](../architecture/contracts-and-flows.md).
+
+| Flag | Meaning |
+| ---- | ------- |
+| `-r, --repo <name...>` | restrict to these repos |
+| `-k, --limit <n>` | max flows returned, highest-scoring first (default 20) |
 
 ## Looking up symbols
 
@@ -159,11 +206,13 @@ codeseekr reset                             # erase the index database and start
 
 `--skip-ext` on `reindex` does two things at once: it excludes matching files from the walk, and removes any files of that type that are already stored in the index — same mechanism as deleted-file pruning.
 
-### Embed cache maintenance
+### Purging
 
 ```bash
-codeseekr purge --cache            # prune with the configured limits (age, then size), then VACUUM
+codeseekr purge api                # remove a repo and all of its indexed data
+codeseekr purge --cache            # prune the embed cache (age, then size), then VACUUM
 codeseekr purge --cache --all      # clear the cache entirely (asks first; -y to skip)
+codeseekr purge --telemetry        # delete the local search telemetry log
 ```
 
-The cache also self-prunes after every index run, so manual pruning is rarely needed. `status` shows the current entry count and size.
+The embed cache also self-prunes after every index run, so manual pruning is rarely needed; `status` shows the current entry count and size. `--telemetry` deletes `<dataDir>/telemetry.jsonl`, which only exists if you opted into [telemetry](../architecture/retrieval.md#optional-telemetry) — it is local-only and off by default.
