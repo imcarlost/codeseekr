@@ -200,7 +200,20 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
     );
   };
 
-  const onSelectRelated = (ref: RelatedRef) => revealRow(blockId(ref.repo, ref.relPath, ref.startLine));
+  /** Ids of every block currently on screen, so a related pair can tell whether it points at one. */
+  const rowIds = useMemo(() => new Set(rows.map((r) => r.id)), [rows]);
+
+  /**
+   * Relatedness is computed over more matches than the result list shows, so a
+   * pair can name a symbol that has no row here. Scrolling to a row that does
+   * not exist would just do nothing, so those open the file at the anchor
+   * instead — the pair carries one for exactly this case.
+   */
+  const onSelectRelated = (ref: RelatedRef) => {
+    const id = blockId(ref.repo, ref.relPath, ref.startLine);
+    if (rowIds.has(id)) revealRow(id);
+    else onOpen({ repo: ref.repo, relPath: ref.relPath, line: ref.startLine });
+  };
 
   return (
     <div className="space-y-5">
@@ -363,7 +376,11 @@ export function SearchView({ scope, onOpen }: SearchViewProps) {
                   in different repos look like counterparts. Per-repo sections
                   below can only speak for one repo at a time. */}
               {data.related && data.related.length > 0 && (
-                <RelatedCard related={data.related} onSelect={onSelectRelated} />
+                <RelatedCard
+                  related={data.related}
+                  onSelect={onSelectRelated}
+                  isListed={(ref) => rowIds.has(blockId(ref.repo, ref.relPath, ref.startLine))}
+                />
               )}
 
               {groups.map((g) => (

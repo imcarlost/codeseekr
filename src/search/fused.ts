@@ -328,12 +328,25 @@ export async function fusedSearch(
       };
 
   const degraded = searcher.isDegraded(mode);
-  const hits = await searcher.search(query, { limit, repos: opts.repos, mode });
+  // Retrieve past the display limit so cross-repo relatedness is not gated by
+  // how many results the caller asked to see. Pairs only form between matched
+  // symbols, so at limit 5 a genuine counterpart is invisible whenever one of
+  // its two halves ranks 6th. Widening costs nothing in retrieval — the RRF
+  // pipeline already fuses `search.candidates` (50) before cutting — only the
+  // extra vectors relatedness itself fetches.
+  const hits = await searcher.search(query, {
+    limit: Math.max(limit, RELATED_CANDIDATES),
+    repos: opts.repos,
+    mode,
+  });
 
-  const seeds: Seed[] = hits.map((hit) => ({
+  const candidates: Seed[] = hits.map((hit) => ({
     hit,
     symbol: store.getEnclosingSymbol(hit.repoId, hit.relPath, hit.startLine, hit.endLine),
   }));
+  // Only the requested top slice grows the subgraph; the rest exist purely as
+  // relatedness candidates and never appear as blocks.
+  const seeds: Seed[] = candidates.slice(0, limit);
 
   const nodes = traverse(store, seeds, {
     depth,
@@ -393,7 +406,7 @@ export async function fusedSearch(
     seeds: seeds.length,
     files,
   };
-  const related = crossRepoRelated(store, nodes);
+  const related = crossRepoRelated(store, candidates);
   if (related.length > 0) out.related = related;
   if (degraded) {
     out.degraded = "keyword-only";
@@ -441,6 +454,17 @@ function classifyRoles(nodes: GraphNode[]): Map<string, "match" | BlockRole> {
 const RELATED_CAP = 6;
 
 /**
+ * Matched symbols considered for cross-repo pairing, independent of how many
+ * the caller asked to display. Pair count grows quadratically with this, so a
+ * default-sized search goes from 6 candidate pairs to ~100 — which is the
+ * point: a counterpart whose other half ranked 6th was previously unreachable
+ * at any threshold. A pair may therefore name a symbol that is not among the
+ * rendered blocks; consumers resolve those by anchor (repo/relPath/startLine),
+ * which every pair carries for exactly this reason.
+ */
+const RELATED_CANDIDATES = 20;
+
+/**
  * Standard deviations above the null mean at which a cross-repo pair is called
  * strongly related, and the floor below which it is not reported at all.
  *
@@ -469,30 +493,52 @@ const RELATED_Z_MEDIUM = 4;
  * its own. Chunk-to-chunk cosine needs no query vector, so this works in
  * keyword mode too, as long as the chunks themselves are embedded.
  */
-function crossRepoRelated(store: Store, nodes: GraphNode[]): RelatedMatch[] {
-  const seeds = nodes.filter((n) => n.hop === 0 && n.seedHit);
-  if (new Set(seeds.map((s) => s.repoId)).size < 2) return [];
+function crossRepoRelated(store: Store, seeds: Seed[]): RelatedMatch[] {
+  if (new Set(seeds.map((s) => s.hit.repoId)).size < 2) return [];
   const globalSample = store.getVectorSampleIds();
   if (!globalSample || globalSample.length === 0) return [];
 
-  const vectors = store.getEmbeddings(seeds.map((s) => s.seedHit!.id));
-  const nullCache = new Map<string, number[]>();
-  const nullFor = (chunkId: number, vec: number[], otherRepoId: number): number[] => {
-    const repoSample = store.getRepoVectorSampleIds(otherRepoId);
-    const key = `${chunkId}:${repoSample ? otherRepoId : "global"}`;
-    let sample = nullCache.get(key);
-    if (!sample) {
-      sample = [...store.getEmbeddings(repoSample ?? globalSample).values()].map((v) => cosineSimilarity(vec, v));
-      nullCache.set(key, sample);
+  const vectors = store.getEmbeddings(seeds.map((s) => s.hit.id));
+
+  // A repo's sample vectors are the same for every hit scored against them, so
+  // they are read once per repo rather than once per (hit, repo). Reading them
+  // per hit meant widening the candidate set multiplied database work instead
+  // of arithmetic — the dominant cost by far, since each read deserializes
+  // hundreds of blobs.
+  const sampleCache = new Map<number | "global", { key: number | "global"; vecs: number[][] }>();
+  const sampleFor = (repoId: number) => {
+    const ids = store.getRepoVectorSampleIds(repoId);
+    const key: number | "global" = ids ? repoId : "global";
+    let entry = sampleCache.get(key);
+    if (!entry) {
+      entry = { key, vecs: [...store.getEmbeddings(ids ?? globalSample).values()] };
+      sampleCache.set(key, entry);
     }
-    return sample;
+    return entry;
   };
 
-  const ref = (n: GraphNode): RelatedRef => ({
-    repo: n.repoName,
-    relPath: n.relPath,
-    startLine: n.startLine,
-    ...(n.symbol ? { symbol: n.symbol.namePath } : {}),
+  // Cosines against that sample do depend on the hit, so they are cached per
+  // (hit, whichever sample was chosen) — two repos falling back to the global
+  // sample share one computation.
+  const nullCache = new Map<string, number[]>();
+  const nullFor = (chunkId: number, vec: number[], otherRepoId: number): number[] => {
+    const sample = sampleFor(otherRepoId);
+    const key = `${chunkId}:${sample.key}`;
+    let cosines = nullCache.get(key);
+    if (!cosines) {
+      cosines = sample.vecs.map((v) => cosineSimilarity(vec, v));
+      nullCache.set(key, cosines);
+    }
+    return cosines;
+  };
+
+  // Anchored exactly as `traverse` anchors a seed node, so a pair pointing at a
+  // displayed match resolves to that block rather than to a near-miss line.
+  const ref = (s: Seed): RelatedRef => ({
+    repo: s.hit.repoName,
+    relPath: s.hit.relPath,
+    startLine: s.symbol?.startLine ?? s.hit.startLine,
+    ...(s.symbol?.namePath ?? s.hit.symbol ? { symbol: s.symbol?.namePath ?? s.hit.symbol } : {}),
   });
 
   const scored: Array<{ pair: RelatedMatch; z: number }> = [];
@@ -500,14 +546,14 @@ function crossRepoRelated(store: Store, nodes: GraphNode[]): RelatedMatch[] {
     for (let j = i + 1; j < seeds.length; j++) {
       const a = seeds[i];
       const b = seeds[j];
-      if (a.repoId === b.repoId) continue;
-      const va = vectors.get(a.seedHit!.id);
-      const vb = vectors.get(b.seedHit!.id);
+      if (a.hit.repoId === b.hit.repoId) continue;
+      const va = vectors.get(a.hit.id);
+      const vb = vectors.get(b.hit.id);
       if (!va || !vb) continue;
       const sim = cosineSimilarity(va, vb);
       const z = Math.min(
-        zScore(sim, nullFor(a.seedHit!.id, va, b.repoId)),
-        zScore(sim, nullFor(b.seedHit!.id, vb, a.repoId)),
+        zScore(sim, nullFor(a.hit.id, va, b.hit.repoId)),
+        zScore(sim, nullFor(b.hit.id, vb, a.hit.repoId)),
       );
       if (z < RELATED_Z_MEDIUM) continue;
       scored.push({ pair: { a: ref(a), b: ref(b), band: z >= RELATED_Z_HIGH ? "high" : "medium" }, z });

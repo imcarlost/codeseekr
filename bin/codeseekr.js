@@ -6991,11 +6991,16 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
     suppressCommonDefinitions: true
   };
   const degraded = searcher.isDegraded(mode);
-  const hits = await searcher.search(query, { limit, repos: opts.repos, mode });
-  const seeds = hits.map((hit) => ({
+  const hits = await searcher.search(query, {
+    limit: Math.max(limit, RELATED_CANDIDATES),
+    repos: opts.repos,
+    mode
+  });
+  const candidates = hits.map((hit) => ({
     hit,
     symbol: store.getEnclosingSymbol(hit.repoId, hit.relPath, hit.startLine, hit.endLine)
   }));
+  const seeds = candidates.slice(0, limit);
   const nodes = traverse(store, seeds, {
     depth,
     fanout: tcfg.fanout,
@@ -7033,7 +7038,7 @@ async function fusedSearch(store, searcher, cfg, query, opts = {}) {
     seeds: seeds.length,
     files
   };
-  const related = crossRepoRelated(store, nodes);
+  const related = crossRepoRelated(store, candidates);
   if (related.length > 0) out.related = related;
   if (degraded) {
     out.degraded = "keyword-only";
@@ -7063,42 +7068,52 @@ function classifyRoles(nodes) {
   }
   return roles;
 }
-function crossRepoRelated(store, nodes) {
-  const seeds = nodes.filter((n) => n.hop === 0 && n.seedHit);
-  if (new Set(seeds.map((s) => s.repoId)).size < 2) return [];
+function crossRepoRelated(store, seeds) {
+  if (new Set(seeds.map((s) => s.hit.repoId)).size < 2) return [];
   const globalSample = store.getVectorSampleIds();
   if (!globalSample || globalSample.length === 0) return [];
-  const vectors = store.getEmbeddings(seeds.map((s) => s.seedHit.id));
+  const vectors = store.getEmbeddings(seeds.map((s) => s.hit.id));
+  const sampleCache = /* @__PURE__ */ new Map();
+  const sampleFor = (repoId) => {
+    const ids = store.getRepoVectorSampleIds(repoId);
+    const key = ids ? repoId : "global";
+    let entry = sampleCache.get(key);
+    if (!entry) {
+      entry = { key, vecs: [...store.getEmbeddings(ids ?? globalSample).values()] };
+      sampleCache.set(key, entry);
+    }
+    return entry;
+  };
   const nullCache = /* @__PURE__ */ new Map();
   const nullFor = (chunkId, vec, otherRepoId) => {
-    const repoSample = store.getRepoVectorSampleIds(otherRepoId);
-    const key = `${chunkId}:${repoSample ? otherRepoId : "global"}`;
-    let sample = nullCache.get(key);
-    if (!sample) {
-      sample = [...store.getEmbeddings(repoSample ?? globalSample).values()].map((v) => cosineSimilarity(vec, v));
-      nullCache.set(key, sample);
+    const sample = sampleFor(otherRepoId);
+    const key = `${chunkId}:${sample.key}`;
+    let cosines = nullCache.get(key);
+    if (!cosines) {
+      cosines = sample.vecs.map((v) => cosineSimilarity(vec, v));
+      nullCache.set(key, cosines);
     }
-    return sample;
+    return cosines;
   };
-  const ref = (n) => ({
-    repo: n.repoName,
-    relPath: n.relPath,
-    startLine: n.startLine,
-    ...n.symbol ? { symbol: n.symbol.namePath } : {}
+  const ref = (s) => ({
+    repo: s.hit.repoName,
+    relPath: s.hit.relPath,
+    startLine: s.symbol?.startLine ?? s.hit.startLine,
+    ...s.symbol?.namePath ?? s.hit.symbol ? { symbol: s.symbol?.namePath ?? s.hit.symbol } : {}
   });
   const scored = [];
   for (let i = 0; i < seeds.length; i++) {
     for (let j = i + 1; j < seeds.length; j++) {
       const a = seeds[i];
       const b = seeds[j];
-      if (a.repoId === b.repoId) continue;
-      const va = vectors.get(a.seedHit.id);
-      const vb = vectors.get(b.seedHit.id);
+      if (a.hit.repoId === b.hit.repoId) continue;
+      const va = vectors.get(a.hit.id);
+      const vb = vectors.get(b.hit.id);
       if (!va || !vb) continue;
       const sim = cosineSimilarity(va, vb);
       const z = Math.min(
-        zScore(sim, nullFor(a.seedHit.id, va, b.repoId)),
-        zScore(sim, nullFor(b.seedHit.id, vb, a.repoId))
+        zScore(sim, nullFor(a.hit.id, va, b.hit.repoId)),
+        zScore(sim, nullFor(b.hit.id, vb, a.hit.repoId))
       );
       if (z < RELATED_Z_MEDIUM) continue;
       scored.push({ pair: { a: ref(a), b: ref(b), band: z >= RELATED_Z_HIGH ? "high" : "medium" }, z });
@@ -7265,7 +7280,7 @@ function toSymbolRef(s) {
     repo: s.repoName
   };
 }
-var SECTIONS_CONTRACT, OUTPUT_CONTRACT, OUTLINE_CONTRACT, PREVIEW_CONTRACT, SUBGRAPH_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP, RELATED_CAP, RELATED_Z_HIGH, RELATED_Z_MEDIUM;
+var SECTIONS_CONTRACT, OUTPUT_CONTRACT, OUTLINE_CONTRACT, PREVIEW_CONTRACT, SUBGRAPH_CONTRACT, DEFAULT_LIMIT, CALLER_CAP, CALLEE_CAP, DEFINITIONS_CAP, DEFINITIONS_NOISE_LIMIT, FULL_CAP, RELATED_CAP, RELATED_CANDIDATES, RELATED_Z_HIGH, RELATED_Z_MEDIUM;
 var init_fused = __esm({
   "src/search/fused.ts"() {
     "use strict";
@@ -7287,6 +7302,7 @@ var init_fused = __esm({
     DEFINITIONS_NOISE_LIMIT = 6;
     FULL_CAP = 50;
     RELATED_CAP = 6;
+    RELATED_CANDIDATES = 20;
     RELATED_Z_HIGH = 5;
     RELATED_Z_MEDIUM = 4;
   }

@@ -1,4 +1,4 @@
-import { MoveRight } from "lucide-react";
+import { FileSymlink, MoveRight } from "lucide-react";
 import type { RelatedMatch, RelatedRef } from "@/lib/api";
 import { basename, dirname, leafName } from "@/lib/anchors";
 import { Badge } from "@/components/ui/badge";
@@ -7,6 +7,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 export interface RelatedCardProps {
   related: RelatedMatch[];
   onSelect: (ref: RelatedRef) => void;
+  /** Whether this side has a row in the result list; false means clicking opens the file. */
+  isListed: (ref: RelatedRef) => boolean;
 }
 
 /**
@@ -17,7 +19,7 @@ export interface RelatedCardProps {
  * would be rare by chance, which is a lead to verify rather than a
  * probability that the two are actually related.
  */
-export function RelatedCard({ related, onSelect }: RelatedCardProps) {
+export function RelatedCard({ related, onSelect, isListed }: RelatedCardProps) {
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border-b pb-1.5">
@@ -45,9 +47,9 @@ export function RelatedCard({ related, onSelect }: RelatedCardProps) {
             className="bg-card flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:gap-3"
           >
             <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-center">
-              <Side side={r.a} onSelect={onSelect} />
+              <Side side={r.a} onSelect={onSelect} listed={isListed(r.a)} />
               <MoveRight className="text-muted-foreground hidden size-3.5 shrink-0 sm:block" />
-              <Side side={r.b} onSelect={onSelect} />
+              <Side side={r.b} onSelect={onSelect} listed={isListed(r.b)} />
             </div>
             <Badge
               variant="outline"
@@ -67,19 +69,34 @@ export function RelatedCard({ related, onSelect }: RelatedCardProps) {
   );
 }
 
-function Side({ side, onSelect }: { side: RelatedRef; onSelect: (ref: RelatedRef) => void }) {
+function Side({
+  side,
+  onSelect,
+  listed,
+}: {
+  side: RelatedRef;
+  onSelect: (ref: RelatedRef) => void;
+  listed: boolean;
+}) {
   const name = side.symbol ? leafName(side.symbol) : basename(side.relPath);
   return (
     <button
       onClick={() => onSelect(side)}
       className="hover:bg-muted -mx-1 min-w-0 rounded px-1 py-0.5 text-left transition-colors"
-      title={`${side.repo}/${side.relPath}:${side.startLine}`}
+      title={
+        listed
+          ? `Go to ${side.repo}/${side.relPath}:${side.startLine} in the results`
+          : `Not in the results below — opens ${side.repo}/${side.relPath}:${side.startLine}`
+      }
     >
       <div className="flex min-w-0 items-baseline gap-2">
         <span className="truncate font-mono text-xs font-medium">{name}</span>
         <Badge variant="secondary" className="shrink-0 font-mono text-[10px]">
           {side.repo}
         </Badge>
+        {/* Matched, but ranked outside the results shown — clicking opens the
+            file rather than scrolling to a row that isn't there. */}
+        {!listed && <FileSymlink className="text-muted-foreground size-3 shrink-0 opacity-70" />}
       </div>
       <div className="text-muted-foreground flex min-w-0 font-mono text-[11px]">
         <span className="truncate opacity-60">{dirname(side.relPath)}</span>
