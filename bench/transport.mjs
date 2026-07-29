@@ -9,6 +9,16 @@
  *              surface: plain Markdown output, --no-refresh to isolate transport)
  *   mcp      — one stdio MCP client, tools/call search per query
  *
+ * The CLI and MCP arms are pinned to the same detail tier (`--full` /
+ * `full: true`) rather than each running its own default. Their defaults differ
+ * by design — the CLI renders a scannable preview, MCP renders the assembled
+ * subgraph — so an unpinned run measures that product gap and reports it as a
+ * transport divergence, which is not what this bench is for. Pinning also gives
+ * byte parity the richest rendering path (source fences, refs, provenance), so
+ * a real formatter divergence has the most surface on which to show up. The
+ * library arm deliberately stays on the default tier: it feeds the induced-read
+ * ledger below, which is a statement about what the default costs.
+ *
  * Metrics per arm:
  *   - latency (ms): p50 / p95, cold-start first-query latency
  *   - fixed tax: MCP = tokenized tools/list schemas + instructions, paid once
@@ -104,22 +114,29 @@ function extractPaths(result) {
   return paths;
 }
 
+/**
+ * Same key space as `extractPaths`, recovered from the rendered Markdown.
+ *
+ * Read off the anchor line, not the `##` header: `formatFused` groups by REPO
+ * (`format.ts` — `## ${g.repo}`) and carries `repo/relPath:line` on the dim
+ * line directly under each `### symbol` (`anchor()`). An earlier version of
+ * this extractor read `## (\S+)` as `repo/relPath`, which silently degraded
+ * every key to a bare repo name (`gin` instead of `gin/gin.go`) and made the
+ * coverage gate compare two disjoint key spaces — so it failed on every query
+ * regardless of what the transports actually returned.
+ */
 function extractPathsFromText(text) {
   const paths = new Set();
-  const headerRe = /^## (\S+)/gm;
-  let m;
-  while ((m = headerRe.exec(text)) !== null) paths.add(m[1]);
-  const symbolRe = /^### (.+)/gm;
-  const headerFinder = /^## (\S+)/gm;
-  while ((m = symbolRe.exec(text)) !== null) {
-    if (m[1] !== "(top-level)") {
-      const before = text.substring(0, m.index);
-      const headers = [...before.matchAll(headerFinder)];
-      if (headers.length > 0) {
-        const lastHeader = headers[headers.length - 1][1];
-        paths.add(`${lastHeader}:${m[1]}`);
-      }
-    }
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const sym = /^### (.+)$/.exec(lines[i]);
+    if (!sym) continue;
+    // The anchor is always the next line; a block with no anchor is malformed
+    // output, so skipping it lets the gate report the divergence.
+    const anchor = /^(\S+):\d+ ·/.exec(lines[i + 1] ?? "");
+    if (!anchor) continue;
+    paths.add(anchor[1]);
+    if (sym[1] !== "(top-level)") paths.add(`${anchor[1]}:${sym[1]}`);
   }
   return paths;
 }
@@ -248,7 +265,15 @@ async function main() {
       limit: q.k ?? 5,
     });
     libTimes.push(performance.now() - t0);
-    libResults.push({ query: q.query, repo: q.repo, result });
+    // Same query with source on every block, for the induced-read ledger
+    // below. Untimed and outside the loop's measurement — it exists to price
+    // the default's outline blocks, not to benchmark `full`.
+    const full = await seekr.searchFused(q.query, {
+      repos: [q.repo],
+      limit: q.k ?? 5,
+      full: true,
+    });
+    libResults.push({ query: q.query, repo: q.repo, result, full });
   }
 
   report.arms.library = {
@@ -281,7 +306,7 @@ async function main() {
   const cliResults = [];
   if (!cliFailed) {
     for (const q of allQueries) {
-      const args = [cliEntry, "search", q.query, "--no-refresh", "--repo", q.repo, "-k", String(q.k ?? 5)];
+      const args = [cliEntry, "search", q.query, "--no-refresh", "--full", "--repo", q.repo, "-k", String(q.k ?? 5)];
       const t0 = performance.now();
       const r = spawnSync("node", args, { encoding: "utf8", env: cliEnv, timeout: 30000 });
       const ms = performance.now() - t0;
@@ -333,12 +358,12 @@ async function main() {
     const w0 = performance.now();
     await client.send("tools/call", {
       name: "search",
-      arguments: { query: first.query, repos: [first.repo], limit: first.k ?? 5 },
+      arguments: { query: first.query, repos: [first.repo], limit: first.k ?? 5, full: true },
     });
     mcpColdStartMs = performance.now() - w0;
 
     for (const q of allQueries) {
-      const args = { query: q.query, repos: [q.repo], limit: q.k ?? 5 };
+      const args = { query: q.query, repos: [q.repo], limit: q.k ?? 5, full: true };
       const requestBytes = JSON.stringify({ jsonrpc: "2.0", id: 0, method: "tools/call", params: { name: "search", arguments: args } }).length;
       const t0 = performance.now();
       let text = "";
@@ -451,6 +476,78 @@ async function main() {
       `MCP in: ${report.perCallOverhead.mcpRequestMean.toFixed(0)}, out: ${report.perCallOverhead.mcpResultMean.toFixed(0)}\n`,
     );
   }
+
+  // ── Induced read cost ─────────────────────────────────────────────────────
+
+  // The tokens a response *causes*, not the ones it contains. An `[outline]`
+  // block ships an anchor and no source, and INSTRUCTIONS then forbids
+  // describing it from name and anchor alone ("Read the anchor if it matters"),
+  // so each one is a scheduled Read of the whole file plus an agent round trip.
+  // Every other number in this bench measures the response; this one measures
+  // what the response leaves undone, which is where the agent's budget actually
+  // goes. The asymmetry it exists to expose: a shipped body is capped at
+  // `maxBlockLines`, the Read it induces is the entire file, uncapped.
+  //
+  // `full: true` is an UPPER bound on the shipping cost — it also lifts the
+  // caller/callee/definition caps, so it charges the fix for refs a `bodies`
+  // change would never add. Erring high keeps the ratio conservative.
+  const { formatFused } = await import(pathToFileURL(path.join(repoRoot, "dist", "format.js")));
+  const tokens = (s) => Math.ceil(s.length / 4);
+  const fileTokenCache = new Map();
+  const fileTokens = (absPath) => {
+    if (fileTokenCache.has(absPath)) return fileTokenCache.get(absPath);
+    let t = 0;
+    try { t = tokens(fs.readFileSync(absPath, "utf8")); } catch { /* moved/gone: contributes nothing */ }
+    fileTokenCache.set(absPath, t);
+    return t;
+  };
+
+  const induced = libResults.map(({ query, result, full }) => {
+    let outlineBlocks = 0;
+    let readTokens = 0;
+    for (const f of result.files) {
+      for (const b of f.blocks) {
+        if (b.source || b.body) continue;
+        outlineBlocks += 1;
+        readTokens += fileTokens(f.absPath);
+      }
+    }
+    return {
+      query,
+      outlineBlocks,
+      readTokens,
+      shipTokens: tokens(formatFused(full)) - tokens(formatFused(result)),
+    };
+  });
+
+  const totalOutline = induced.reduce((n, r) => n + r.outlineBlocks, 0);
+  const totalRead = induced.reduce((n, r) => n + r.readTokens, 0);
+  const totalShip = induced.reduce((n, r) => n + r.shipTokens, 0);
+  report.inducedReadCost = {
+    outlineBlocksMean: mean(induced.map((r) => r.outlineBlocks)),
+    readTokensMean: mean(induced.map((r) => r.readTokens)),
+    shipTokensMean: mean(induced.map((r) => r.shipTokens)),
+    totalOutlineBlocks: totalOutline,
+    totalReadTokens: totalRead,
+    totalShipTokens: totalShip,
+    // Keyed on outline blocks, not on shipTokens: once `bodies` covers the
+    // budget there is nothing left to trade, and `full` still costs more than
+    // the default (it lifts the ref caps), so a shipTokens guard would divide a
+    // real denominator into a zero numerator and report a confident "0.0x".
+    ratio: totalOutline > 0 ? totalRead / totalShip : null,
+    perQuery: induced,
+    note: "chars/4 estimator. readTokens = full file behind each outline anchor (what INSTRUCTIONS tells the agent to Read). shipTokens = full:true minus default, an upper bound: it also lifts ref caps.",
+  };
+
+  console.log("=== Induced read cost ===");
+  console.log(`  outline blocks: ${report.inducedReadCost.outlineBlocksMean.toFixed(1)} per response (${totalOutline} total)`);
+  console.log(`  shipping source instead: +${report.inducedReadCost.shipTokensMean.toFixed(0)} tok/response (${totalShip} total)`);
+  console.log(`  Reading those anchors:   +${report.inducedReadCost.readTokensMean.toFixed(0)} tok/response (${totalRead} total)`);
+  console.log(
+    report.inducedReadCost.ratio === null
+      ? "  ratio: n/a (no outline blocks to trade)\n"
+      : `  ratio: ${report.inducedReadCost.ratio.toFixed(1)}x — plus ${totalOutline} agent round trips\n`,
+  );
 
   // ── Write report ──────────────────────────────────────────────────────────
 

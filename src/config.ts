@@ -44,7 +44,20 @@ const DEFAULTS: CodeseekrConfig = {
     maxPerFile: 2,
     docPenalty: 0.55,
     testPenalty: 0.4,
-    maxBlockLines: 80,
+    // A truncated body is not a smaller answer, it is a deferred Read: the
+    // continuation hint says "continue with: Read <path> offset=N" verbatim, so
+    // every truncation schedules a round trip. The cap still has to exist,
+    // because an 800-line function dumped in full is its own waste.
+    //
+    // 200 is the knee, measured over returned blocks rather than over the
+    // corpus. Corpus-wide 97.6% of symbols already fit at 80, but search
+    // returns the large ones: 12.4% of blocks truncate at 80, 7.8% at 120,
+    // 2.3% at 200, and 400 removes no further truncation while costing another
+    // 15.6k tokens across the fixture set. Going 80 to 200 grows responses
+    // 128k to 154k tokens and retires 251k tokens of scheduled remainder
+    // Reads, break-even at a 10% hint-follow rate. On a real TypeScript
+    // service repo it takes truncation to zero.
+    maxBlockLines: 200,
     distinctiveness: {
       estimator: "sample-tail",
       nullScope: "repo",
@@ -67,12 +80,26 @@ const DEFAULTS: CodeseekrConfig = {
     // symbols — so the assembled answer is not a more expensive call than the
     // survey it replaces. Above 12 the extra symbols measurably cost tokens
     // without changing whether the question got answered.
+    //
+    // `bodies` matches `budget` — source on every block — because withholding
+    // it was never a saving. A block without source ships an anchor, and the
+    // MCP instructions then forbid reasoning from an anchor alone ("Read the
+    // anchor if it matters"), so each outline block is a scheduled Read of the
+    // whole file plus an agent round trip. The asymmetry is structural: a
+    // shipped body is capped at `maxBlockLines`, the Read it induces is not.
+    // bench/transport.mjs measures the trade (`inducedReadCost`); over its 30
+    // fixture queries, bodies 3 → 12 grows responses 75k → 128k tokens and
+    // removes 217 outline blocks worth 2.13M tokens of induced Reads. Break-
+    // even is a 2.5% read rate: if an agent opens more than one anchor in
+    // forty, source-on-everything is cheaper, and at every rate above that the
+    // old default cost multiples. This is not `full` — that additionally lifts
+    // the caller/callee/definition caps, which is ref noise, not source.
     traversal: {
       depth: 2,
       fanout: 8,
       decay: 0.55,
       budget: 12,
-      bodies: 3,
+      bodies: 12,
     },
   },
   serve: {
