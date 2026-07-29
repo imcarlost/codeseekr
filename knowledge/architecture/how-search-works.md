@@ -1,4 +1,4 @@
-# How search works (the plain-English version)
+# How search works 
 
 This page explains what happens between typing a question and getting an answer, with no jargon assumed. [Retrieval](retrieval.md) is the same story with the exact formulas and constants; read this one first.
 
@@ -171,7 +171,7 @@ To widen an answer, raise `--depth` (2 → 3 for blast-radius questions), not th
 | `search.docPenalty` | 0.55 | score multiplier for `.md`/`.txt`/… |
 | `search.testPenalty` | 0.4 | score multiplier for test/spec files |
 | `search.maxPerFile` | 2 | gap chunks per file (symbol chunks get 2×) |
-| `search.maxBlockLines` | 80 | body line cap before a continuation hint |
+| `search.maxBlockLines` | 200 | body line cap before a continuation hint |
 | `search.traversal.depth` | 2 | hops walked out from each seed |
 | `search.traversal.fanout` | 8 | edges followed per symbol per direction |
 | `search.traversal.decay` | 0.55 | score kept per hop, before the out-degree split |
