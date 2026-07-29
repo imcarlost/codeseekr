@@ -4,20 +4,20 @@ Codeseekr turns one or more repositories into a searchable index, then answers n
 
 ```
  repo(s) ─┬─▶ AST chunking ──▶ embeddings ──▶ sqlite-vec (dense) ─┐
-          │        │                                             │
+          │        │                                              │
           │        └────────────────────────▶ FTS5 (BM25 sparse) ─┤
           │                                                       │
           ├─▶ symbols + call_edges ───────────────────────────────┼─┐
           │                                                       │ │
           └─▶ contract_edges (OpenAPI/proto/GraphQL) ─────────┐   │ │
-                                                             │   │ │
- query ──────────────────────────────────────────────────────┼───┴─┼─▶ RRF fusion
-                                                             │     │      │
-                                                             │     └──▶ traversal
-                                                             │            │
-                                                             │       assembled
-                                                             │       subgraph
-                                                             │
+                                                              │   │ │
+ query ───────────────────────────────────────────────────────┼───┴─┼─▶ RRF fusion
+                                                              │     │      │
+                                                              │     └──▶ traversal
+                                                              │            │
+                                                              │       assembled
+                                                              │       subgraph
+                                                              │
                                                         flows (cross-repo)
 ```
 
