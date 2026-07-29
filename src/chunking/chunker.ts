@@ -137,11 +137,23 @@ function astChunks(
   // already inside an emitted chunk, so extraction continues into subtrees
   // (nested defs, calls inside small classes) without emitting duplicate chunks
   // — the old visit pruned at emitted chunks and lost all of that.
-  const visit = (node: Parser.SyntaxNode, namePath: string[], chunkEmitted: boolean): void => {
+  const visit = (
+    node: Parser.SyntaxNode,
+    namePath: string[],
+    chunkEmitted: boolean,
+    inLocalScope: boolean,
+  ): void => {
     for (const child of node.namedChildren) {
       if (spec.defTypes.has(child.type)) {
-        const name = nodeName(child);
+        // A declaration that is only a declaration at type/file scope: inside a
+        // function body it is a local, so it stays nameless and is therefore
+        // transparent to both the symbol table and edge attribution (an unnamed
+        // def leaves symbolPath === namePath and pushes no row, below).
+        const isLocal = inLocalScope && (spec.localInside?.types.has(child.type) ?? false);
+        const name = isLocal ? undefined : nodeName(child);
         const symbolPath = name ? [...namePath, name] : namePath;
+        // Entering a function body makes the declarations under it local.
+        const childLocalScope = inLocalScope || (spec.localInside?.scopes.has(child.type) ?? false);
         // A transparent wrapper's inner definition is ALSO a defType and would
         // otherwise record the same name twice (fibonacci.fibonacci): the
         // wrapper keeps the name for its chunk but defers the symbol row to the
@@ -190,11 +202,11 @@ function astChunks(
           covered.push([startRow, child.endPosition.row]);
           // Descend for structure only — don't emit nested chunks inside one
           // we've already emitted whole.
-          visit(child, recursePath, true);
+          visit(child, recursePath, true, childLocalScope);
         } else {
           // Too big to embed whole (split via recursion, emitting nested
           // chunks), or already inside an emitted chunk (structure only).
-          visit(child, recursePath, chunkEmitted);
+          visit(child, recursePath, chunkEmitted, childLocalScope);
           if (!chunkEmitted) {
             // This def's own lines (signature, body between nested defs) would
             // otherwise fall through to addGapChunks as SYMBOL-LESS chunks,
@@ -215,12 +227,12 @@ function astChunks(
             });
           }
         }
-        visit(child, namePath, chunkEmitted);
+        visit(child, namePath, chunkEmitted, inLocalScope);
       }
     }
   };
 
-  visit(tree.rootNode, [], false);
+  visit(tree.rootNode, [], false, false);
   tree.delete();
   parser.delete();
 

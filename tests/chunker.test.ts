@@ -316,3 +316,43 @@ function outer(cb = () => 0) { return cb(); }
   // identifier that resolveCallee's repo-unique rule could bind real calls to.
   assert.deepEqual(symbols.filter((s) => s.kind === "arrow_function").map((s) => s.name), ["run"]);
 });
+
+// Swift's `property_declaration` covers a local `let` inside a method just as
+// much as a stored property on a type. Indexed as a symbol, that one-line local
+// out-scopes the method and becomes the recorded caller for every call in its
+// initializer. On iOS-mach that was 33,900 edges, 20.5% of all attributed ones,
+// where getCallersOf handed traversal a local variable instead of the function
+// that actually calls. `localInside` makes function-local bindings transparent.
+//
+// These are the first Swift cases in the suite: the grammar is one of the
+// multi-MB wasm modules that OOM V8's Turboshaft tier-up, so `npm test` runs
+// under --liftoff-only (same reason bootstrap.ts re-execs). Without that flag
+// the assertions still pass and the process then dies.
+test("swift: a local binding does not out-scope the function that contains it", async () => {
+  const src = `class CodableHelper {
+    func decode(_ d: Data) -> T? {
+        let decoder = JSONDecoder()
+        return try? decoder.decode(T.self, from: d)
+    }
+}
+`;
+  const { symbols, callEdges } = await chunk("CodableHelper.swift", src);
+  assert.equal(symbols.some((s) => s.namePath === "CodableHelper.decode.decoder"), false);
+  assert.equal(callEdges.find((e) => e.calleeName === "JSONDecoder")?.callerNamePath, "CodableHelper.decode");
+});
+
+test("swift: member and top-level properties keep their symbols and edges", async () => {
+  const src = `class Holder {
+    let shared = makeShared()
+    var computed: Int { computeIt() }
+}
+let topLevel: () -> Void = { doThing() }
+`;
+  const { symbols, callEdges } = await chunk("Holder.swift", src);
+  const props = symbols.filter((s) => s.kind === "property_declaration").map((s) => s.namePath).sort();
+  assert.deepEqual(props, ["Holder.computed", "Holder.shared", "topLevel"]);
+  const caller = (callee: string) => callEdges.find((e) => e.calleeName === callee)?.callerNamePath;
+  assert.equal(caller("makeShared"), "Holder.shared");
+  assert.equal(caller("computeIt"), "Holder.computed");
+  assert.equal(caller("doThing"), "topLevel");
+});

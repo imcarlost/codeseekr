@@ -5181,7 +5181,13 @@ var init_languages = __esm({
         // `static let register`/`padding`/`completion` competes with a real method
         // of the same name. Kotlin indexes no properties at all, which is the only
         // reason the same bug never showed up there.
-        nonCallableDefTypes: /* @__PURE__ */ new Set(["property_declaration", "protocol_declaration"])
+        nonCallableDefTypes: /* @__PURE__ */ new Set(["property_declaration", "protocol_declaration"]),
+        // A `let`/`var` written inside a method is a local, not a member. Without
+        // this it would out-scope the method and absorb its call edges.
+        localInside: {
+          types: /* @__PURE__ */ new Set(["property_declaration"]),
+          scopes: /* @__PURE__ */ new Set(["function_declaration"])
+        }
       }
     };
     EXT_TO_LANG = {
@@ -5568,11 +5574,13 @@ function astChunks(source, relPath, absPath, spec, lang, opts) {
   const symbols = [];
   const callEdges = [];
   const covered = [];
-  const visit = (node, namePath, chunkEmitted) => {
+  const visit = (node, namePath, chunkEmitted, inLocalScope) => {
     for (const child of node.namedChildren) {
       if (spec.defTypes.has(child.type)) {
-        const name = nodeName(child);
+        const isLocal = inLocalScope && (spec.localInside?.types.has(child.type) ?? false);
+        const name = isLocal ? void 0 : nodeName(child);
         const symbolPath = name ? [...namePath, name] : namePath;
+        const childLocalScope = inLocalScope || (spec.localInside?.scopes.has(child.type) ?? false);
         const wrapper = TRANSPARENT_WRAPPERS.has(child.type);
         const recursePath = wrapper ? namePath : symbolPath;
         if (name && !wrapper) {
@@ -5609,9 +5617,9 @@ ${child.text}` : child.text;
             opts
           );
           covered.push([startRow, child.endPosition.row]);
-          visit(child, recursePath, true);
+          visit(child, recursePath, true, childLocalScope);
         } else {
-          visit(child, recursePath, chunkEmitted);
+          visit(child, recursePath, chunkEmitted, childLocalScope);
           if (!chunkEmitted) {
             emitDefOverflow(child, symbolPath, covered, chunks, relPath, absPath, spec.name, opts);
           }
@@ -5628,11 +5636,11 @@ ${child.text}` : child.text;
             });
           }
         }
-        visit(child, namePath, chunkEmitted);
+        visit(child, namePath, chunkEmitted, inLocalScope);
       }
     }
   };
-  visit(tree.rootNode, [], false);
+  visit(tree.rootNode, [], false, false);
   tree.delete();
   parser.delete();
   addGapChunks(source, relPath, absPath, spec.name, covered, opts, chunks);

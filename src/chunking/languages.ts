@@ -51,6 +51,26 @@ export interface LangSpec {
    * (constructors).
    */
   nonCallableDefTypes?: Set<string>;
+  /**
+   * defTypes that are real declarations at file/type scope but are plain locals
+   * inside a function body, paired with the scopes that make them so. Inside one
+   * of `scopes`, a `types` node takes no `symbols` row and does not extend the
+   * name path, so it is transparent to both the symbol table and call-edge
+   * attribution.
+   *
+   * Why it matters: Swift's `property_declaration` covers `let decoder =
+   * JSONDecoder()` written inside a method just as much as a stored property on
+   * a type. Indexed as a symbol, that one-line local becomes the recorded caller
+   * for every call in its initializer — `CodableHelper.decode.decoder` instead
+   * of `CodableHelper.decode`. On iOS-mach that is 33,900 edges, 20.5% of all
+   * attributed ones, where `getCallersOf` hands traversal a local variable
+   * rather than the function that actually calls.
+   *
+   * Kotlin needs no entry: it does not index properties at all, which is why the
+   * same defect never appeared there (see `nonCallableDefTypes` above, which
+   * documents the other half of that same difference).
+   */
+  localInside?: { types: Set<string>; scopes: Set<string> };
 }
 
 /** Kotlin scope functions + ubiquitous stdlib inline functions. */
@@ -269,6 +289,12 @@ const SPECS: Record<string, LangSpec> = {
     // of the same name. Kotlin indexes no properties at all, which is the only
     // reason the same bug never showed up there.
     nonCallableDefTypes: new Set(["property_declaration", "protocol_declaration"]),
+    // A `let`/`var` written inside a method is a local, not a member. Without
+    // this it would out-scope the method and absorb its call edges.
+    localInside: {
+      types: new Set(["property_declaration"]),
+      scopes: new Set(["function_declaration"]),
+    },
   },
 };
 
