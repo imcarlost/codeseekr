@@ -284,3 +284,35 @@ func load() Config {
   const dupComment = chunks.filter((c) => !c.symbol && c.content.includes("Config holds"));
   assert.deepEqual(dupComment, [], "attached comment is not re-emitted as a gap chunk");
 });
+
+// `export const f = async () => {}` is the dominant definition style in modern
+// TypeScript, and the arrow carries no name of its own — the binder does. Before
+// this was handled, one real service indexed 4 arrow functions against 345 in
+// source, and 99% of its call edges had no caller attribution, so the call graph
+// had almost no upstream to walk. These assertions pin both halves: the borrowed
+// name, and the callers it makes attributable.
+test("typescript: a function expression borrows the name of whatever binds it", async () => {
+  const src = `export const selectAndUpload = async (): Promise<void> => { await helper(1); };
+const helper = (a: number) => a + 1;
+class C { prop = () => 3; }
+const bag = { method: () => 1 };
+`;
+  const { symbols, callEdges } = await chunk("bind.ts", src);
+  const named = symbols.filter((s) => s.kind === "arrow_function").map((s) => s.name).sort();
+  assert.deepEqual(named, ["helper", "method", "prop", "selectAndUpload"]);
+  // The point of the name: the call inside now has a caller to hang off.
+  const edge = callEdges.find((e) => e.calleeName === "helper");
+  assert.equal(edge?.callerNamePath, "selectAndUpload");
+});
+
+test("typescript: an unbound function expression stays anonymous", async () => {
+  const src = `export default () => 2;
+const run = () => { [1, 2].map((x) => x * 2); };
+function outer(cb = () => 0) { return cb(); }
+`;
+  const { symbols } = await chunk("anon.ts", src);
+  // Only `run` is bound to a name. The default export, the .map callback and the
+  // default parameter each have no binder — naming them would invent an
+  // identifier that resolveCallee's repo-unique rule could bind real calls to.
+  assert.deepEqual(symbols.filter((s) => s.kind === "arrow_function").map((s) => s.name), ["run"]);
+});

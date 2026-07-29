@@ -5648,6 +5648,13 @@ function nodeName(node) {
     const spec = firstNamedChild(node, ["type_spec"]);
     if (spec) return nodeName(spec);
   }
+  if (ANON_FN_TYPES.has(node.type)) {
+    const parent = node.parent;
+    const field = parent ? VALUE_BINDERS[parent.type] : void 0;
+    if (!parent || !field) return void 0;
+    if (parent.childForFieldName("value")?.id !== node.id) return void 0;
+    return parent.childForFieldName(field)?.text;
+  }
   const direct = node.childForFieldName("name");
   if (direct) return direct.text;
   for (const field of ["declarator", "type", "pattern"]) {
@@ -5824,7 +5831,7 @@ function countLines(s) {
   for (let i = 0; i < s.length; i++) if (s[i] === "\n") n++;
   return n;
 }
-var require3, ParserPool, pool, PARSE_TIMEOUT_MICROS, SIGNATURE_MAX, EMPTY_STRUCTURE, TRANSPARENT_WRAPPERS, IDENTIFIER_TYPES;
+var require3, ParserPool, pool, PARSE_TIMEOUT_MICROS, SIGNATURE_MAX, EMPTY_STRUCTURE, TRANSPARENT_WRAPPERS, IDENTIFIER_TYPES, ANON_FN_TYPES, VALUE_BINDERS;
 var init_chunker = __esm({
   "src/chunking/chunker.ts"() {
     "use strict";
@@ -5864,6 +5871,16 @@ var init_chunker = __esm({
     EMPTY_STRUCTURE = { symbols: [], callEdges: [] };
     TRANSPARENT_WRAPPERS = /* @__PURE__ */ new Set(["decorated_definition"]);
     IDENTIFIER_TYPES = /* @__PURE__ */ new Set(["simple_identifier", "type_identifier", "identifier"]);
+    ANON_FN_TYPES = /* @__PURE__ */ new Set(["arrow_function", "function_expression"]);
+    VALUE_BINDERS = {
+      variable_declarator: "name",
+      // const f = () => {}
+      public_field_definition: "name",
+      // class C { f = () => {} }
+      field_definition: "name",
+      pair: "key"
+      // { f: () => {} }
+    };
   }
 });
 

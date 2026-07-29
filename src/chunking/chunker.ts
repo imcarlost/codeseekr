@@ -240,6 +240,32 @@ function astChunks(
 const IDENTIFIER_TYPES = new Set(["simple_identifier", "type_identifier", "identifier"]);
 
 /**
+ * Function expressions that carry no name of their own. They are already in
+ * `defTypes`, so they are visited and chunked — but `nodeName` found nothing on
+ * them, so no `symbols` row was ever written and they never became call-graph
+ * nodes. In a codebase written in the `export const f = async () => {}` style
+ * that silently drops nearly every function: on one real service, 345 such
+ * definitions in source against 4 indexed.
+ */
+const ANON_FN_TYPES = new Set(["arrow_function", "function_expression"]);
+
+/**
+ * Constructs that bind a name to a value, and the field holding that name. The
+ * bound function is always the parent's `value`, which is what makes this safe:
+ * a callback passed as an argument (`items.map((x) => …)`) has no binder, and a
+ * default parameter value sits in a different field, so neither picks up a name
+ * it does not own. Inventing a wrong name is worse than leaving one anonymous,
+ * because `resolveCallee`'s repo-unique rule would then bind real call sites to
+ * it.
+ */
+const VALUE_BINDERS: Record<string, string> = {
+  variable_declarator: "name", // const f = () => {}
+  public_field_definition: "name", // class C { f = () => {} }
+  field_definition: "name",
+  pair: "key", // { f: () => {} }
+};
+
+/**
  * Name of a definition node via its `name` field, with a few fallbacks. Unwraps
  * wrapper nodes that carry the real definition inside: Python
  * `decorated_definition` (its inner `definition`) and Go `type_declaration`
@@ -254,6 +280,16 @@ function nodeName(node: Parser.SyntaxNode): string | undefined {
   if (node.type === "type_declaration") {
     const spec = firstNamedChild(node, ["type_spec"]);
     if (spec) return nodeName(spec);
+  }
+  // An anonymous function expression borrows the name of whatever binds it, so
+  // this is the one case that looks UP rather than down. Guarded twice: the
+  // parent must be a binder, and this node must be the value it binds.
+  if (ANON_FN_TYPES.has(node.type)) {
+    const parent = node.parent;
+    const field = parent ? VALUE_BINDERS[parent.type] : undefined;
+    if (!parent || !field) return undefined;
+    if (parent.childForFieldName("value")?.id !== node.id) return undefined;
+    return parent.childForFieldName(field)?.text;
   }
   const direct = node.childForFieldName("name");
   if (direct) return direct.text;
