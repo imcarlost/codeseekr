@@ -1,6 +1,6 @@
 {
   "name": "codeseekr-bin",
-  "version": "0.20.4",
+  "version": "0.20.5",
   "private": true,
   "type": "module",
   "description": "Prebuilt, self-contained codeseekr CLI shipped inside the plugin (arm64-darwin).",
