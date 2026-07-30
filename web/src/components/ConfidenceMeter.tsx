@@ -32,8 +32,13 @@ export interface ConfidenceMeterProps {
  * - Seeds from the dense arm carry a `band` — how unusual the similarity is
  *   against a random-chunk baseline, deliberately coarse (high/medium/low)
  *   because the underlying number is NOT a probability of relevance.
- * - Keyword-mode (and degraded) seeds have no band. On machines without an
- *   embedding runtime that is the default, not an edge case.
+ * - A bandless seed is shown as unrated, NOT as a keyword match. A missing
+ *   band means only that nothing could be computed, and the payload does not
+ *   say which arm surfaced the block (`evidence` is preview-mode only), so
+ *   naming BM25 here asserts something this component cannot know. It used to,
+ *   which made a dense hit whose repo had no usable null sample read as a
+ *   keyword hit — and a repo in that state renders every result that way,
+ *   which looks exactly like a dead dense arm.
  * - Traversed blocks (hop > 0) are here because of graph proximity, so distance
  *   is the only truthful thing to show.
  */
@@ -61,17 +66,18 @@ export function ConfidenceMeter({ block, size }: ConfidenceMeterProps) {
 
   if (!block.band) {
     if (size === "mini") {
-      return <span className="text-muted-foreground text-[11px] whitespace-nowrap">keyword</span>;
+      return <span className="text-muted-foreground text-[11px] whitespace-nowrap">unrated</span>;
     }
     return (
       <Tooltip>
         <TooltipTrigger asChild>
           <Badge variant="outline" className="text-[10px]">
-            keyword match
+            unrated
           </Badge>
         </TooltipTrigger>
-        <TooltipContent>
-          BM25 match — no calibrated confidence without the embedding runtime
+        <TooltipContent className="max-w-64">
+          No calibrated confidence for this match — either it came from the keyword arm, or this repo has no
+          usable baseline to score it against
         </TooltipContent>
       </Tooltip>
     );

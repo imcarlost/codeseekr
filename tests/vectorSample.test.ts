@@ -155,6 +155,43 @@ test("a model swap invalidates per-repo samples along with the global one, and r
   }
 });
 
+test("a re-chunked repo's dead sample is redrawn instead of serving ids that resolve to nothing", () => {
+  const store = new Store(tmpDb());
+  try {
+    const repo = store.upsertRepo("demo", "/repo");
+    store.ensureVectorTable(DIMS, "model-a");
+    const embedAll = () => {
+      for (const id of store.pendingChunkIds(repo.id)) {
+        store.insertEmbeddings([{ chunkId: id, repoId: repo.id, embedding: blob(id) }]);
+      }
+    };
+    for (let i = 0; i < Store.MIN_REPO_SAMPLE; i++) {
+      store.replaceFileChunks(repo.id, `f${i}.ts`, `h${i}`, 1, [mkChunk(i)]);
+    }
+    embedAll();
+    store.ensureVectorSample();
+    const before = store.getRepoVectorSampleIds(repo.id);
+    assert.ok(before);
+
+    // Re-chunk every file: the old rows (and their vectors) are deleted and
+    // new ids are inserted, so every sampled id points at a chunk that is
+    // gone. The model tag is untouched — this is a plain reindex.
+    for (let i = 0; i < Store.MIN_REPO_SAMPLE; i++) {
+      store.replaceFileChunks(repo.id, `f${i}.ts`, `h${i}-v2`, 2, [mkChunk(i)]);
+    }
+    embedAll();
+    assert.equal(store.getEmbeddings(before!).size, 0, "the stored sample now resolves to no vectors at all");
+
+    store.ensureVectorSample();
+    const after = store.getRepoVectorSampleIds(repo.id);
+    assert.ok(after);
+    assert.notDeepEqual(after, before, "dead sample redrawn");
+    assert.equal(store.getEmbeddings(after!).size, after!.length, "redrawn sample resolves in full");
+  } finally {
+    store.close();
+  }
+});
+
 test("a model swap invalidates the stored sample", () => {
   const store = new Store(tmpDb());
   try {

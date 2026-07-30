@@ -4301,17 +4301,25 @@ var init_store = __esm({
        * stored `vector_sample_model` tag stops matching, and every per-repo key
        * is redrawn with it — the tag is global, so a stale per-repo sample must
        * never survive a tag refresh). A repo embedded after the tag was written
-       * gets its sample drawn by the next call. Sample ids can go stale when
-       * their chunks are deleted on reindex; like the global sample, that only
-       * thins the null (getEmbeddings skips missing ids) and self-heals on the
-       * next model swap or explicit redraw.
+       * gets its sample drawn by the next call.
+       *
+       * A stored sample is also redrawn when too few of its ids still exist. A
+       * reindex that re-chunks a file deletes the old rows and inserts new ones
+       * under new ids, so a sample drawn before it thins; a repo re-chunked in
+       * full loses every id at once. The thinned null is not merely coarse —
+       * `getEmbeddings` skips missing ids, so an emptied sample makes `zScore`
+       * return 0 and `percentileRank` have nothing to rank against, and the repo
+       * silently stops carrying distinctiveness bands and stops qualifying for
+       * cross-repo related pairs. Nothing else invalidates it: the model tag is
+       * unchanged and the key is non-empty, so without this check the repo stays
+       * dark until an explicit reset.
        */
       ensureVectorSample(sampleSize = _Store.DEFAULT_SAMPLE_SIZE) {
         if (!this.vectorReady) return;
         const model = this.getMeta("embedding_model");
         if (!model) return;
         const fresh = this.getMeta("vector_sample_model") === model;
-        if (!fresh || !this.getMeta("vector_sample_ids")) {
+        if (!fresh || !this.getMeta("vector_sample_ids") || !this.sampleStillResolves("vector_sample_ids")) {
           const rows = this.db.prepare("SELECT chunk_id AS chunkId FROM vec_chunks ORDER BY RANDOM() LIMIT ?").all(sampleSize);
           if (rows.length === 0) return;
           this.setMeta("vector_sample_ids", JSON.stringify(rows.map((r) => Number(r.chunkId))));
@@ -4319,10 +4327,35 @@ var init_store = __esm({
         }
         for (const repo of this.listRepos()) {
           const key = `vector_sample_ids:${repo.id}`;
-          if (fresh && this.getMeta(key)) continue;
+          if (fresh && this.getMeta(key) && this.sampleStillResolves(key)) continue;
           const rows = this.db.prepare("SELECT chunk_id AS chunkId FROM vec_chunks WHERE repo_id = ? ORDER BY RANDOM() LIMIT ?").all(BigInt(repo.id), sampleSize);
           this.setMeta(key, rows.length >= _Store.MIN_REPO_SAMPLE ? JSON.stringify(rows.map((r) => Number(r.chunkId))) : "");
         }
+      }
+      /**
+       * Whether enough of a stored sample's ids still exist in `vec_chunks` for
+       * the null it backs to mean anything. An explicitly-empty value (a repo
+       * parked below `MIN_REPO_SAMPLE`) is not stale — it is a decision, and
+       * redrawing it every call would just re-park it.
+       *
+       * Judged against `MIN_REPO_SAMPLE` rather than the drawn size, for the same
+       * reason that floor exists: a sample that survived above it is coarser than
+       * intended but still ranks, while below it the score stops carrying
+       * information. Redrawing on any loss at all would re-sample on every
+       * incremental index, which is churn for no gain.
+       */
+      sampleStillResolves(key) {
+        const raw = this.getMeta(key);
+        if (!raw) return true;
+        let ids;
+        try {
+          ids = JSON.parse(raw);
+        } catch {
+          return false;
+        }
+        if (!Array.isArray(ids) || ids.length === 0) return true;
+        const alive = this.db.prepare(`SELECT COUNT(*) AS n FROM vec_chunks WHERE chunk_id IN (${ids.map(() => "?").join(",")})`).get(...ids.map((id) => BigInt(id)));
+        return Number(alive.n) >= Math.min(_Store.MIN_REPO_SAMPLE, ids.length);
       }
       /** The stored null-sample chunk ids for the current model, or undefined if not ready. */
       getVectorSampleIds() {
