@@ -38,6 +38,8 @@ Claude Code does **not** put `codeseekr` on `PATH` by default, and it does **not
 
 The bare command matters for permissions: with `codeseekr` on `PATH`, the user can auto-approve every call by allowlisting **`Bash(codeseekr:*)`** once, instead of approving each invocation.
 
+The launcher bakes in an absolute path to the bundle, and the plugin's install dir moves when the plugin updates — so a launcher written by the previous version execs a path that no longer exists. The hook repairs that, but only at the *start* of a session, so an update that lands mid-session leaves the shell command broken until the next one. **`codeseekr link`** is the manual repair: it rewrites the launcher to point at the bundle it is itself running from and re-creates the `PATH` symlink, so it fixes both hops without waiting for a restart.
+
 If the launcher is missing, the plugin isn't installed correctly and the fix is to reinstall it, never to `npm install` or build anything.
 
 ## Conventions
