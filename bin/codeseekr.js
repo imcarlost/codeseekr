@@ -982,8 +982,8 @@ var require_command = __commonJS({
   "node_modules/commander/lib/command.js"(exports) {
     var EventEmitter = __require("node:events").EventEmitter;
     var childProcess = __require("node:child_process");
-    var path13 = __require("node:path");
-    var fs12 = __require("node:fs");
+    var path14 = __require("node:path");
+    var fs13 = __require("node:fs");
     var process4 = __require("node:process");
     var { Argument: Argument2, humanReadableArgName } = require_argument();
     var { CommanderError: CommanderError2 } = require_error();
@@ -1915,11 +1915,11 @@ Expecting one of '${allowedValues.join("', '")}'`);
         let launchWithNode = false;
         const sourceExt = [".js", ".ts", ".tsx", ".mjs", ".cjs"];
         function findFile(baseDir, baseName) {
-          const localBin = path13.resolve(baseDir, baseName);
-          if (fs12.existsSync(localBin)) return localBin;
-          if (sourceExt.includes(path13.extname(baseName))) return void 0;
+          const localBin = path14.resolve(baseDir, baseName);
+          if (fs13.existsSync(localBin)) return localBin;
+          if (sourceExt.includes(path14.extname(baseName))) return void 0;
           const foundExt = sourceExt.find(
-            (ext) => fs12.existsSync(`${localBin}${ext}`)
+            (ext) => fs13.existsSync(`${localBin}${ext}`)
           );
           if (foundExt) return `${localBin}${foundExt}`;
           return void 0;
@@ -1931,21 +1931,21 @@ Expecting one of '${allowedValues.join("', '")}'`);
         if (this._scriptPath) {
           let resolvedScriptPath;
           try {
-            resolvedScriptPath = fs12.realpathSync(this._scriptPath);
+            resolvedScriptPath = fs13.realpathSync(this._scriptPath);
           } catch (err) {
             resolvedScriptPath = this._scriptPath;
           }
-          executableDir = path13.resolve(
-            path13.dirname(resolvedScriptPath),
+          executableDir = path14.resolve(
+            path14.dirname(resolvedScriptPath),
             executableDir
           );
         }
         if (executableDir) {
           let localFile = findFile(executableDir, executableFile);
           if (!localFile && !subcommand._executableFile && this._scriptPath) {
-            const legacyName = path13.basename(
+            const legacyName = path14.basename(
               this._scriptPath,
-              path13.extname(this._scriptPath)
+              path14.extname(this._scriptPath)
             );
             if (legacyName !== this._name) {
               localFile = findFile(
@@ -1956,7 +1956,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
           }
           executableFile = localFile || executableFile;
         }
-        launchWithNode = sourceExt.includes(path13.extname(executableFile));
+        launchWithNode = sourceExt.includes(path14.extname(executableFile));
         let proc;
         if (process4.platform !== "win32") {
           if (launchWithNode) {
@@ -2796,7 +2796,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
        * @return {Command}
        */
       nameFromFilename(filename) {
-        this._name = path13.basename(filename, path13.extname(filename));
+        this._name = path14.basename(filename, path14.extname(filename));
         return this;
       }
       /**
@@ -2810,9 +2810,9 @@ Expecting one of '${allowedValues.join("', '")}'`);
        * @param {string} [path]
        * @return {(string|null|Command)}
        */
-      executableDir(path14) {
-        if (path14 === void 0) return this._executableDir;
-        this._executableDir = path14;
+      executableDir(path15) {
+        if (path15 === void 0) return this._executableDir;
+        this._executableDir = path15;
         return this;
       }
       /**
@@ -6088,8 +6088,8 @@ function normalizeRoute(token) {
   const spaceIdx = token.indexOf(" ");
   const hasMethod = spaceIdx > 0 && /^[A-Za-z]+$/.test(token.slice(0, spaceIdx));
   const method = hasMethod ? token.slice(0, spaceIdx).toUpperCase() : void 0;
-  const path13 = hasMethod ? token.slice(spaceIdx + 1) : token;
-  const segments = path13.split("/").map((seg) => isParamSegment(seg) ? "{}" : seg);
+  const path14 = hasMethod ? token.slice(spaceIdx + 1) : token;
+  const segments = path14.split("/").map((seg) => isParamSegment(seg) ? "{}" : seg);
   let normalizedPath = segments.join("/");
   if (normalizedPath.length > 1 && normalizedPath.endsWith("/")) {
     normalizedPath = normalizedPath.slice(0, -1);
@@ -7856,9 +7856,9 @@ var init_src = __esm({
         return {
           runtimeReady: this.runtimeReady(),
           isIndexed: s.chunks > 0,
-          repos: this.store.repoStats().map(({ name, path: path13, files, chunks, lastIndexedAt }) => ({
+          repos: this.store.repoStats().map(({ name, path: path14, files, chunks, lastIndexedAt }) => ({
             name,
-            path: path13,
+            path: path14,
             files,
             chunks,
             lastIndexedAt
@@ -8559,8 +8559,8 @@ Match effort to the question. "How does X work", "where is X": one call. "What w
 });
 
 // src/serve/files.ts
-import fs9 from "node:fs";
-import path10 from "node:path";
+import fs10 from "node:fs";
+import path11 from "node:path";
 function readRepoFile(repos2, repoName, relPath) {
   const repo = repos2.find((r) => r.name === repoName);
   if (!repo) throw new FileAccessError(404, `unknown repo: ${repoName}`);
@@ -8570,34 +8570,34 @@ function readRepoFile(repos2, repoName, relPath) {
   if (relPath.includes("\0")) throw new FileAccessError(400, "invalid path");
   let root;
   try {
-    root = fs9.realpathSync(repo.path);
+    root = fs10.realpathSync(repo.path);
   } catch {
     throw new FileAccessError(404, `repo path is gone: ${repo.path}`);
   }
-  const requested = path10.resolve(root, relPath);
+  const requested = path11.resolve(root, relPath);
   let absPath;
   try {
-    absPath = fs9.realpathSync(requested);
+    absPath = fs10.realpathSync(requested);
   } catch {
     throw new FileAccessError(404, `no such file: ${relPath}`);
   }
-  if (absPath !== root && !absPath.startsWith(root + path10.sep)) {
+  if (absPath !== root && !absPath.startsWith(root + path11.sep)) {
     throw new FileAccessError(403, "path escapes the repository root");
   }
-  const stat = fs9.statSync(absPath);
+  const stat = fs10.statSync(absPath);
   if (!stat.isFile()) throw new FileAccessError(400, "not a regular file");
-  const fd = fs9.openSync(absPath, "r");
+  const fd = fs10.openSync(absPath, "r");
   try {
     const head = Buffer.alloc(Math.min(SNIFF_BYTES, stat.size));
-    if (head.length > 0) fs9.readSync(fd, head, 0, head.length, 0);
+    if (head.length > 0) fs10.readSync(fd, head, 0, head.length, 0);
     if (head.includes(0)) throw new FileAccessError(415, "binary file");
     const readable = Math.min(stat.size, MAX_BYTES);
     const buf = Buffer.alloc(readable);
-    if (readable > 0) fs9.readSync(fd, buf, 0, readable, 0);
+    if (readable > 0) fs10.readSync(fd, buf, 0, readable, 0);
     const text = buf.toString("utf8");
     return {
       repo: repo.name,
-      relPath: path10.relative(root, absPath),
+      relPath: path11.relative(root, absPath),
       absPath,
       language: languageOf(absPath),
       lines: text.split("\n"),
@@ -8605,11 +8605,11 @@ function readRepoFile(repos2, repoName, relPath) {
       truncated: stat.size > MAX_BYTES
     };
   } finally {
-    fs9.closeSync(fd);
+    fs10.closeSync(fd);
   }
 }
 function languageOf(absPath) {
-  const ext = path10.extname(absPath);
+  const ext = path11.extname(absPath);
   return specForExt(ext)?.name ?? plaintextLang(ext) ?? "text";
 }
 var MAX_BYTES, SNIFF_BYTES, FileAccessError;
@@ -8829,8 +8829,8 @@ __export(server_exports, {
   listen: () => listen
 });
 import http from "node:http";
-import fs10 from "node:fs";
-import path11 from "node:path";
+import fs11 from "node:fs";
+import path12 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 function createServer(seekr, opts) {
   const api = new Api(seekr, { refresh: opts.refresh });
@@ -8889,7 +8889,7 @@ function listen(server, opts, attempts = 10) {
   });
 }
 function hasWebAssets() {
-  return fs10.existsSync(path11.join(WEB_ROOT, "index.html"));
+  return fs11.existsSync(path12.join(WEB_ROOT, "index.html"));
 }
 function isAllowedHost(header, opts) {
   if (!header) return false;
@@ -8904,17 +8904,17 @@ function serveStatic(pathname, res) {
     return;
   }
   const rel = decodeURIComponent(pathname).replace(/^\/+/, "");
-  const target = path11.resolve(WEB_ROOT, rel);
-  const contained = target === path11.resolve(WEB_ROOT) || target.startsWith(path11.resolve(WEB_ROOT) + path11.sep);
-  const file = contained && rel !== "" && fs10.existsSync(target) && fs10.statSync(target).isFile() ? target : path11.join(WEB_ROOT, "index.html");
-  const ext = path11.extname(file);
+  const target = path12.resolve(WEB_ROOT, rel);
+  const contained = target === path12.resolve(WEB_ROOT) || target.startsWith(path12.resolve(WEB_ROOT) + path12.sep);
+  const file = contained && rel !== "" && fs11.existsSync(target) && fs11.statSync(target).isFile() ? target : path12.join(WEB_ROOT, "index.html");
+  const ext = path12.extname(file);
   res.setHeader("Content-Type", CONTENT_TYPES[ext] ?? "application/octet-stream");
   res.setHeader(
     "Cache-Control",
-    file.includes(`${path11.sep}assets${path11.sep}`) ? "public, max-age=31536000, immutable" : "no-cache"
+    file.includes(`${path12.sep}assets${path12.sep}`) ? "public, max-age=31536000, immutable" : "no-cache"
   );
   res.writeHead(200);
-  fs10.createReadStream(file).pipe(res);
+  fs11.createReadStream(file).pipe(res);
 }
 function send(res, status, body) {
   const json = JSON.stringify(body);
@@ -9187,10 +9187,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path13) {
-  if (!path13)
+function getElementAtPath(obj, path14) {
+  if (!path14)
     return obj;
-  return path13.reduce((acc, key) => acc?.[key], obj);
+  return path14.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -9518,11 +9518,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path13, issues) {
+function prefixIssues(path14, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path13);
+    iss.path.unshift(path14);
     return iss;
   });
 }
@@ -9739,16 +9739,16 @@ function flattenError(error2, mapper = (issue2) => issue2.message) {
 }
 function formatError(error2, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error3, path13 = []) => {
+  const processError = (error3, path14 = []) => {
     for (const issue2 of error3.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path13, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path14, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path13, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path14, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path13, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path14, ...issue2.path]);
       } else {
-        const fullpath = [...path13, ...issue2.path];
+        const fullpath = [...path14, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -20544,8 +20544,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path13) {
-      let input = path13;
+    function removeDotSegments(path14) {
+      let input = path14;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -20797,8 +20797,8 @@ var require_schemes = __commonJS({
         wsComponent.secure = void 0;
       }
       if (wsComponent.resourceName) {
-        const [path13, query] = wsComponent.resourceName.split("?");
-        wsComponent.path = path13 && path13 !== "/" ? path13 : void 0;
+        const [path14, query] = wsComponent.resourceName.split("?");
+        wsComponent.path = path14 && path14 !== "/" ? path14 : void 0;
         wsComponent.query = query;
         wsComponent.resourceName = void 0;
       }
@@ -24197,12 +24197,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs12, exportName) {
+    function addFormats(ajv, list, fs13, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs12[f]);
+        ajv.addFormat(f, fs13[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -25263,9 +25263,9 @@ if (!process.execArgv.includes("--liftoff-only")) {
 }
 
 // src/cli.ts
-import path12 from "node:path";
-import fs11 from "node:fs";
-import os2 from "node:os";
+import path13 from "node:path";
+import fs12 from "node:fs";
+import os3 from "node:os";
 import { readFileSync as readFileSync2 } from "node:fs";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
@@ -25506,6 +25506,73 @@ function clip(s, cols) {
 init_format();
 init_tools();
 init_telemetry();
+
+// src/launcher.ts
+import fs9 from "node:fs";
+import os2 from "node:os";
+import path10 from "node:path";
+var SHIM_MARKER = "codeseekr-launcher-v2";
+var SEARCH_ROOTS = ["$HOME/.claude/plugins", "$HOME/.machina/marketplace"];
+var launcherDir = () => path10.join(os2.homedir(), ".codeseekr/bin");
+var launcherPath = () => path10.join(launcherDir(), "codeseekr");
+var pointerPath = () => path10.join(launcherDir(), "bundle-path");
+var SHIM = `#!/bin/sh
+# Auto-generated by the codeseekr plugin (${SHIM_MARKER}). Do not edit.
+#
+# Resolves the plugin bundle through the sibling 'bundle-path' pointer rather
+# than baking it in, because the plugin's install dir moves when the plugin
+# updates. If the pointer is stale, find the current bundle and repair it, so
+# the command heals itself instead of dying on a path that no longer exists.
+dir="\${HOME}/.codeseekr/bin"
+
+bundle=""
+if [ -r "$dir/bundle-path" ]; then
+  bundle=$(cat "$dir/bundle-path")
+fi
+
+if [ -z "$bundle" ] || [ ! -f "$bundle" ]; then
+  found=$(find -L ${SEARCH_ROOTS.map((r) => `"${r}"`).join(" ")} \\
+    -maxdepth 6 -type f -path '*/bin/codeseekr.js' -print 2>/dev/null)
+  bundle=""
+  if [ -n "$found" ]; then
+    # Newest wins: after an update the fresh install dir is the most recent one.
+    bundle=$(printf '%s\\n' "$found" | while IFS= read -r p; do
+      printf '%s\\t%s\\n' "$(stat -f %m "$p" 2>/dev/null || echo 0)" "$p"
+    done | sort -rn | head -1 | cut -f2-)
+  fi
+  if [ -z "$bundle" ]; then
+    echo "codeseekr: no plugin bundle found under ${SEARCH_ROOTS.join(" or ")}." >&2
+    echo "Reinstall the codeseekr plugin, or run: node <plugin-root>/bin/codeseekr.js link" >&2
+    exit 127
+  fi
+  printf '%s\\n' "$bundle" > "$dir/bundle-path" 2>/dev/null
+fi
+
+exec node "$bundle" "$@"
+`;
+function installLauncher(bundle) {
+  const launcher = launcherPath();
+  const pointer = pointerPath();
+  fs9.mkdirSync(launcherDir(), { recursive: true });
+  let current = "";
+  try {
+    current = fs9.readFileSync(launcher, "utf8");
+  } catch {
+  }
+  if (current !== SHIM) fs9.writeFileSync(launcher, SHIM);
+  fs9.chmodSync(launcher, 493);
+  fs9.writeFileSync(pointer, `${bundle}
+`);
+  return { launcher, pointer };
+}
+function installLauncherQuietly(bundle) {
+  try {
+    installLauncher(bundle);
+  } catch {
+  }
+}
+
+// src/cli.ts
 init_style();
 var program2 = new Command();
 var { version: version3 } = JSON.parse(
@@ -25589,7 +25656,7 @@ program2.command("index").description("Index one or more repositories. Increment
     }
     dash.start();
     for (const target of targets) {
-      dash.log(`Indexing ${path12.resolve(target)} \u2026`);
+      dash.log(`Indexing ${path13.resolve(target)} \u2026`);
       const r2 = await seekr.indexRepo(target, {
         name: opts.name,
         force: opts.force,
@@ -25818,7 +25885,7 @@ program2.command("reset").description("Erase the index database entirely (all re
     ...cliOpts.model ? { embedding: { model: cliOpts.model } } : {}
   });
   const db = dbPath(cfg);
-  const targets = [db, `${db}-wal`, `${db}-shm`].filter((f) => fs11.existsSync(f));
+  const targets = [db, `${db}-wal`, `${db}-shm`].filter((f) => fs12.existsSync(f));
   if (targets.length === 0) {
     console.log(`Nothing to erase; no index database at ${db}.`);
     return;
@@ -25832,7 +25899,7 @@ program2.command("reset").description("Erase the index database entirely (all re
       return;
     }
   }
-  for (const f of targets) fs11.unlinkSync(f);
+  for (const f of targets) fs12.unlinkSync(f);
   console.log(okLine(`erased ${db}`));
   console.log(hintLine("`codeseekr index <path>` for each project you want searchable"));
 });
@@ -25917,37 +25984,29 @@ program2.command("doctor").description("Health check for agents: platform, runti
 });
 program2.command("link").description("Point the codeseekr launcher at this bundle and symlink it into a writable PATH directory so `codeseekr` resolves without the full $CS resolver script.").action(() => {
   const target = fileURLToPath5(import.meta.url);
-  const launcher = path12.join(os2.homedir(), ".codeseekr/bin/codeseekr");
-  fs11.mkdirSync(path12.dirname(launcher), { recursive: true });
-  fs11.writeFileSync(
-    launcher,
-    `#!/bin/sh
-# Auto-generated by the codeseekr plugin SessionStart hook. Do not edit.
-exec node "${target}" "$@"
-`
-  );
-  fs11.chmodSync(launcher, 493);
-  console.log(okLine(`launcher ${launcher} \u2192 ${target}`));
+  const { launcher, pointer } = installLauncher(target);
+  console.log(okLine(`launcher ${launcher}`));
+  console.log(okLine(`bundle   ${pointer} \u2192 ${target}`));
   const pathDirs = (process.env.PATH ?? "").split(":");
   const candidates = [
-    path12.join(os2.homedir(), ".local/bin"),
-    path12.join(os2.homedir(), "bin"),
+    path13.join(os3.homedir(), ".local/bin"),
+    path13.join(os3.homedir(), "bin"),
     "/opt/homebrew/bin",
     "/usr/local/bin"
   ];
   for (const dir of candidates) {
     if (!pathDirs.includes(dir)) continue;
     try {
-      fs11.accessSync(dir, fs11.constants.W_OK);
+      fs12.accessSync(dir, fs12.constants.W_OK);
     } catch {
       continue;
     }
-    const dest = path12.join(dir, "codeseekr");
+    const dest = path13.join(dir, "codeseekr");
     try {
-      fs11.unlinkSync(dest);
+      fs12.unlinkSync(dest);
     } catch {
     }
-    fs11.symlinkSync(launcher, dest);
+    fs12.symlinkSync(launcher, dest);
     console.log(okLine(`linked ${dest} \u2192 ${launcher}`));
     return;
   }
@@ -26000,6 +26059,7 @@ program2.command("serve").description("Host the local web GUI over the existing 
   process.on("exit", () => restoreTty());
 });
 program2.command("mcp").description("Start codeseekr as an MCP stdio server. Launched by a host; not intended for direct terminal use.").action(async () => {
+  installLauncherQuietly(fileURLToPath5(import.meta.url));
   const { serve: serve2 } = await Promise.resolve().then(() => (init_server4(), server_exports2));
   await serve2(makeCodeseekr());
 });

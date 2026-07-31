@@ -1,6 +1,6 @@
 {
   "name": "codeseekr",
-  "version": "0.21.2",
+  "version": "0.21.3",
   "description": "Local-first semantic code search for AI agents \u2014 AST chunking, hybrid BM25 + dense retrieval over sqlite-vec, single or multi-repo, native MLX embeddings on Apple Silicon.",
   "type": "module",
   "license": "MIT",

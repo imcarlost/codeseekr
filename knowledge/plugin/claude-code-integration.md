@@ -34,11 +34,23 @@ re-read per invocation. `npm run bench:transport` reports that number.
 
 ## The `SessionStart` hook and stable launcher
 
-Claude Code does **not** put `codeseekr` on `PATH` by default, and it does **not** export `${CLAUDE_PLUGIN_ROOT}` into the shell. The MCP server doesn't care — the plugin manifest launches it by absolute path — but a human who wants to run `codeseekr setup` or `status` by hand does. The `SessionStart` hook installs a tiny launcher at a predictable location, **`~/.codeseekr/bin/codeseekr`**, that execs the bundled `bin/codeseekr.js`. It then symlinks that launcher into the first writable `PATH` dir it finds (`~/.local/bin`, then `~/bin`), so a bare **`codeseekr`** command works in the shell. Every session refreshes both, so the launcher always points at the current plugin version.
+Claude Code does **not** put `codeseekr` on `PATH` by default, and it does **not** export `${CLAUDE_PLUGIN_ROOT}` into the shell. The MCP server doesn't care — the plugin manifest launches it by absolute path — but a human who wants to run `codeseekr setup` or `status` by hand does. The `SessionStart` hook installs a tiny launcher at a predictable location, **`~/.codeseekr/bin/codeseekr`**, and symlinks it into the first writable `PATH` dir it finds (`~/.local/bin`, then `~/bin`), so a bare **`codeseekr`** command works in the shell.
 
 The bare command matters for permissions: with `codeseekr` on `PATH`, the user can auto-approve every call by allowlisting **`Bash(codeseekr:*)`** once, instead of approving each invocation.
 
-The launcher bakes in an absolute path to the bundle, and the plugin's install dir moves when the plugin updates — so a launcher written by the previous version execs a path that no longer exists. The hook repairs that, but only at the *start* of a session, so an update that lands mid-session leaves the shell command broken until the next one. **`codeseekr link`** is the manual repair: it rewrites the launcher to point at the bundle it is itself running from and re-creates the `PATH` symlink, so it fixes both hops without waiting for a restart.
+### Why the launcher holds no path
+
+The plugin's install dir **moves when the plugin updates**, so any absolute path to a bundle goes stale the moment an update lands. Launchers before `codeseekr-launcher-v2` baked that path into the shim, which meant every update broke the shell command with `Cannot find module` until the hook rewrote it — and since the hook fires at the *start* of a session, an update landing mid-session left it broken until the next restart.
+
+The shim is now identical in every version and resolves the bundle through a sibling pointer file, **`~/.codeseekr/bin/bundle-path`**. Three things keep that pointer honest, so no single one has to be reliable:
+
+- the `SessionStart` hook rewrites it from `${CLAUDE_PLUGIN_ROOT}` every session (pure `sh`, no node spawn, so a fresh install never depends on the bundle running);
+- the **MCP server** rewrites it on startup — the host launches it by absolute path, so reaching that line is proof of where the current bundle lives, and it happens on every session the plugin loads;
+- failing both, the shim **repairs itself**: if the pointer names a bundle that is gone, it searches `~/.claude/plugins` and `~/.machina/marketplace` for the newest `bin/codeseekr.js`, execs it, and persists the fix so the search happens once rather than per call. With nothing to find it exits 127 with a message naming the fix.
+
+`src/launcher.ts` owns the shim's contents; `scripts/install-launcher.sh` carries a second copy so installing never depends on node, and `tests/launcher.test.ts` asserts the two are byte-identical. Edit either and the parity test fails.
+
+**`codeseekr link`** remains the manual repair, and is now a complete one: it installs the shim, points it at the bundle it is itself running from, and re-creates the `PATH` symlink.
 
 If the launcher is missing, the plugin isn't installed correctly and the fix is to reinstall it, never to `npm install` or build anything.
 
