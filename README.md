@@ -32,7 +32,7 @@ You need an **Apple Silicon Mac**, **Node.js 24**, and **Python 3**. That's it.
 ### As a Claude Code plugin
 
 ```text
-/plugin marketplace add bcilabs/codeseekr      # one time
+/plugin marketplace add imcarlost/codeseekr      # one time
 /plugin install codeseekr@mach-marketplace
 ```
 
@@ -41,7 +41,7 @@ Then just ask the agent to find something. It indexes the project on first use a
 ### As a CLI
 
 ```bash
-git clone git@github.com:bcilabs/codeseekr.git
+git clone git@github.com:imcarlost/codeseekr.git
 alias codeseekr='node "$PWD/codeseekr/bin/codeseekr.js"'
 
 codeseekr setup                          # one-time: provision the model
